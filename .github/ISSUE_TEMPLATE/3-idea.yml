@@ -1,0 +1,15 @@
+name: "Tengo una idea · I have an idea"
+description: "Algo nuevo, o un texto o una traducción que mejorar · Something new, or a text or translation to improve"
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: "Qué te gustaría poder hacer · What you would like to be able to do"
+    validations:
+      required: true
+  - type: textarea
+    id: para-que
+    attributes:
+      label: "Para qué · What for"
+      description: "Qué problema te quitaría · What problem it would solve for you"

@@ -1,0 +1,22 @@
+name: "Un programa no quedó bien limpio · A program was not fully cleaned"
+description: "Se quedó algo, o Raíz marcó algo que no debía · Something was left, or Raíz ticked something it shouldn't"
+labels: ["bug"]
+body:
+  - type: input
+    id: programa
+    attributes:
+      label: "Nombre del programa · Program name"
+    validations:
+      required: true
+  - type: input
+    id: origen
+    attributes:
+      label: "De dónde se descargó · Where it was downloaded from"
+      description: "Su página, Steam, la Microsoft Store… · Its website, Steam, the Microsoft Store…"
+  - type: textarea
+    id: que-quedo
+    attributes:
+      label: "Qué se quedó o qué se marcó sin deber · What was left, or ticked by mistake"
+      description: "Carpetas, accesos directos… Si puedes, copia las rutas o pon una captura. Mira antes que no salga tu nombre · Folders, shortcuts… Paste the paths or add a screenshot if you can. Check first that your name doesn't show"
+    validations:
+      required: true

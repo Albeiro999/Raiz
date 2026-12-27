@@ -8,7 +8,7 @@
 
 Free and open source, for Windows 10 and 11. *Raíz* is Spanish for *root*.
 
-### [⬇ Download Raíz](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe)
+<a href="https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe"><img src="docs/img/en/descargar.svg" height="60" alt="Download Raíz"></a>
 
 [No-install version](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-portable.zip) · [All versions](https://github.com/Albeiro999/Desinstalador-prueba/releases) · [Leer en español](README.md)
 
@@ -102,7 +102,7 @@ And also:
 
 ## Install
 
-1. Download **[Raiz-instalador.exe](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe)** and open it. It is in English if your Windows is.
+1. Download **[Raiz-instalador.exe](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe)** and open it. It is in English if your Windows is. If the browser says it isn't commonly downloaded, open the three dots next to the download and choose to keep it.
 2. If Windows says it “protected your PC”, click **More info** and then **Run anyway**.
 3. Click **Next** and then **Install**.
 
@@ -177,8 +177,12 @@ cargo run -p raiz-gui -- --demo
 | `crates/raiz-cli` | The command line (`raiz-cli.exe`) |
 | `installer` | The installer (Inno Setup) |
 | `docs` | [How it works inside](docs/HOW-IT-WORKS.md) and the design of [1.0](docs/dev/diseno-1.0.md) and [1.1](docs/dev/diseno-1.1.md) (in Spanish) |
+| `web` | The download page |
+| `tools` | What makes the screenshots and the list of licences |
 
 The code and its comments are in Spanish.
+
+**Want to help?** Here is [how](.github/CONTRIBUTING.md#in-english). You can do it without programming too: telling us which program was not fully cleaned helps the most.
 
 ## Licence
 

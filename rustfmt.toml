@@ -1,0 +1,2 @@
+# Sin formateo: aquí las líneas largas son a propósito y así el editor de nadie reformatea el código sin querer.
+disable_all_formatting = true

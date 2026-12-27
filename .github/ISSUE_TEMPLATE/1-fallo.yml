@@ -1,0 +1,34 @@
+name: "Algo ha fallado · Something went wrong"
+description: "Raíz hizo algo mal o no hizo lo que esperabas · Raíz did something wrong or not what you expected"
+labels: ["bug"]
+body:
+  - type: textarea
+    id: que-paso
+    attributes:
+      label: "Qué hacías y qué pasó · What you were doing and what happened"
+      description: "Con tus palabras. Las capturas ayudan · In your own words. Screenshots help"
+    validations:
+      required: true
+  - type: input
+    id: programa
+    attributes:
+      label: "Con qué programa · With which program"
+      description: "Si fue con uno concreto · If it was with a specific one"
+  - type: input
+    id: version
+    attributes:
+      label: "Versión de Raíz · Raíz version"
+      description: "Sale abajo del todo en Ajustes · It is at the very bottom of Settings"
+  - type: dropdown
+    id: windows
+    attributes:
+      label: "Tu Windows · Your Windows"
+      options:
+        - "Windows 11"
+        - "Windows 10"
+        - "No lo sé · I don't know"
+  - type: textarea
+    id: registro
+    attributes:
+      label: "Archivo de registro · Log file"
+      description: "En Ajustes, pulsa «Archivo de registro» y arrastra aquí el archivo. Cuenta qué hizo Raíz y con qué programas, sin el nombre de tu cuenta · In Settings, click “Log file” and drag the file here. It says what Raíz did and with which programs, without your account name"

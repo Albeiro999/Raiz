@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: "Cómo funciona Raíz · How Raíz works"
+    url: https://github.com/Albeiro999/Raiz/blob/main/docs/COMO-FUNCIONA.md
+    about: "Qué busca, qué quita y cómo devolverlo. En inglés: docs/HOW-IT-WORKS.md · What it looks for, what it removes and how to put it back. In English: docs/HOW-IT-WORKS.md"

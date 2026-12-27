@@ -8,9 +8,9 @@
 
 Gratis y de código abierto, para Windows 10 y 11.
 
-### [⬇ Descargar Raíz](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe)
+<a href="https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe"><img src="docs/img/es/descargar.svg" height="60" alt="Descargar Raíz"></a>
 
-[Versión sin instalar](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-portable.zip) · [Todas las versiones](https://github.com/Albeiro999/Desinstalador-prueba/releases) · [Read this in English](README.en.md)
+[Versión sin instalar](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-portable.zip) · [Qué hay de nuevo](CHANGELOG.md) · [Todas las versiones](https://github.com/Albeiro999/Desinstalador-prueba/releases) · [Read this in English](README.en.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/es/demo-dark.webp">
@@ -102,7 +102,7 @@ Y además:
 
 ## Instalar
 
-1. Descarga **[Raiz-instalador.exe](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe)** y ábrelo.
+1. Descarga **[Raiz-instalador.exe](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe)** y ábrelo. Si el navegador avisa de que se descarga poco, abre los tres puntos que salen junto a la descarga y di que quieres conservarla.
 2. Si Windows dice que «protegió su PC», pulsa **Más información** y luego **Ejecutar de todas formas**.
 3. Pulsa **Siguiente** y después **Instalar**.
 
@@ -177,6 +177,10 @@ cargo run -p raiz-gui -- --demo
 | `crates/raiz-cli` | La línea de comandos (`raiz-cli.exe`) |
 | `installer` | El instalador (Inno Setup) |
 | `docs` | [Cómo funciona por dentro](docs/COMO-FUNCIONA.md) y el diseño de la [1.0](docs/dev/diseno-1.0.md) y de la [1.1](docs/dev/diseno-1.1.md) |
+| `web` | La página de descarga |
+| `tools` | Lo que hace las capturas y la lista de licencias |
+
+**¿Quieres ayudar?** Aquí te contamos [cómo](.github/CONTRIBUTING.md). También se puede sin programar: decir qué programa no quedó bien limpio es lo que más ayuda.
 
 ## Licencia
 
