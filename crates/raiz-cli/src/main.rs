@@ -1,5 +1,6 @@
 //! Raíz: interfaz de línea de comandos.
 
+mod disk;
 mod fmt;
 mod resolve;
 
@@ -61,6 +62,14 @@ enum Cmd {
         /// El tamaño que declara cada programa, sin medir sus carpetas · The size each program declares, without measuring its folders
         #[arg(long)]
         fast: bool,
+    },
+    /// En qué se va un disco · What fills a disk
+    Disk {
+        /// La unidad (C, C: o C:\); sin ella, la de Windows · The drive (C, C: or C:\); Windows' one by default
+        unidad: Option<String>,
+        /// Salida en JSON · JSON output
+        #[arg(long)]
+        json: bool,
     },
     /// Muestra los restos de un programa sin desinstalar nada · Show a program's leftovers without uninstalling
     Scan {
@@ -288,6 +297,7 @@ fn main() -> ExitCode {
         println!("{}\n", l.pick("Para usar Raíz con ventanas, abre raiz.exe (no raiz-cli.exe).", "To use Raíz with windows, open raiz.exe (not raiz-cli.exe)."));
         println!("{}", l.pick("Esta versión se usa escribiendo órdenes en una terminal, por ejemplo:", "This version is used by typing commands in a terminal, for example:"));
         println!("  raiz-cli list                 {}", l.pick("lista los programas instalados", "lists the installed programs"));
+        println!("  raiz-cli disk                 {}", l.pick("en qué se va el disco", "what fills the disk"));
         println!("  raiz-cli scan firefox         {}", l.pick("muestra los restos que encontraría", "shows the leftovers it would find"));
         println!("  raiz-cli uninstall firefox    {}", l.pick("desinstala y quita los restos", "uninstalls and removes the leftovers"));
         println!("  raiz-cli --help               {}", l.pick("todas las opciones", "all the options"));
@@ -359,6 +369,7 @@ fn run(cx: &Ctx, cmd: Cmd) -> Result<()> {
     }
     match cmd {
         Cmd::List { json, all, fast } => cmd_list(cx, json, all, fast),
+        Cmd::Disk { unidad, json } => disk::cmd_disk(cx, unidad.as_deref(), json),
         Cmd::Scan { programa, json } => cmd_scan(cx, &programa, json),
         Cmd::Uninstall(a) => {
             let r = cmd_uninstall(cx, &a);
@@ -495,7 +506,7 @@ fn cmd_list(cx: &Ctx, json: bool, all: bool, fast: bool) -> Result<()> {
         let v: Vec<_> = rows.iter().map(|(p, s)| json!({ "program": p, "stats": s })).collect();
         return cx.json(&json!(v));
     }
-    say!(cx, "{} {} {} {} {} {}", pad(cx.t("Nombre", "Name"), 34), pad(cx.t("Versión", "Version"), 12), pad(cx.t("Editor", "Publisher"), 24), pad(cx.t("Tamaño", "Size"), 9), pad(cx.t("Último uso", "Last used"), 16), cx.t("Estado", "Status"));
+    say!(cx, "{} {} {} {} {} {} {}", pad(cx.t("Nombre", "Name"), 34), pad(cx.t("Versión", "Version"), 12), pad(cx.t("Editor", "Publisher"), 24), pad(cx.t("Tamaño", "Size"), 9), pad(cx.t("Guarda", "Stores"), 9), pad(cx.t("Último uso", "Last used"), 16), cx.t("Estado", "Status"));
     for (p, s) in &rows {
         let mut flags = Vec::new();
         if s.running_processes > 0 {
@@ -511,19 +522,29 @@ fn cmd_list(cx: &Ctx, json: bool, all: bool, fast: bool) -> Result<()> {
             flags.push(cx.t("lo usan otros programas", "used by other programs"));
         }
         let size = s.size_bytes.map(|b| cx.size(b)).unwrap_or_else(|| "-".into());
+        let data = s.data_bytes.filter(|b| *b > 0).map(|b| cx.size(b)).unwrap_or_else(|| "-".into());
         let used = s.last_used.map(|t| text::fmt_ago(cx.lang, t)).unwrap_or_else(|| cx.t("sin datos", "no data").into());
         say!(
             cx,
-            "{} {} {} {} {} {}",
+            "{} {} {} {} {} {} {}",
             pad(&truncate(&p.name, 34), 34),
             pad(&truncate(p.version.as_deref().unwrap_or("-"), 12), 12),
             pad(&truncate(p.publisher.as_deref().unwrap_or("-"), 24), 24),
             pad(&size, 9),
+            pad(&data, 9),
             pad(&used, 16),
             flags.join(", ")
         );
     }
-    say!(cx, "\n{}.", cx.lang.count(rows.len(), ("programa", "programas"), ("program", "programs")));
+    let sum = |of: fn(&ProgramStats) -> Option<u64>| cx.size(rows.iter().filter_map(|(_, s)| of(s)).fold(0, u64::saturating_add));
+    let sizes = sum(|s| s.size_bytes);
+    // Sin medir no se sabe lo que ocupan sus carpetas, solo lo que dice cada uno.
+    let totals = if fast {
+        cx.lang.fill("Declaran ocupar {}.", "They say they take up {}.", &[&sizes])
+    } else {
+        cx.lang.fill("Sus carpetas suman {} y guardan aparte {}.", "Their folders add up to {} and they store {} elsewhere.", &[&sizes, &sum(|s| s.data_bytes)])
+    };
+    say!(cx, "\n{}. {totals}", cx.lang.count(rows.len(), ("programa", "programas"), ("program", "programs")));
     Ok(())
 }
 
@@ -544,6 +565,61 @@ fn cmd_scan(cx: &Ctx, query: &str, json: bool) -> Result<()> {
 
 // ---------------------------------------------------------------- uninstall
 
+/// Lo que se dice al quitarlo: no todo tiene un desinstalador. Las apps de la Store las quita Windows y
+/// los juegos de Epic, la propia Raíz.
+struct Words {
+    dry_run: &'static str,
+    running: &'static str,
+    done: &'static str,
+    failed: &'static str,
+    still: &'static str,
+    anyway: &'static str,
+    freed: &'static str,
+}
+
+fn words(lang: Lang, prog: &Program) -> Words {
+    let t = |es, en| lang.pick(es, en);
+    let anyway = t("No se ha quitado nada más. Para quitar de todas formas lo que quede, añade --force.", "Nothing else was removed. To remove what is left anyway, add --force.");
+    if prog.is_store() {
+        Words {
+            dry_run: t("(simulación) no se le pide a Windows que la quite.", "(dry run) Windows is not asked to remove it."),
+            running: t("Pidiendo a Windows que la quite…", "Asking Windows to remove it…"),
+            done: t("Windows la ha quitado.", "Windows removed it."),
+            failed: t("Windows no la pudo quitar:", "Windows could not remove it:"),
+            still: t("Aviso: la app sigue instalada (Windows no la quitó o se canceló).", "Warning: the app is still installed (Windows didn't remove it, or it was cancelled)."),
+            anyway,
+            freed: t("Liberado por Windows", "Freed by Windows"),
+        }
+    } else if prog.is_epic() {
+        Words {
+            // Simulando se enseña todo lo que hay, no solo lo de Epic: se dice.
+            dry_run: t(
+                "(simulación) no se borra ningún archivo. Si la lista de Epic se puede leer, Raíz borra solo lo que puso Epic y lo que hayas añadido se queda. Abajo sale todo lo que hay ahora.",
+                "(dry run) no file is deleted. If Epic's list can be read, Raíz deletes only what Epic put there and what you added stays. Everything there now is listed below.",
+            ),
+            running: t(
+                "Lo quita Raíz, sin abrir el lanzador de Epic: borra los archivos que puso Epic. Lo que hayas añadido (mods, partidas) se queda y se revisa después.",
+                "Raíz removes it, without opening the Epic launcher: it deletes the files Epic put there. What you added (mods, saved games) stays and is reviewed next.",
+            ),
+            done: t("Raíz ha borrado los archivos que puso Epic.", "Raíz deleted the files Epic put there."),
+            failed: t("Raíz no pudo borrar lo que puso Epic:", "Raíz could not delete what Epic put there:"),
+            still: t("Aviso: el juego sigue instalado (no se borró todo o se canceló).", "Warning: the game is still installed (not everything was deleted, or it was cancelled)."),
+            anyway,
+            freed: t("Liberado al borrar lo que puso Epic", "Freed by deleting what Epic put there"),
+        }
+    } else {
+        Words {
+            dry_run: t("(simulación) no se ejecuta el desinstalador.", "(dry run) the uninstaller is not run."),
+            running: t("Ejecutando el desinstalador oficial…", "Running the official uninstaller…"),
+            done: t("El desinstalador terminó.", "The uninstaller finished."),
+            failed: t("Su desinstalador no se pudo abrir:", "Its uninstaller could not be opened:"),
+            still: t("Aviso: el programa sigue instalado (el desinstalador falló o se canceló).", "Warning: the program is still installed (the uninstaller failed or was cancelled)."),
+            anyway: t("No se ha quitado nada más. Para quitarlo sin su desinstalador, añade --force.", "Nothing else was removed. To remove it without its uninstaller, add --force."),
+            freed: t("Liberado por el desinstalador", "Freed by the uninstaller"),
+        }
+    }
+}
+
 fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
     cx.quiet.set(a.json);
     let prog = find_program(cx, &a.programa)?;
@@ -552,8 +628,10 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
         bail!("{}", cx.t("Raíz no puede quitarse a sí misma. Hazlo en Configuración de Windows > Aplicaciones.", "Raíz cannot remove itself. Do it in Windows Settings > Apps."));
     }
     let anchors = cx.engine.prepare(&prog);
+    let w = words(cx.lang, &prog);
 
-    if !anchors.guests.is_empty() {
+    // Ni Windows con sus apps ni Raíz con los juegos de Epic se llevan lo de otros.
+    if !anchors.guests.is_empty() && !prog.is_store() && !prog.is_epic() {
         let names = anchors.guests.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ");
         say!(cx, "{}", cx.t(format!("Ojo: dentro de su carpeta viven otros programas, y su desinstalador puede llevárselos: {names}."), format!("Careful: other programs live inside its folder, and its uninstaller may take them too: {names}.")));
     }
@@ -592,7 +670,7 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
     }
 
     let mode = if a.dry_run {
-        say!(cx, "{}", cx.t("(simulación) no se ejecuta el desinstalador.", "(dry run) the uninstaller is not run."));
+        say!(cx, "{}", w.dry_run);
         ScanMode::Forced
     } else {
         cx.watch_ctrlc();
@@ -601,12 +679,12 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
                 format!("Lo desinstala {l}: confirma en su ventana. Raíz sigue sola cuando termine (Ctrl+C para dejar de esperar)."),
                 format!("{l} uninstalls it: confirm in its window. Raíz carries on when it is done (Ctrl+C to stop waiting)."),
             )),
-            None => say!(cx, "{}", cx.t("Ejecutando el desinstalador oficial…", "Running the official uninstaller…")),
+            None => say!(cx, "{}", w.running),
         }
         // Con --force, que su desinstalador ni se abra no es motivo para parar.
         let run = |admin: bool| match cx.engine.run_uninstaller(&prog, a.silent, admin, &cx.cancel) {
             Err(e) if a.force => {
-                eprintln!("{} {}", cx.t("Su desinstalador no se pudo abrir:", "Its uninstaller could not be opened:"), text::reason(cx.lang, &format!("{e:#}")));
+                eprintln!("{} {}", w.failed, text::reason(cx.lang, &format!("{e:#}")));
                 Ok(None)
             }
             r => r.map(Some),
@@ -631,7 +709,7 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
             Some(UninstallOutcome::NeedsAdmin { .. }) => bail!("{}", cx.t(ADMIN.0, ADMIN.1)),
             Some(UninstallOutcome::Finished { exit_code }) => {
                 match exit_code {
-                    Some(0) | None => say!(cx, "{}", cx.t("El desinstalador terminó.", "The uninstaller finished.")),
+                    Some(0) | None => say!(cx, "{}", w.done),
                     Some(c) => say!(cx, "{}", cx.t(format!("El desinstalador terminó con código {c}."), format!("The uninstaller finished with code {c}."))),
                 }
                 ScanMode::AfterUninstall
@@ -641,7 +719,18 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
                 return Err(cx.cancelled());
             }
             Some(UninstallOutcome::NoUninstaller) => {
-                say!(cx, "{}", cx.t("No hay desinstalador: se quitará sin él.", "There is no uninstaller: it will be removed without it."));
+                if prog.is_epic() {
+                    say!(cx, "{}", cx.t("No se puede leer la lista de lo que puso Epic: no se sabe qué añadiste tú. Quitarlo así puede llevarse la carpeta entera, con tus mods y partidas.", "The list of what Epic put there can't be read, so there is no telling what you added. Removing it this way may take the whole folder, with your mods and saved games."));
+                    if !a.permanent {
+                        say!(cx, "{}", cx.t("Lo que se quite se guarda por si acaso.", "Whatever is removed is kept just in case."));
+                    }
+                    // `--yes` dijo que sí a quitar lo de Epic, no la carpeta entera.
+                    if a.yes && !a.force {
+                        bail!("{}", w.anyway);
+                    }
+                } else {
+                    say!(cx, "{}", cx.t("No hay desinstalador: se quitará sin él.", "There is no uninstaller: it will be removed without it."));
+                }
                 ScanMode::Forced
             }
         }
@@ -650,10 +739,10 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
     say!(cx, "{}", cx.t("Buscando restos…", "Looking for leftovers…"));
     let mut report = cx.engine.scan(&prog, &anchors, mode, &progress_fn(cx.lang, a.json));
     if report.still_installed {
-        say!(cx, "{}", cx.t("Aviso: el programa sigue instalado (el desinstalador falló o se canceló).", "Warning: the program is still installed (the uninstaller failed or was cancelled)."));
+        say!(cx, "{}", w.still);
         // `--yes` dice que sí a desinstalarlo, no a arrancarlo si alguien canceló en su ventana.
         if a.yes && !a.force {
-            bail!("{}", cx.t("No se ha quitado nada más. Para quitarlo sin su desinstalador, añade --force.", "Nothing else was removed. To remove it without its uninstaller, add --force."));
+            bail!("{}", w.anyway);
         }
     }
     if a.medium {
@@ -680,10 +769,10 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
     // Si falló y no hay nada que quitar, no se apunta nada en el historial.
     let record = if n > 0 || !report.still_installed {
         let record = cx.engine.execute(&prog, &report, &ExecuteOptions { permanent: a.permanent, forced })?;
-        print_outcome(cx, &report, Some(&record));
+        print_outcome(cx, &report, Some(&record), w.freed);
         Some(record)
     } else {
-        print_outcome(cx, &report, None);
+        print_outcome(cx, &report, None, w.freed);
         None
     };
     if a.json {
@@ -716,7 +805,8 @@ fn see_off(cx: &Ctx) {
 
 /// Lo que quedó: lo que liberó el desinstalador, lo guardado por si acaso (con su id) y lo
 /// tuyo que se dejó donde estaba.
-fn print_outcome(cx: &Ctx, report: &ScanReport, record: Option<&Record>) {
+/// `freed`: quién liberó lo que ya no está (`Words::freed`).
+fn print_outcome(cx: &Ctx, report: &ScanReport, record: Option<&Record>, freed: &str) {
     if let Some(r) = record {
         let done = r.items.iter().filter(|i| i.status == ItemStatus::Done).count();
         let reboot = r.items.iter().filter(|i| i.status == ItemStatus::PendingReboot).count();
@@ -733,7 +823,7 @@ fn print_outcome(cx: &Ctx, report: &ScanReport, record: Option<&Record>) {
     }
     say!(cx, "");
     if report.uninstaller_bytes > 0 {
-        say!(cx, "{}", cx.t(format!("Liberado por el desinstalador: {}.", cx.size(report.uninstaller_bytes)), format!("Freed by the uninstaller: {}.", cx.size(report.uninstaller_bytes))));
+        say!(cx, "{freed}: {}.", cx.size(report.uninstaller_bytes));
     }
     let size = cx.size(report.left_bytes);
     match report.stays() {
@@ -860,7 +950,7 @@ fn cmd_orphans(cx: &Ctx, remove: bool, yes: bool, json: bool) -> Result<()> {
     }
     let name = cx.t("Sobras de programas que ya no están", "Leftovers from programs that are gone");
     let record = cx.engine.execute_orphans(name, &report, &ExecuteOptions::default())?;
-    print_outcome(cx, &report, Some(&record));
+    print_outcome(cx, &report, Some(&record), "");
     if json {
         cx.json(&json!({ "record": record }))?;
     }
@@ -893,7 +983,9 @@ fn cmd_clean(cx: &Ctx, yes: bool, json: bool) -> Result<()> {
     for g in &groups {
         let mark = if g.selected { "[x]" } else { "[ ]" };
         let busy = g.busy.as_ref().map(|b| cx.t(format!("  — está abierto: {b}"), format!("  — it is open: {b}"))).unwrap_or_default();
-        say!(cx, "  {mark} {} — {}, {}{busy}", group_name(cx, g), cx.lang.count(g.items.len(), ("elemento", "elementos"), ("item", "items")), cx.size(g.bytes));
+        // La papelera y las copias para otros equipos las cuenta Windows: de ellas solo se sabe el tamaño.
+        let count = if g.items.is_empty() { String::new() } else { format!("{}, ", cx.lang.count(g.items.len(), ("elemento", "elementos"), ("item", "items"))) };
+        say!(cx, "  {mark} {} — {count}{}{busy}", group_name(cx, g), cx.size(g.bytes));
     }
     if marked == 0 {
         say!(cx, "\n{}", cx.t("No hay nada que limpiar.", "Nothing to clean."));
@@ -908,10 +1000,8 @@ fn cmd_clean(cx: &Ctx, yes: bool, json: bool) -> Result<()> {
     }
     cx.watch_ctrlc();
     let out = cx.engine.clean_junk(&groups, &cx.cancel, &|_| {})?;
-    say!(cx, "{}", cx.t(
-        format!("Liberado: {} ({} borrados).", cx.size(out.freed), out.removed),
-        format!("Freed: {} ({} deleted).", cx.size(out.freed), out.removed),
-    ));
+    let removed = if out.removed == 0 { String::new() } else { cx.t(format!(" ({} borrados)", out.removed), format!(" ({} deleted)", out.removed)) };
+    say!(cx, "{}", cx.t(format!("Liberado: {}{removed}.", cx.size(out.freed)), format!("Freed: {}{removed}.", cx.size(out.freed))));
     if out.skipped > 0 {
         say!(cx, "{}", cx.t(format!("Se saltaron {} que estaban en uso o sin permiso.", out.skipped), format!("{} were skipped because they are in use or not allowed.", out.skipped)));
     }
@@ -1072,7 +1162,7 @@ fn cmd_history(cx: &Ctx, json: bool) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::rc::Rc;
 
     use raiz_core::cleanup::{JunkItem, JunkKind};
@@ -1081,7 +1171,7 @@ mod tests {
     use super::*;
 
     #[derive(Clone, Default)]
-    struct Sink(Rc<RefCell<Vec<u8>>>);
+    pub(crate) struct Sink(Rc<RefCell<Vec<u8>>>);
 
     impl Write for Sink {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
@@ -1094,19 +1184,19 @@ mod tests {
     }
 
     impl Sink {
-        fn text(&self) -> String {
+        pub(crate) fn text(&self) -> String {
             String::from_utf8(self.0.borrow().clone()).unwrap()
         }
     }
 
-    fn cx(engine: &Engine, lang: Lang, input: &str) -> (Ctx, Sink) {
+    pub(crate) fn cx(engine: &Engine, lang: Lang, input: &str) -> (Ctx, Sink) {
         let sink = Sink::default();
         let cx = Ctx::with_io(engine.clone(), lang, Box::new(sink.clone()), Box::new(std::io::Cursor::new(input.as_bytes().to_vec())));
         (cx, sink)
     }
 
     /// Ejecuta una orden como si se hubiera escrito, y devuelve su resultado y lo que imprimió.
-    fn exec(engine: &Engine, lang: Lang, input: &str, args: &[&str]) -> (Result<()>, String) {
+    pub(crate) fn exec(engine: &Engine, lang: Lang, input: &str, args: &[&str]) -> (Result<()>, String) {
         let cli = Cli::try_parse_from(std::iter::once("raiz-cli").chain(args.iter().copied())).unwrap();
         let (cx, out) = cx(engine, lang, input);
         let r = run(&cx, cli.cmd);
@@ -1407,16 +1497,103 @@ mod tests {
     }
 
     #[test]
+    fn la_lista_dice_lo_que_guarda_cada_uno_y_lo_que_suman() {
+        let e = demo();
+        let es = ok(&e, Lang::Es, &["list"]);
+        let v: serde_json::Value = serde_json::from_str(&ok(&e, Lang::Es, &["list", "--json"])).unwrap();
+        let sum = |key: &str| text::fmt_size(Lang::Es, v.as_array().unwrap().iter().filter_map(|r| r["stats"][key].as_u64()).sum());
+        assert!(es.lines().next().unwrap().contains("Guarda"), "{es}");
+        assert!(es.contains(&format!("Sus carpetas suman {} y guardan aparte {}.", sum("size_bytes"), sum("data_bytes"))), "{es}");
+        assert!(ok(&e, Lang::En, &["list"]).contains("Stores"));
+        // Sin medir no se sabe: ni cifra en la columna ni suma de lo que guardan.
+        let fast = ok(&e, Lang::Es, &["list", "--fast"]);
+        assert!(fast.contains("Declaran ocupar") && !fast.contains("guardan aparte"), "{fast}");
+        let at = fast.lines().next().unwrap().split("Guarda").next().unwrap().chars().count();
+        assert!(fast.lines().skip(1).take_while(|l| !l.is_empty()).all(|l| l.chars().skip(at).take(9).collect::<String>().trim() == "-"), "{fast}");
+    }
+
+    #[test]
+    fn lo_que_no_trae_elementos_solo_dice_su_tamano() {
+        let e = demo();
+        let (_, out) = exec(&e, Lang::Es, "n\n", &["clean"]);
+        let bin = out.lines().find(|l| l.contains("Papelera")).unwrap();
+        assert!(!bin.contains("elemento") && bin.contains("B"), "{bin}");
+        assert!(out.contains("elementos"), "{out}");
+    }
+
+    #[test]
+    fn no_habla_de_un_desinstalador_cuando_no_lo_hay() {
+        let e = demo();
+        let app = e.store_programs().into_iter().find(|p| !p.is_runtime).unwrap();
+        let out = ok(&e, Lang::Es, &["uninstall", &app.id, "--dry-run"]);
+        assert!(out.contains("no se le pide a Windows") && !out.contains("desinstalador"), "{out}");
+        let (r, out) = exec(&e, Lang::Es, "", &["uninstall", &app.id, "--yes"]);
+        r.unwrap();
+        assert!(out.contains("Windows la ha quitado.") && !out.contains("desinstalador"), "{out}");
+        let mut game = e.programs().remove(0);
+        game.source = ProgramSource::Epic;
+        for lang in [Lang::Es, Lang::En] {
+            for w in [words(lang, &app), words(lang, &game)] {
+                let all = [w.dry_run, w.running, w.done, w.failed, w.still, w.anyway, w.freed].join(" ").to_lowercase();
+                assert!(!all.contains("desinstalador") && !all.contains("uninstaller"), "{all}");
+            }
+        }
+        assert!(words(Lang::Es, &game).running.contains("mods, partidas"));
+    }
+
+    /// Un juego de Epic con un mod dentro y sin una lista que se pueda leer.
+    fn epic_sin_lista() -> Engine {
+        use raiz_core::mem::{MemFs, MemRegistry, NullSystem};
+        use raiz_core::platform::{FileSystem, KnownDirs, Platform};
+        let (fs, dirs) = (Arc::new(MemFs::new()), KnownDirs::standard("Ana"));
+        let note = r#"{"AppName":"Turaco","InstallationGuid":"AA","DisplayName":"Nuclear Throne","InstallLocation":"D:/Epic/NuclearThrone","AppCategories":["games"]}"#;
+        let old = std::time::SystemTime::now() - Duration::from_secs(90 * 24 * 3600);
+        fs.add_file_bytes(&format!(r"{}\Epic\EpicGamesLauncher\Data\Manifests\a.item", dirs.program_data), note.into(), old);
+        fs.add_file(r"D:\Epic\NuclearThrone\.egstore\x", 1, old).add_file(r"D:\Epic\NuclearThrone\mods\mio.bin", 10, old);
+        assert!(fs.exists(r"D:\Epic\NuclearThrone\mods\mio.bin"));
+        Engine::new(Platform { reg: Arc::new(MemRegistry::new()), fs, sys: Arc::new(NullSystem::default()), env: Arc::new(dirs.env_map()), dirs, demo: false })
+    }
+
+    #[test]
+    fn sin_la_lista_de_epic_yes_no_se_lleva_lo_que_hayas_anadido() {
+        let mod_file = r"D:\Epic\NuclearThrone\mods\mio.bin";
+        let e = epic_sin_lista();
+        let (r, out) = exec(&e, Lang::Es, "", &["uninstall", "epic:Turaco", "--yes"]);
+        let err = r.unwrap_err().to_string();
+        assert!(err.contains("--force") && !err.contains("desinstalador") && e.p.fs.exists(mod_file), "{out}{err}");
+        assert!(out.contains("la carpeta entera, con tus mods y partidas") && out.contains("por si acaso"), "{out}");
+        // Sin --yes se ofrece: se pregunta, y con un no se queda todo.
+        let (r, _) = exec(&e, Lang::Es, "n\n", &["uninstall", "epic:Turaco"]);
+        assert!(r.is_err() && e.p.fs.exists(mod_file));
+        // Borrando del todo no se promete guardar nada.
+        let (_, out) = exec(&e, Lang::Es, "n\n", &["uninstall", "epic:Turaco", "--permanent"]);
+        assert!(!out.contains("por si acaso"), "{out}");
+        let (r, out) = exec(&e, Lang::En, "", &["uninstall", "epic:Turaco", "--yes", "--force"]);
+        r.unwrap();
+        assert!(!e.p.fs.exists(mod_file), "{out}");
+    }
+
+    #[test]
+    fn simular_con_un_juego_de_epic_no_promete_quitar_lo_que_se_queda() {
+        let e = epic_sin_lista();
+        for (lang, said) in [(Lang::Es, "lo que hayas añadido se queda"), (Lang::En, "what you added stays")] {
+            let (r, out) = exec(&e, lang, "", &["uninstall", "epic:Turaco", "--dry-run"]);
+            r.unwrap();
+            assert!(out.contains(said), "{out}");
+        }
+    }
+
+    #[test]
     fn lo_guardado_sin_bytes_tambien_dice_como_devolverlo() {
         let e = demo();
         let item = |status| raiz_core::quarantine::RecordItem { kind: LeftoverKind::RegistryKey, location: "HKCU\\Software\\Ñandú 测试".into(), size: 0, status };
         let record = |id: &str, permanent, status| Record { id: id.into(), program_name: "x".into(), created: chrono::Utc::now(), permanent, items: vec![item(status)], ..Default::default() };
         let (c, out) = cx(&e, Lang::Es, "");
-        print_outcome(&c, &ScanReport::default(), Some(&record("20240101-000000-abc", false, ItemStatus::Done)));
+        print_outcome(&c, &ScanReport::default(), Some(&record("20240101-000000-abc", false, ItemStatus::Done)), "");
         assert!(out.text().contains("quarantine restore 20240101-000000-abc"), "{}", out.text());
         // Si todo falló no hay nada guardado que devolver.
         let (c, out) = cx(&e, Lang::Es, "");
-        print_outcome(&c, &ScanReport::default(), Some(&record("20240101-000000-abc", false, ItemStatus::Failed("x".into()))));
+        print_outcome(&c, &ScanReport::default(), Some(&record("20240101-000000-abc", false, ItemStatus::Failed("x".into()))), "");
         assert!(!out.text().contains("restore"), "{}", out.text());
     }
 }
