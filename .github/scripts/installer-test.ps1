@@ -67,6 +67,53 @@ function Uninstall($step) {
   if ($script:failed -and (Test-Path $log)) { Get-Content $log -Tail 40 }
 }
 
+Add-Type @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+public static class Preguntas {
+  delegate bool Cada(IntPtr h, IntPtr x);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Cada f, IntPtr x);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr h, int id);
+  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetDlgItemText(IntPtr h, int id, StringBuilder s, int n);
+  // Contesta «Sí» o, si no hay, «Aceptar» a lo que preguntan esos programas. Da lo que decía cada ventana.
+  public static List<string> Si(int[] pids) {
+    var said = new List<string>();
+    EnumWindows((h, x) => {
+      int pid; GetWindowThreadProcessId(h, out pid);
+      var name = new StringBuilder(64); GetClassName(h, name, 64);
+      if (Array.IndexOf(pids, pid) < 0 || !IsWindowVisible(h) || name.ToString() != "#32770") return true;
+      var text = new StringBuilder(2000); GetDlgItemText(h, 0xFFFF, text, 2000);
+      said.Add(text.ToString());
+      foreach (int id in new[] { 6, 1, 2 }) if (GetDlgItem(h, id) != IntPtr.Zero) { PostMessage(h, 0x111, (IntPtr)id, IntPtr.Zero); return true; }
+      PostMessage(h, 0x466, (IntPtr)6, IntPtr.Zero);  // las de botones dibujados
+      return true;
+    }, IntPtr.Zero);
+    return said;
+  }
+}
+'@
+# Como lo haría una persona: con sus preguntas, y diciendo que sí a todo.
+function Uninstall-Asking($step) {
+  Write-Host "=== $step"
+  $log = Join-Path $temp "$step.log"
+  if (-not (Test-Path $uninstaller)) { Check $false "existe el desinstalador"; return }
+  Start-Process $uninstaller "/NORESTART", "/LOG=`"$log`""
+  $said = @()
+  $limit = (Get-Date).AddMinutes(3)
+  do {
+    Start-Sleep -Milliseconds 700
+    $ours = @(Get-Process -Name "_iu*", "_unins*", "unins000" -ErrorAction SilentlyContinue)
+    if ($ours) { $said += [Preguntas]::Si([int[]]$ours.Id) }
+  } while (((Test-Path $uninstaller) -or $ours) -and (Get-Date) -lt $limit)
+  Check (-not $ours) "el desinstalador terminó"
+  $said | Select-Object -Unique | ForEach-Object { Write-Host "      «$($_ -replace '\s+', ' ')»" }
+  Check (@($said -match "just in case|por si acaso").Count -gt 0) "pregunta por lo guardado"
+  if ($script:failed -and (Test-Path $log)) { Get-Content $log -Tail 40 }
+}
+
 function Check-Menu($present) {
   foreach ($key in $menus) {
     $name = $key -replace ".*Classes\\", ""
@@ -201,6 +248,14 @@ $kept = Join-Path $quarantine "prueba\archivo.txt"
 New-Item -ItemType Directory -Force (Split-Path $kept), $userData[0], $userData[1] | Out-Null
 Set-Content $kept "guardado"
 Set-Content (Join-Path $userData[0] "settings.json") "{}"
+# Lo quitado de otro disco se guarda en él, en una carpeta con el nombre de su entrada. La otra es de otro equipo.
+$other = Get-Volume | Where-Object { $_.DriveType -eq "Fixed" -and $_.DriveLetter -and "$($_.DriveLetter):" -ne $env:SystemDrive } | Select-Object -First 1
+$box = if ($other) { "$($other.DriveLetter):\`$Raiz" }
+if ($box) {
+  New-Item -ItemType Directory -Force "$box\prueba\3\Juego", "$box\de-otro-equipo\1" | Out-Null
+  Set-Content -LiteralPath "$box\prueba\3\Juego\datos.bin" "x"
+  (Get-Item -LiteralPath $box -Force).Attributes = "Directory, Hidden, System"
+} else { Write-Host "      sin otro disco fijo: no se prueba" }
 $sid = "S-1-5-21-1-2-3-999"
 $profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"
 $otherData = Join-Path $temp "otra-cuenta\AppData\Local\Raiz"
@@ -210,12 +265,13 @@ New-Item -Path $profileKey -Force | Out-Null
 Set-ItemProperty $profileKey ProfileImagePath (Join-Path $temp "otra-cuenta")
 try { Uninstall "desinstalar-guardando" } finally { Remove-Item $profileKey -Recurse -Force }
 Check (Test-Path $kept) "lo guardado por si acaso sigue"
+if ($box) { Check (Test-Path -LiteralPath "$box\prueba\3\Juego\datos.bin") "y lo de $box, también" }
 Check ((Get-ChildItem $otherData).Name -eq "ajeno.txt") "de otra cuenta se va lo de Raíz y sigue lo que no lo es"
 Check-Gone $parentsBefore
 
 Install "instalar-de-nuevo" @()
 Check-Installed
-Remove-Item (Join-Path $quarantine "*") -Recurse -Force
+Move-Item (Join-Path $quarantine "prueba") $temp
 # Una ruta de más de 260 letras también se tiene que ir.
 $deep = Join-Path $store ((@("carpeta-con-un-nombre-bastante-largo-" + "x" * 30) * 4) -join "\")
 New-Item -ItemType Directory -Force $deep | Out-Null
@@ -225,22 +281,22 @@ $outside = Join-Path $temp "ajeno"
 New-Item -ItemType Directory -Force $outside, $quarantine | Out-Null
 Set-Content (Join-Path $outside "no-tocar.txt") "ajeno"
 New-Item -ItemType Junction -Path (Join-Path $store "enlace") -Target $outside | Out-Null
-# Lo que se guarda en otro disco también se va. Lo que no es de este equipo, no.
-$other = Get-Volume | Where-Object { $_.DriveType -eq "Fixed" -and $_.DriveLetter -and "$($_.DriveLetter):" -ne $env:SystemDrive } | Select-Object -First 1
-$box = if ($other) { "$($other.DriveLetter):\`$Raiz" }
-if ($box) {
-  New-Item -ItemType Directory -Force (Join-Path $quarantine "20260101-101112-aaaa"), "$box\20260101-101112-aaaa\3\Juego", "$box\20260101-101112-bbbb\1" | Out-Null
-  Set-Content "$box\20260101-101112-aaaa\3\Juego\datos.bin" "x"
-  (Get-Item $box -Force).Attributes = "Directory, Hidden, System"
-} else { Write-Host "      sin otro disco fijo: no se prueba" }
-Uninstall "desinstalar-del-todo"
-if ($box) {
-  Check (-not (Test-Path "$box\20260101-101112-aaaa")) "no queda lo guardado en $box"
-  Check (Test-Path "$box\20260101-101112-bbbb") "lo que guardó en ese disco otro equipo sigue"
-  Remove-Item $box -Recurse -Force
-}
+Uninstall "desinstalar-sin-nada-guardado"
 Check (-not (Test-Path $store)) "no queda $store"
 Check (Test-Path (Join-Path $outside "no-tocar.txt")) "lo que había tras un enlace sigue"
+Check-Gone $parentsBefore
+
+# Con algo guardado y diciendo que sí se borra todo, también lo que se quedó en otro disco.
+Install "instalar-otra-vez" @()
+New-Item -ItemType Directory -Force $quarantine | Out-Null
+Move-Item (Join-Path $temp "prueba") $quarantine
+Uninstall-Asking "desinstalar-del-todo"
+if ($box) {
+  Check (-not (Test-Path -LiteralPath "$box\prueba")) "no queda lo guardado en $box"
+  Check (Test-Path -LiteralPath "$box\de-otro-equipo\1") "lo que guardó en ese disco otro equipo sigue"
+  Remove-Item -LiteralPath $box -Recurse -Force
+}
+Check (-not (Test-Path $store)) "no queda $store"
 Check-Gone $parentsBefore
 
 Remove-Item $temp -Recurse -Force -ErrorAction SilentlyContinue

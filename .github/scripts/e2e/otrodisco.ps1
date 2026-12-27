@@ -45,8 +45,8 @@ function OdDiskpart([string[]]$lineas) {
   Start-Sleep 2
 }
 
-# ---- D:, con un juego de 3 GB
-$dir = "D:\RaizOtroDisco\El juego"
+# ---- D:, con un juego de 3 GB. Se llama como su carpeta: fuera de los sitios de siempre, si no, Raíz no la marca sola.
+$dir = "D:\RaizOtroDisco\Raiz Otro Disco"
 $caja = 'D:\$Raiz'
 OdInstala $dir "Raiz Otro Disco" 3GB
 $huella = Huella $dir; $permisos = OdPermisos $dir; $deC = OdLibre "C"; $deD = OdLibre "D"
