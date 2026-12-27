@@ -867,6 +867,8 @@ impl RaizApp {
             kit::dim(ui, lang.pick("Su desinstalador no se ha abierto. Raíz no ha tocado nada.", "Its uninstaller did not open. Raíz has not touched anything."));
             ui.add_space(8.0);
             kit::notice(ui, icons::WARNING_CIRCLE, p.danger, &i18n::fail(lang, e));
+        } else if wz.cancel.load(Ordering::SeqCst) {
+            kit::dim(ui, lang.pick("Has dejado de esperar y su desinstalador no ha terminado. Raíz no ha tocado nada.", "You stopped waiting and its uninstaller has not finished. Raíz has not touched anything."));
         } else {
             kit::dim(ui, lang.pick("Su desinstalador se cerró antes de terminar, o le dijiste que no. Raíz no ha tocado nada.", "Its uninstaller closed before finishing, or you told it not to. Raíz has not touched anything."));
         }
