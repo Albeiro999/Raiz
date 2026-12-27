@@ -12,7 +12,7 @@ Para quitar Raíz:
 2. En Ajustes, apaga «Desinstalar con Raíz» si lo encendiste.
 3. Borra esta carpeta y las carpetas Raiz de %APPDATA%, %LOCALAPPDATA% y %PROGRAMDATA%.
 
-Ayuda y versiones nuevas: https://github.com/Albeiro999/Desinstalador-prueba
+Ayuda y versiones nuevas: https://github.com/Albeiro999/Raiz
 
 
 ------------------------------------------------------------------------------
@@ -32,4 +32,4 @@ To remove Raíz:
 2. In Settings, turn off "Uninstall with Raíz" if you turned it on.
 3. Delete this folder and the Raiz folders in %APPDATA%, %LOCALAPPDATA% and %PROGRAMDATA%.
 
-Help and new versions: https://github.com/Albeiro999/Desinstalador-prueba
+Help and new versions: https://github.com/Albeiro999/Raiz

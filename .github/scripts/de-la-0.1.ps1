@@ -12,8 +12,14 @@ function Permisos($dir) {
   }) -join "`n"
 }
 
+# Se publicó en el repositorio de pruebas, que algún día puede no estar.
 $vieja = Join-Path $env:RUNNER_TEMP "raiz-cli-0.1.2.exe"
-Invoke-WebRequest "https://github.com/Albeiro999/Desinstalador-prueba/releases/download/v0.1.2/raiz-cli.exe" -OutFile $vieja
+try { Invoke-WebRequest "https://github.com/Albeiro999/Desinstalador-prueba/releases/download/v0.1.2/raiz-cli.exe" -OutFile $vieja }
+catch {
+  if ($_.Exception.Response.StatusCode -ne 404) { throw }
+  Write-Host "::warning::La 0.1.2 ya no se puede descargar: no se ha comprobado que lo que guardó se pueda devolver."
+  exit 0
+}
 
 # Un programa inventado. Su desinstalador es una copia de reg.exe que solo quita su entrada de la lista.
 $nombre = "Raiz Antigua"

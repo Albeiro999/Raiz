@@ -1,7 +1,7 @@
 ﻿; Instalador de Raíz (Inno Setup 6.7). Desde la raíz del repositorio:
 ;   ISCC.exe "/DAppVersion=1.2.3" "/DBinDir=target\release" "/Odist" installer\raiz.iss
 
-#define Repo "https://github.com/Albeiro999/Desinstalador-prueba"
+#define Repo "https://github.com/Albeiro999/Raiz"
 #define AppGuid "A9C71637-4777-479D-A9A1-D8D85AA96070"
 ; Las dos marcas que pone Raíz: la segunda se ve desde otra sesión de Windows.
 #define Mutexes "RaizEnMarcha,Global\RaizEnMarcha"

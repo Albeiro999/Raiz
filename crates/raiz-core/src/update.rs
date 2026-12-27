@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use crate::platform::Platform;
 
-pub const REPO: &str = "Albeiro999/Desinstalador-prueba";
+pub const REPO: &str = "Albeiro999/Raiz";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Página del proyecto.
@@ -120,15 +120,16 @@ mod tests {
 
     #[test]
     fn solo_se_enseñan_direcciones_del_proyecto() {
+        assert_eq!(repo_url(), env!("CARGO_PKG_REPOSITORY"));
         let pagina = format!("{}/releases", repo_url());
         for url in [
-            "https://evil.example/Albeiro999/Desinstalador-prueba/releases/tag/v2",
-            "http://github.com/Albeiro999/Desinstalador-prueba/releases",
+            "https://evil.example/Albeiro999/Raiz/releases/tag/v2",
+            "http://github.com/Albeiro999/Raiz/releases",
             "https://github.com/otro/repo/releases/tag/v2",
-            "https://github.com/Albeiro999/Desinstalador-prueba.evil/x",
-            "https://github.com.evil.example/Albeiro999/Desinstalador-prueba/x",
+            "https://github.com/Albeiro999/Raiz.evil/x",
+            "https://github.com.evil.example/Albeiro999/Raiz/x",
             "javascript:alert(1)",
-            "https://github.com/Albeiro999/Desinstalador-prueba/ x",
+            "https://github.com/Albeiro999/Raiz/ x",
             "",
         ] {
             let body = serde_json::json!({ "tag_name": "v2.0.0", "html_url": url }).to_string();

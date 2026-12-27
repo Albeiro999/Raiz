@@ -59,8 +59,6 @@ static FRAMES: AtomicU64 = AtomicU64::new(0);
 static SMOKE_DONE: AtomicBool = AtomicBool::new(false);
 static STARTED: OnceLock<Instant> = OnceLock::new();
 
-const ISSUES_URL: &str = "https://github.com/Albeiro999/Desinstalador-prueba/issues";
-
 /// Lee las opciones de la línea de órdenes que afectan al arranque.
 /// `--renderer=opengl|wgpu`, `--smoke-test[=segundos]`; también `RAIZ_RENDERER`.
 pub fn init(args: &[String]) -> Gfx {
@@ -172,8 +170,9 @@ pub fn fatal(what: &str) {
     log(&format!("FALLO GRAVE: {what}"));
     let log = log_path().map(|p| p.display().to_string()).unwrap_or_else(|| "-".into());
     let text = format!(
-        "Raíz no pudo continuar.\n\n{what}\n\nLos detalles están en:\n{log}\n\nPuedes enviar ese archivo en:\n{ISSUES_URL}\n\n\
-         ---\nRaíz could not continue. Details are in the file above."
+        "Raíz no pudo continuar.\n\n{what}\n\nLos detalles están en:\n{log}\n\nPuedes enviar ese archivo en:\n{}/issues\n\n\
+         ---\nRaíz could not continue. Details are in the file above.",
+        raiz_core::update::repo_url()
     );
     message_box("Raíz", &text);
 }

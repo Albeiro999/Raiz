@@ -3,9 +3,10 @@ resolver = "3"
 members = ["crates/raiz-core", "crates/raiz-cli", "crates/raiz-gui"]
 
 [workspace.package]
-version = "1.1.0"
+version = "1.1.1"
 edition = "2024"
 license = "MIT"
+repository = "https://github.com/Albeiro999/Raiz"
 rust-version = "1.95"
 
 [workspace.dependencies]
