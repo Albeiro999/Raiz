@@ -1,7 +1,7 @@
 # Pruebas del motor con programas de verdad en un Windows de verdad. Instala, quita con raiz-cli
 # y comprueba. Cambia mucho el equipo: solo para máquinas de usar y tirar (CI).
 # Cada comprobación dice OK o ERROR y no para.
-param([string]$Cli = "target\release\raiz-cli.exe", [string]$Partes = "permisos,reales,inventado,resto,parecidos,epic,store,steam,disco,otrodisco")
+param([string]$Cli = "target\release\raiz-cli.exe", [string]$Partes = "permisos,reales,inventado,resto,parecidos,epic,store,steam,disco,otrodisco,sitio")
 $ErrorActionPreference = "Continue"
 if (-not $env:CI) { Write-Host "ERROR: solo se ejecuta en CI (cambia el equipo)"; exit 1 }
 $Cli = (Resolve-Path $Cli).Path

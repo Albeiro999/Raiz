@@ -97,6 +97,7 @@ jobs:
           - { nombre: programas, partes: "permisos,reales,inventado,resto,parecidos" }
           - { nombre: tiendas y disco, partes: "epic,store,steam,disco" }
           - { nombre: otro disco, partes: "otrodisco" }
+          - { nombre: hacer sitio, partes: "sitio" }
     name: e2e (${{ matrix.nombre }})
     steps:
       - uses: actions/checkout@v5
