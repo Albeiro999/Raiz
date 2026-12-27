@@ -23,7 +23,7 @@ fn offers(g: &Ground, temp: u64) -> Room {
     let items = vec![JunkItem { path: r"C:\Users\Ana\AppData\Local\Temp\a".into(), is_dir: true, size: temp * GB, modified: None }];
     let junk = [JunkGroup { kind: JunkKind::UserTemp, app: None, bytes: temp * GB, items, selected: false, busy: None }];
     let known = Known { programs: &programs, junk: if temp > 0 { &junk } else { &[] }, gone: &ScanReport::default(), permanent: false };
-    room::build(g.clone(), &known, &Facts { stats: &stats, kept: Vec::new(), bin: 0, snag: &|_, _| None, mixed: &|_, _| false })
+    room::build(g.clone(), &known, &Facts { stats: &stats, kept: Vec::new(), bin: 0, snag: &|_, _| None, mixed: &|_, _| false, leaves: &|_| 0 })
 }
 
 fn ticked(st: &RoomState) -> Vec<Thing> {

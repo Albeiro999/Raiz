@@ -59,6 +59,8 @@ struct Pc {
     kept: u64,
     bin: u64,
     snags: Vec<(&'static str, Why)>,
+    /// Los gigas que deja en su carpeta cada uno.
+    leaves: Vec<(&'static str, u64)>,
 }
 
 fn item(path: &str, gb: u64) -> JunkItem {
@@ -84,6 +86,7 @@ fn pc() -> Pc {
         kept: 9,
         bin: 4,
         snags: Vec::new(),
+        leaves: Vec::new(),
     }
 }
 
@@ -101,6 +104,7 @@ impl Pc {
             bin: self.bin * GB,
             snag: &|p, _| self.snags.iter().find(|(id, _)| *id == p.id).map(|(_, why)| *why),
             mixed: &|_, dir| dir.contains("Partidas"),
+            leaves: &|p| self.leaves.iter().find(|(id, _)| *id == p.id).map_or(0, |(_, gb)| gb * GB),
         };
         build(g.clone(), &known, &facts)
     }
@@ -145,6 +149,13 @@ fn de_lo_que_menos_duele_a_lo_que_mas() {
             (Thing::Used(id("dos")), 10, 0),
         ]
     );
+    // De los olvidados cuenta también desde cuándo; de los demás, antes lo que se gana en el momento que lo que se guarda.
+    let order = |days: i64| {
+        let mut pc = pc();
+        pc.stats.get_mut("olvidado").unwrap().last_used = Some(Utc::now() - Duration::days(days));
+        list(&pc.room(&ground())).into_iter().filter_map(|(t, ..)| if let Thing::Idle(id) | Thing::Used(id) = t { Some(id) } else { None }).collect::<Vec<_>>()
+    };
+    assert_eq!((order(3000), order(3)), (["olvidado", "juego", "usado", "dos"].map(id).to_vec(), ["juego", "usado", "dos", "olvidado"].map(id).to_vec()));
     assert!(room.ticked().next().is_none());
     assert_eq!(room.kept(), ["a"]);
 }
@@ -516,6 +527,17 @@ fn las_cuentas_salen_con_cualquier_mezcla() {
     }
 }
 
+/// De sus copias de las actualizaciones Windows solo dice cuánto ocupan: salen de lo suyo.
+#[test]
+fn las_copias_de_windows_salen_de_windows() {
+    let copies = JunkGroup { bytes: 2 * GB, ..group(JunkKind::DeliveryCache, Vec::new()) };
+    let mut room = Pc { junk: vec![copies], ..pc() }.room(&ground());
+    assert_eq!(list(&room)[0], (Thing::Temp, 2, 0));
+    tick(&mut room, &[Thing::Temp]);
+    let after = room.preview();
+    assert_eq!((of(&after, Layer::Windows), after.drive.free), (Some(201), 22 * GB));
+}
+
 #[test]
 fn de_quien_es_una_piedra() {
     let (g, room) = (ground(), pc().room(&ground()));
@@ -549,6 +571,44 @@ fn un_programa_dentro_de_lo_que_guarda() {
     assert_eq!((room.gain(), stones(&room.preview()).filter(|(_, s)| s.what == app("olvidado")).count()), ((8 * GB, 6 * GB), 0));
 }
 
+/// Al quitar un juego de Epic se queda en su carpeta lo que no puso Epic: no se promete. Lo que haya dentro que se quite
+/// por otro lado, sí.
+#[test]
+fn lo_que_deja_un_juego_no_se_promete() {
+    let g = ground();
+    let saves = r"C:\Program Files\Usado\Juegos\Juego\Cache";
+    let mut pc = Pc { leaves: vec![("juego", 3)], ..pc() };
+    let game = |room: &Room| list(room).into_iter().find(|(t, ..)| *t == Thing::Idle(id("juego"))).unwrap();
+    let mut room = pc.room(&g);
+    assert_eq!(game(&room), (Thing::Idle(id("juego")), 87, 0));
+    tick(&mut room, &[Thing::Idle(id("juego"))]);
+    let after = room.preview();
+    assert_eq!((room.gain(), of(&after, Layer::Games), after.drive.free), ((87 * GB, 0), Some(3), 107 * GB));
+    square(&after);
+    assert_eq!(room.whose(Layer::Games, &g.strata[2].stones[0]).unwrap().map(|i| room.offers()[i].thing.clone()), Ok(Thing::Idle(id("juego"))));
+    pc.junk.push(group(JunkKind::AppCache, vec![item(saves, 10)]));
+    let mut room = pc.room(&g);
+    assert_eq!(game(&room).1, 87);
+    tick(&mut room, &[Thing::Caches, Thing::Idle(id("juego"))]);
+    assert_eq!((room.gain(), of(&room.preview(), Layer::Games)), ((88 * GB, 0), Some(3)), "y el giga de la caché del navegador");
+    // Si se queda todo no hay nada que ganar.
+    pc.leaves[0].1 = 90;
+    assert!(!pc.room(&g).offers().iter().any(|o| o.thing == Thing::Idle(id("juego"))));
+}
+
+/// Una carpeta del mapa puede no tener más que lo que se limpia de ella: entonces se va con ello.
+#[test]
+fn una_carpeta_que_solo_tiene_lo_que_se_limpia() {
+    let dumps = r"C:\Users\Ana\AppData\Local\CrashDumps";
+    let mut g = ground();
+    g.strata[3].stones[0] = Stone { bytes: 12 * GB, ..stone("CrashDumps", dumps, 0, What::Folder) };
+    let whose = |some: u64| {
+        let room = Pc { junk: vec![group(JunkKind::CrashReports, vec![item(&format!(r"{dumps}\a.dmp"), some), item(&format!(r"{dumps}\b.dmp"), 2)])], ..pc() }.room(&g);
+        room.whose(Layer::Data, &g.strata[3].stones[0]).map(|w| room.offers()[w.unwrap()].thing.clone())
+    };
+    assert_eq!((whose(10), whose(9)), (Some(Thing::Temp), None));
+}
+
 #[test]
 fn de_cada_disco_se_limpia_solo_lo_suyo() {
     let mut pc = pc();
@@ -561,6 +621,7 @@ fn de_cada_disco_se_limpia_solo_lo_suyo() {
     assert_eq!(of(Thing::Caches, r"D:\"), [(JunkKind::BrowserCache, 1, 50, true)]);
     let bin = |root: &str| junk(&Thing::Bin, &pc.junk, root, root == r"C:\").iter().flat_map(|g| &g.items).map(|i| i.path.clone()).collect::<Vec<_>>();
     assert_eq!((bin(r"C:\"), bin(r"D:\")), (vec![id(r"C:\$Recycle.Bin")], vec![id(r"D:\$Recycle.Bin")]), "cada disco tiene la suya");
+    assert_eq!(junk(&Thing::Bin, &[], r"C:\", true).len(), 1, "aunque estuviera vacía al buscar");
     let busy: Vec<_> = pc.junk.iter().map(|g| JunkGroup { busy: Some("Chrome".into()), ..g.clone() }).collect();
     assert!(junk(&Thing::Caches, &busy, r"C:\", true).is_empty());
 }
@@ -614,9 +675,9 @@ fn en_el_equipo_de_la_demostracion() {
             room.offers.iter_mut().enumerate().for_each(|(n, o)| o.ticked = n == i);
             let after = room.preview();
             assert_eq!(others(&after, &id), others(&g, &id), "{id}");
-            // De lo que guarda fuera pueden quedar cosas del usuario.
+            // De lo que guarda fuera pueden quedar cosas del usuario, y en la carpeta de uno de Epic, lo que no puso Epic.
             let mine = |g: &Ground| stones(g).filter(|(at, s)| room.whose(g.strata[at.0].layer, s) == Some(Ok(i))).map(|(at, _)| g.strata[at.0].layer).collect::<Vec<_>>();
-            assert!(!mine(&g).is_empty() && mine(&after).iter().all(|l| *l == Layer::Data), "{id}");
+            assert!(!mine(&g).is_empty() && mine(&after).iter().all(|l| *l == Layer::Data || id.starts_with("epic:")), "{id}");
         }
         for goal in room.goals() {
             let enough = room.choose(goal - g.drive.free);

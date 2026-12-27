@@ -316,7 +316,9 @@ impl RaizApp {
         let now = ctx.input(|i| i.time);
         // Uno largo taparía los botones de debajo.
         let text = raiz_core::text::brief(&text.into(), 240);
-        self.toasts.push(Toast { text, kind, until: now + if kind == ToastKind::Info { 5.0 } else { 9.0 } });
+        // Lo que se tarda en leerlo.
+        let long = 2.5 + text.chars().count() as f64 / 18.0;
+        self.toasts.push(Toast { text, kind, until: now + long.max(if kind == ToastKind::Info { 5.0 } else { 9.0 }) });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
         }
@@ -798,7 +800,8 @@ impl RaizApp {
                         ui.ctx().accesskit_node_builder(text.id, |n| n.set_live(live));
                     });
                 });
-                let all = r.response.interact(Sense::click());
+                // Con una pregunta abierta, el tabulador no sale de ella.
+                let all = r.response.interact(if self.confirm.is_some() { Sense::hover() } else { Sense::click() });
                 all.widget_info(|| WidgetInfo::labeled(Role::Button, true, self.lang.fill("Cerrar el aviso: {}", "Dismiss the notice: {}", &[&toast.text])));
                 if all.has_focus() {
                     ui.painter().rect_stroke(all.rect.expand(2.0), 13, Stroke::new(2.0, p.info), StrokeKind::Outside);
@@ -1049,7 +1052,7 @@ impl RaizApp {
             Confirm::EmptyNow { .. } if self.batch.is_some() => self.batch_empty(),
             Confirm::EmptyNow { .. } => self.cleanup_empty(),
             Confirm::CleanJunk => self.clean_junk(),
-            Confirm::Room => self.make_room(),
+            Confirm::Room => self.make_room(ctx),
             Confirm::PermanentOn => self.settings.permanent_delete = true,
             Confirm::StartupKeep { id, .. } => self.set_startup(&id, false),
             Confirm::SelfUninstall { id } => self.uninstall_self(ctx, &id),

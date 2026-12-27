@@ -1010,19 +1010,25 @@ fn para_hacer_sitio_solo_lo_que_esta_entero() {
     let (mut p, _reg, fs) = mem_platform();
     plug(&mut p, &[("E:", GAMES)]);
     let [whole, half] = [uninstalled(&p, &fs, "E:"), uninstalled(&p, &fs, "E:")];
-    let ids = |p: &Platform, root: &str| kept_on(p, root).into_iter().map(|(id, bytes)| (id, bytes > 0)).collect::<Vec<_>>();
-    let mut both = vec![(whole.id.clone(), true), (half.id.clone(), true)];
-    both.sort();
-    assert_eq!([ids(&p, r"C:\"), ids(&p, r"E:\")].map(|mut l| { l.sort(); l }), [both.clone(), both], "en cada disco, lo que tiene");
+    let ids = |p: &Platform, root: &str| kept_on(p, root).into_iter().collect::<BTreeMap<_, _>>();
+    let there = |recs: &[&Record], bytes| recs.iter().map(|r| (r.id.clone(), bytes)).collect::<BTreeMap<_, _>>();
+    // Vaciar una es vaciarla entera: de los 150 bytes de E: y los 30 de Windows, se dice en E:.
+    assert_eq!([ids(&p, r"C:\"), ids(&p, r"E:\")], [BTreeMap::new(), there(&[&whole, &half], 150)]);
+    // Con más en el de Windows, en el de Windows.
+    let items = install(&p, &fs, "E:");
+    fs.add_file(&winpath::join(&p.dirs.app_data, r"Foo\d.bin"), 9000, SystemTime::UNIX_EPOCH);
+    let here = execute(&p, "Foo", &items, &[], false).unwrap();
+    assert_eq!((ids(&p, r"C:\").into_keys().collect::<Vec<_>>(), ids(&p, r"E:\").len()), (vec![here.id.clone()], 2));
+    assert!((9030..12_000).contains(&ids(&p, r"C:\")[&here.id]), "{:?}", ids(&p, r"C:\"));
     // Lo suyo del disco de Windows no puede volver: hay otra cosa en su sitio.
     let prefs = winpath::join(&p.dirs.app_data, r"Foo\c.ini");
     fs.add_file(&prefs, 99, SystemTime::now());
     assert!(!restore(&p, &half.id).unwrap().failed.is_empty() && list(&p).iter().any(|r| r.id == half.id && r.half_restored()));
-    assert_eq!(ids(&p, r"C:\"), [(whole.id.clone(), true)]);
+    assert_eq!(ids(&p, r"E:\"), there(&[&whole], 150));
     // Se quita el disco de los juegos.
     fs.change_letter("E:", "Z:");
     plug(&mut p, &[]);
-    assert_eq!(ids(&p, r"C:\"), []);
+    assert_eq!(ids(&p, r"C:\"), BTreeMap::new());
 }
 
 /// Con cosas en dos discos y uno quitado, lo del que está se borra en el momento.

@@ -29,6 +29,8 @@ const MAX_NOTE: usize = 4 << 20;
 const MAX_LIST: usize = 256 << 20;
 /// Una partida que cambió bastante después de instalar el juego es de quien juega.
 const PLAYED: Duration = Duration::from_secs(24 * 3600);
+/// Hasta dónde se entra en la carpeta de un juego.
+const DEEP: usize = 64;
 
 /// Un apunte del lanzador.
 struct Note {
@@ -358,6 +360,39 @@ pub(crate) fn plan(p: &Platform, game: &EpicInfo, dir: &str) -> Option<Plan> {
     Some(Plan { dir: dir.to_string(), files, dirs, since, notes: mine.iter().map(|n| n.file.clone()).collect() })
 }
 
+impl Plan {
+    /// Lo que ocupa lo que se quedaría en su carpeta.
+    pub(crate) fn stays(&self, p: &Platform) -> u64 {
+        let (mut total, mut stack) = (0u64, vec![(self.dir.clone(), String::new(), 0)]);
+        while let Some((dir, rel, depth)) = stack.pop() {
+            let list = p.fs.list_dir(&dir);
+            let yours = personal::sorter(p, &dir, &list);
+            for e in list {
+                let name = inside(&rel, &e.name);
+                if e.is_dir && !e.is_link && self.dirs.contains(&name) && depth <= DEEP {
+                    stack.push((e.path, name, depth + 1));
+                } else if name != STORE && (e.is_dir || !self.is_epics(&e, &name, &yours)) {
+                    total = total.saturating_add(p.fs.dir_size(&e.path));
+                }
+            }
+        }
+        total
+    }
+
+    /// ¿Está en la lista y sigue como lo puso Epic? `name`: como en la lista.
+    fn is_epics(&self, e: &FsEntry, name: &str, yours: &dyn Fn(&FsEntry) -> bool) -> bool {
+        let Some(size) = self.files.get(name) else { return false };
+        let later = || e.modified.zip(self.since).is_some_and(|(m, s)| m > s + PLAYED);
+        size.is_none_or(|s| s == e.size) && !(yours(e) && later())
+    }
+}
+
+/// Cómo está en la lista lo que hay en la carpeta `rel`.
+fn inside(rel: &str, name: &str) -> String {
+    let name = name.to_lowercase();
+    if rel.is_empty() { name } else { format!(r"{rel}\{name}") }
+}
+
 /// Borra lo que puso Epic y, cuando ya no queda nada de ello, los apuntes del lanzador: si algo falla a la
 /// mitad, Epic sigue viendo el juego y puede repararlo. Lo que ha cambiado desde que lo puso Epic (mods,
 /// ajustes, partidas) se queda, como lo que nunca fue suyo. `false` si se ha dicho que no a la mitad.
@@ -390,7 +425,7 @@ impl Work<'_> {
     /// `rel`: la carpeta, como en la lista.
     fn clear(&mut self, dir: &str, rel: &str, depth: usize) {
         let list = match self.p.fs.try_list_dir(dir) {
-            Ok(list) if depth <= 64 => list,
+            Ok(list) if depth <= DEEP => list,
             Ok(_) => return,
             Err(e) => {
                 self.failed.get_or_insert(e);
@@ -402,13 +437,12 @@ impl Work<'_> {
             if self.cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let name = e.name.to_lowercase();
-            let name = if rel.is_empty() { name } else { format!(r"{rel}\{name}") };
+            let name = inside(rel, &e.name);
             if e.is_dir {
                 if !e.is_link && self.plan.dirs.contains(&name) {
                     self.clear(&e.path, &name, depth + 1);
                 }
-            } else if self.is_epics(&e, &name, &yours)
+            } else if self.plan.is_epics(&e, &name, &yours)
                 && let Err(err) = self.p.fs.remove_file(&e.path)
                 && !self.p.fs.missing(&e.path) {
                 self.failed.get_or_insert(io::Error::new(err.kind(), format!("{}: {err}", e.name)));
@@ -418,13 +452,6 @@ impl Work<'_> {
             // Solo se va si se ha quedado vacía.
             let _ = self.p.fs.remove_dir(dir);
         }
-    }
-
-    /// ¿Está en la lista y sigue como lo puso Epic?
-    fn is_epics(&self, e: &FsEntry, name: &str, yours: &dyn Fn(&FsEntry) -> bool) -> bool {
-        let Some(size) = self.plan.files.get(name) else { return false };
-        let later = || e.modified.zip(self.plan.since).is_some_and(|(m, s)| m > s + PLAYED);
-        size.is_none_or(|s| s == e.size) && !(yours(e) && later())
     }
 }
 

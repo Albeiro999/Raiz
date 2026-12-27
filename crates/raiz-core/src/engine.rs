@@ -422,6 +422,7 @@ impl Engine {
             bin: self.p.sys.recycle_bin(Some(&ground.drive.root)).map_or(0, |b| b.bytes),
             snag: &|p, homes| self.snag(p, homes, all, &stats[&p.id]),
             mixed: &|p, dir| inspect(p)(&self.p, dir).is_some(),
+            leaves: &|p| p.epic.as_ref().and_then(|game| epic::plan(&self.p, game, self.program_dirs(p, all).first()?)).map_or(0, |plan| plan.stays(&self.p)),
         };
         room::build(ground, known, &facts)
     }

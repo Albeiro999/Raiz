@@ -158,7 +158,11 @@ fn quita_lo_que_puso_epic_y_nada_mas() {
     let prog = pc.prog();
     let anchors = pc.e.prepare(&prog);
     assert_eq!(anchors.yours, None);
+    let fs: Arc<dyn FileSystem> = pc.fs.clone();
+    let p = Platform { reg: pc.reg.clone(), fs, sys: Arc::new(NullSystem::default()), env: Arc::default(), dirs: KnownDirs::standard("Ana"), demo: false };
+    let stays = plan(&p, prog.epic.as_ref().unwrap(), DIR).unwrap().stays(&p);
     assert_eq!(pc.quit().unwrap(), DONE);
+    assert_eq!((stays, pc.fs.dir_size(DIR)), (45 + 64 + 10, stays), "se sabe antes");
     for gone in [r"NuclearThrone.exe", r"Saves\ejemplo.sav", r"Data\Música", r"Data\pak.bin", r"Data\dlc.bin", "Vacio", ".egstore"] {
         assert!(!pc.has(&format!(r"{DIR}\{gone}")), "{gone}");
     }

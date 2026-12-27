@@ -68,6 +68,8 @@ struct Work {
     stuck: usize,
     /// Los programas, que se quitan después, uno detrás de otro.
     programs: Vec<String>,
+    /// Lo guardado que se está vaciando.
+    emptying: Vec<String>,
 }
 
 /// Lo que se hizo la última vez.
@@ -297,9 +299,9 @@ impl RaizApp {
             RoomMsg::Finished { awake } => {
                 let mut programs = if work.cancel.load(Ordering::SeqCst) { Vec::new() } else { std::mem::take(&mut work.programs) };
                 let end = how_it_went(lang, work);
+                work.emptying.iter().for_each(|id| self.history.working(id, false));
                 self.land.room = None;
                 self.cleanup.held = false;
-                self.history.all_done();
                 self.rescan_cleanup();
                 self.land.outdated();
                 if !end.is_empty() {
@@ -352,6 +354,13 @@ impl RaizApp {
         }
     }
 
+    /// Lo que se dice que quedará libre, y lo que se quedará guardado por si acaso.
+    #[cfg(test)]
+    pub fn promised(&self) -> Option<(u64, u64)> {
+        let st = self.land.room.as_ref()?;
+        Some((st.after.as_ref()?.drive.free, st.room.as_ref()?.gain().1))
+    }
+
     /// Título y texto de la pregunta antes de hacer sitio, y si se va algo que no tiene vuelta atrás.
     pub fn room_text(&self) -> (String, String, bool) {
         let (lang, forever) = (self.lang, self.settings.permanent_delete);
@@ -402,14 +411,17 @@ impl RaizApp {
     }
 
     /// Hace lo que se ha elegido: primero lo que quita Raíz y después los programas.
-    pub fn make_room(&mut self) {
+    pub fn make_room(&mut self, ctx: &Context) {
         let (id, lang) = (self.next_id(), self.lang);
-        let Some((junk, gone)) = self.cleanup.seen().filter(|_| !self.cleanup.busy()) else { return };
-        let Some(st) = self.land.room.as_mut().filter(|r| !r.busy()) else { return };
+        let found = self.cleanup.seen().filter(|_| !self.cleanup.busy());
+        let Some(((junk, gone), st)) = found.zip(self.land.room.as_mut().filter(|r| !r.busy() && r.room.is_some())) else {
+            // Mientras se preguntaba se ha quitado el disco, o se está buscando otra vez.
+            return self.toast(ctx, ToastKind::Note, lang.pick("Algo ha cambiado mientras tanto. Mira la cuenta otra vez.", "Something has changed in the meantime. Check the sums again."));
+        };
         let Some(room) = &st.room else { return };
         let g = room.ground();
         let (root, windows, free) = (g.drive.root.clone(), g.windows, g.drive.free);
-        let (mut steps, mut programs, mut idle) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut steps, mut programs, mut idle, mut emptying) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         // Las sobras se quitan de una vez: en el Historial son una sola cosa.
         let mut left: Option<(Vec<Thing>, ScanReport)> = None;
         for t in room.ticked().map(|o| &o.thing) {
@@ -421,8 +433,9 @@ impl RaizApp {
                     }
                 }
                 Thing::Kept => {
-                    room.kept().iter().for_each(|id| self.history.working(id, true));
-                    steps.push((vec![t.clone()], RoomStep::Empty(room.kept().to_vec())));
+                    emptying = room.kept().to_vec();
+                    emptying.iter().for_each(|id| self.history.working(id, true));
+                    steps.push((vec![t.clone()], RoomStep::Empty(emptying.clone())));
                 }
                 Thing::Temp | Thing::Caches | Thing::Bin => {
                     let groups: Vec<JunkGroup> = room::junk(t, junk, &root, windows);
@@ -443,7 +456,7 @@ impl RaizApp {
             steps.push((things, RoomStep::Remove { name: cleanup::removed_name(lang, &report), report: Box::new(report) }));
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        st.work = Some(Work { id, cancel: cancel.clone(), programs, ..Work::default() });
+        st.work = Some(Work { id, cancel: cancel.clone(), programs, emptying, ..Work::default() });
         st.settle();
         self.land.won = Some(Won { root: root.clone(), free, told: false });
         self.cleanup.held = true;

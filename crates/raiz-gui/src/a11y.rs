@@ -836,6 +836,25 @@ fn lo_que_se_pregunta_no_cambia_solo() {
     assert!(main(&ui), "{}", ui.dump());
 }
 
+/// Si al aceptar ya no se puede, se dice: no hay un botón que no hace nada. Y al acabar solo se suelta lo que era de esto.
+#[test]
+fn si_al_aceptar_ya_no_se_puede_se_dice() {
+    let mut ui = Ui::new(Page::Disk);
+    ui.open_room();
+    ui.click("Hacer sitio");
+    ui.app.cleanup.held = true;
+    ui.key(Key::Tab, Modifiers::NONE);
+    ui.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(ui.find("Algo ha cambiado mientras tanto.").len(), 1, "{}", ui.dump());
+    ui.app.cleanup.held = false;
+    ui.app.history.working("otra", true);
+    ui.wait_to_click("Hacer sitio");
+    ui.key(Key::Tab, Modifiers::NONE);
+    ui.key(Key::Enter, Modifiers::NONE);
+    ui.wait_for("Ver cómo queda el disco");
+    assert!(ui.app.history.is_working("otra"));
+}
+
 /// Lo que solo se guarda no da sitio en el momento: al acabar se dice qué ha pasado con ello.
 #[test]
 fn siempre_se_dice_como_ha_acabado() {
@@ -860,7 +879,7 @@ fn lo_marcado_en_programas_no_se_mezcla() {
     ui.key(Key::Tab, Modifiers::NONE);
     let mine: std::collections::HashSet<String> = ui.app.inv.programs.iter().filter(|p| ["Discord", "Spotify"].contains(&p.name.as_str())).map(|p| p.id.clone()).collect();
     ui.app.list.checked = mine.clone();
-    ui.app.make_room();
+    ui.app.make_room(&ui.ctx.clone());
     ui.app.confirm = Some(crate::app::Confirm::BatchStart);
     ui.wait_for("Ver cómo queda el disco");
     assert!(ui.app.confirm.is_none() && ui.app.list.checked == mine);
@@ -932,6 +951,33 @@ fn cada_disco_ofrece_lo_suyo() {
     ui.click("Disco: C:");
     ui.wait_for("Marea de Cobre, ");
     assert_eq!(of(&ui, "Marea de Cobre, "), Some(Toggled::False));
+}
+
+/// Lo que se dice antes es lo que hay después, aunque se marque todo. Lo que deje un desinstalador en su carpeta no se sabe
+/// hasta que acaba (en la demo, 22 MB): se queda guardado, y entre las dos cosas nunca es menos de lo que se dijo.
+#[test]
+fn se_cumple_lo_prometido() {
+    for (n, first) in ["Archivos que ya no sirven, ", "Vastlands of Oru, "].into_iter().enumerate() {
+        let mut ui = Ui::new(Page::Disk);
+        ui.open_room();
+        if n == 1 {
+            ui.click("Disco: D:");
+            ui.wait_for(first);
+        }
+        let boxes = |ui: &Ui, on: Toggled| ui.nodes.iter().map(|(_, n)| n).filter(|n| n.role() == Role::CheckBox && n.toggled() == Some(on)).map(|n| Ui::name(n).to_string()).collect::<Vec<_>>();
+        for name in boxes(&ui, Toggled::False) {
+            ui.click(&name);
+        }
+        assert!(boxes(&ui, Toggled::False).is_empty() && boxes(&ui, Toggled::True).len() >= 5, "{}", ui.dump());
+        let (free, later) = ui.app.promised().unwrap();
+        ui.click("Hacer sitio");
+        ui.key(Key::Tab, Modifiers::NONE);
+        ui.key(Key::Enter, Modifiers::NONE);
+        ui.wait_for("Ver cómo queda el disco");
+        let (now, kept) = (ui.app.engine.drives()[n].free, ui.app.engine.records().iter().map(|r| r.bytes).sum::<u64>());
+        let short = if n == 0 { 23 << 20 } else { 1 << 20 };
+        assert!(now + kept >= free + later && free.abs_diff(now) < short, "{first}{free} + {later}, {now} + {kept}");
+    }
 }
 
 /// Lo que ha crecido está arriba y lleva a verlo. Fuera de la portada del disco también se dice cuánto.

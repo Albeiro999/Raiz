@@ -863,7 +863,8 @@ pub fn clean(p: &Platform, groups: &[JunkGroup], cancel: &AtomicBool, progress: 
                     out.removed += removed;
                     out.skipped += skipped;
                 }
-                None => out.skipped += 1,
+                // Lo que ya no está no se ha quedado.
+                None => out.skipped += usize::from(!p.fs.missing(&it.path)),
             }
             progress(out.freed);
         }
@@ -1227,11 +1228,11 @@ mod tests {
         let out = clean_all(&w.p, &g);
         assert_eq!((out.removed, out.skipped, out.freed), (1, 1, 5));
         assert!(w.fs.exists(&format!(r"{T}\usada\x.bin")) && !w.fs.exists(&format!(r"{T}\libre")));
-        // Si no se puede saber si está en uso, tampoco.
+        // Si no se puede saber si está en uso, tampoco. Lo que ya no está no es que se haya quedado.
         w.sys.in_use.lock().unwrap().clear();
         w.sys.blind.store(true, Ordering::Relaxed);
         let out = clean_all(&w.p, &g);
-        assert_eq!((out.removed, out.skipped, out.freed), (0, 2, 0));
+        assert_eq!((out.removed, out.skipped, out.freed), (0, 1, 0));
         assert!(w.fs.exists(&format!(r"{T}\usada\y.bin")));
     }
 
@@ -1729,9 +1730,9 @@ mod tests {
             bad(JunkKind::CrashReports, None, r"C:\Windows\System32\drivers\x.sys"),
             bad(JunkKind::UserTemp, None, &format!(r"{T}\ok")),
         ];
-        // Solo la última, hija directa de Temp y del tipo que toca, se puede borrar.
+        // Solo la última, hija directa de Temp y del tipo que toca, se puede borrar. La que no es ninguna ruta no se cuenta.
         let out = clean_all(&w.p, &gs);
-        assert_eq!((out.removed, out.skipped, out.freed), (1, 17, 5));
+        assert_eq!((out.removed, out.skipped, out.freed), (1, 16, 5));
         for f in [r"C:\Users\Ana\Documents\carta.txt", r"C:\Windows\System32\drivers\x.sys", r"C:\Users\Ana\AppData\Local\Google\Chrome\User Data\Default\Login Data", r"C:\Users\Ana\AppData\Local\Google\Chrome\User Data\Default\Cache\a"] {
             assert!(w.fs.exists(f), "{f}");
         }

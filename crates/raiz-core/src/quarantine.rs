@@ -1515,8 +1515,10 @@ pub fn list(p: &Platform) -> Vec<Record> {
     out
 }
 
-/// Lo guardado en el disco `root` que se puede vaciar sin perder nada del usuario: cada entrada, con lo que ocupa en él. Lo
-/// que se empezó a devolver y no se acabó, o tiene una parte en un disco que no está puesto, solo se vacía a mano.
+/// Lo guardado en el disco `root` que se puede vaciar sin perder nada del usuario: cada entrada, con lo que ocupa en él.
+/// Vaciar una es vaciarla entera, así que la que está en varios discos es solo del que más tiene: todas tienen su apunte en
+/// el de Windows. Lo que se empezó a devolver y no se acabó, o tiene una parte en un disco que no está puesto, solo se vacía
+/// a mano.
 pub fn kept_on(p: &Platform, root: &str) -> Vec<(String, u64)> {
     let here = drive(root);
     entries(p)
@@ -1527,8 +1529,12 @@ pub fn kept_on(p: &Platform, root: &str) -> Vec<(String, u64)> {
             if r.permanent || r.personal || r.bytes == 0 || r.half_restored() || reachable(p, &e.name, &m).is_err() {
                 return None;
             }
-            let bytes = homes(p, &e.name, Some(&m)).iter().chain([&e.path]).filter(|d| drive(d) == here).map(|d| p.fs.dir_size(d)).sum();
-            (bytes > 0).then_some((e.name, bytes))
+            let note = p.fs.dir_size(&winpath::join(&e.path, MANIFEST));
+            let own = p.fs.dir_size(&e.path);
+            let far = homes(p, &e.name, Some(&m)).into_iter().map(|d| (drive(&d), p.fs.dir_size(&d))).max_by_key(|(_, bytes)| *bytes);
+            // El apunte no cuenta para saber de cuál es.
+            let (most, bytes) = far.filter(|(_, bytes)| *bytes > own.saturating_sub(note)).unwrap_or_else(|| (drive(&e.path), own));
+            (most == here && bytes > 0).then_some((e.name, bytes))
         })
         .collect()
 }
