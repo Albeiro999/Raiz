@@ -466,11 +466,9 @@ pub(crate) fn files(p: &Platform, root: &str, game: bool) -> Vec<(FsEntry, bool)
                 continue;
             }
             let yours = all || spot.file(&e).is_some();
-            if yours || !matches!(winpath::extension(&e.name).as_deref(), Some("exe" | "dll" | "sys" | "msi")) {
+            // Pasado el tope se sigue mirando: lo del usuario entra siempre.
+            if yours || (out.len() < MAX_FILES && !matches!(winpath::extension(&e.name).as_deref(), Some("exe" | "dll" | "sys" | "msi"))) {
                 out.push((e, yours));
-            }
-            if out.len() >= MAX_FILES {
-                return out;
             }
         }
     }

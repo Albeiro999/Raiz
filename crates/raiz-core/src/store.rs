@@ -178,7 +178,9 @@ pub(crate) fn far(p: &Platform, dir: &str) -> Option<String> {
 
 /// ¿Guarda algo en un disco que no está puesto o no se deja leer?
 pub(crate) fn out_of_reach(p: &Platform, dir: &str) -> bool {
-    all_away(p, dir).iter().any(|(link, _)| p.fs.try_list_dir(link).is_err())
+    // La carpeta que falta junto a las demás de la app ya no guarda nada: es el disco, y no está.
+    let empty = |real: &str| p.fs.missing(real) && winpath::parent(real).is_some_and(|app| p.fs.exists(&app));
+    all_away(p, dir).iter().any(|(link, real)| p.fs.try_list_dir(link).is_err() && !empty(real))
 }
 
 /// Lo que ocupa. `None` si no se puede mirar.

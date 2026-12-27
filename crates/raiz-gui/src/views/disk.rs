@@ -99,6 +99,12 @@ fn corridor(s: &Stone) -> Option<&Stone> {
     }
 }
 
+/// En qué se entró para llegar a lo último de `path`: el principio de su pasillo.
+fn entrance(path: &[&Stone]) -> usize {
+    let last = path.len().saturating_sub(1);
+    (0..last).rev().take_while(|i| corridor(path[*i]).is_some()).last().unwrap_or(last)
+}
+
 /// Con qué se hizo el corte: mientras no cambie, vale.
 #[derive(Clone, PartialEq)]
 struct Made {
@@ -287,6 +293,11 @@ impl DiskState {
             (land.ground, self.cut.step) = (*g, now);
             self.news();
         }
+    }
+
+    /// Al disco entero.
+    pub fn top(&mut self) {
+        self.spot = None;
     }
 
     /// Sube un piso.
@@ -516,7 +527,7 @@ impl RaizApp {
                     ui.label(RichText::new(name).font(theme::strong(15.0)).color(p.text));
                     ui.label(RichText::new(lang.fill("{} · {} del disco", "{} · {} of the drive", &[&fmt_size(lang, bytes), &percent(lang, bytes, g.drive.total)])).font(theme::body(13.5)).color(p.dim));
                     if let Some(more) = more {
-                        ui.label(RichText::new(more).font(theme::strong(13.5)).color(p.accent));
+                        ui.label(RichText::new(more).font(theme::strong(13.5)).color(p.warn));
                     }
                 });
             }
@@ -788,8 +799,11 @@ impl RaizApp {
     #[allow(clippy::too_many_arguments)]
     fn spot_ui(&self, ui: &mut Ui, column: Rect, spot: &Spot, layer: &Stratum, path: &[&Stone], g: &Ground, wait: bool, alpha: f32, focus: &mut Option<Focus>, act: &mut Option<Act>) -> Option<u64> {
         let (p, lang) = (Palette::of(ui), self.lang);
+        // Quien pulsa `.ollama` busca esa carpeta, aunque lo que se vea sea lo que hay al final de su pasillo.
+        let inside = path.last().map_or(&layer.stones, |s| &s.inside);
+        let path = path.get(..=entrance(path)).unwrap_or_default();
         let stone = path.last().copied();
-        let (name, bytes, inside) = stone.map_or_else(|| (layer_label(lang, g, layer.layer).to_string(), layer.bytes, &layer.stones), |s| (stone_label(lang, s), s.bytes, &s.inside));
+        let (name, bytes) = stone.map_or_else(|| (layer_label(lang, g, layer.layer).to_string(), layer.bytes), |s| (stone_label(lang, s), s.bytes));
         let mut lit = None;
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(column).id_salt(("ficha", spot.layer as usize, spot.keys.clone())));
         ui.set_opacity(alpha);
@@ -799,7 +813,7 @@ impl RaizApp {
             kit::title(ui, &name, 23.0);
             ui.label(RichText::new(lang.fill("{} · {} del disco", "{} · {} of the drive", &[&fmt_size(lang, bytes), &percent(lang, bytes, g.drive.total)])).font(theme::strong(15.0)).color(p.text));
             if let Some(more) = stone.and_then(|s| more_than(lang, g, s)) {
-                ui.label(RichText::new(more).font(theme::strong(14.0)).color(p.accent));
+                ui.label(RichText::new(more).font(theme::strong(14.0)).color(p.warn));
             }
             if let Some(s) = stone.filter(|s| !s.path.is_empty()) {
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
@@ -890,9 +904,9 @@ impl RaizApp {
         let mut left = x1 - g.size().x;
         painter.galley(pos2(left, c.y - 6.0 - g.size().y / 2.0), g, p.text);
         if let Some(more) = more {
-            let g = kit::galley(painter, more, theme::strong(13.0), p.accent);
+            let g = kit::galley(painter, more, theme::strong(13.0), p.warn);
             left -= g.size().x + 8.0;
-            painter.galley(pos2(left, c.y - 6.0 - g.size().y / 2.0), g, p.accent);
+            painter.galley(pos2(left, c.y - 6.0 - g.size().y / 2.0), g, p.warn);
         }
         kit::text_fit(painter, pos2(x0, c.y - 6.0), Align2::LEFT_CENTER, &name, theme::strong(13.5), p.text, left - x0 - 12.0);
         let bar = Rect::from_min_max(pos2(x0, c.y + 9.0), pos2(x1, c.y + 12.0));
@@ -967,6 +981,8 @@ fn sky_sign(painter: &Painter, canvas: Rect, lang: Lang, g: &Ground, color: egui
         let of = lang.fill("{} de {}", "{} of {}", &[&percent(lang, g.drive.free, g.drive.total), &fmt_size(lang, g.drive.total)]);
         kit::galley_fit(painter, &of, theme::body(14.0), color, w)
     });
+    // En un cielo estrecho (letra muy grande, ventana mínima) la cifra se achica antes que cortarse.
+    let size = [size, 17.0].into_iter().find(|s| kit::galley(painter, free.as_str(), theme::display(*s), color).size().x <= w).unwrap_or(14.0);
     (kit::galley_fit(painter, &free, theme::display(size), color, w), of)
 }
 
@@ -1028,7 +1044,7 @@ struct Hop {
 impl Hop {
     /// Lo que va detrás del nombre y lo que ocupa eso, márgenes incluidos.
     fn tail(&self, ui: &Ui, p: &Palette) -> (Option<Arc<Galley>>, f32) {
-        let g = (!self.more.is_empty()).then(|| kit::galley(ui.painter(), self.more.as_str(), theme::strong(14.0), p.accent));
+        let g = (!self.more.is_empty()).then(|| kit::galley(ui.painter(), self.more.as_str(), theme::strong(14.0), p.warn));
         let wide = g.as_ref().map_or(8.0, |g| g.size().x + 14.0);
         (g, wide)
     }
@@ -1053,7 +1069,7 @@ impl Hop {
         let wide = g.size().x;
         ui.painter().galley_with_override_text_color(pos2(x, rect.center().y - g.size().y / 2.0), g, if on || self.here || more.is_some() { p.text } else { p.dim });
         if let Some(more) = more {
-            ui.painter().galley(pos2(x + wide + 6.0, rect.center().y - more.size().y / 2.0), more, p.accent);
+            ui.painter().galley(pos2(x + wide + 6.0, rect.center().y - more.size().y / 2.0), more, p.warn);
         }
         if resp.has_focus() {
             ui.painter().rect_stroke(rect, 6, Stroke::new(2.0, p.info), egui::StrokeKind::Outside);
@@ -1125,7 +1141,7 @@ fn about_layer(lang: Lang, g: &Ground, l: Layer, days: u32) -> String {
     match l {
         Layer::Yours => lang.pick("Tus documentos, fotos y descargas. Raíz nunca marca nada de aquí por su cuenta: lo que te sobre, bórralo tú desde el Explorador.", "Your documents, photos and downloads. Raíz never ticks anything here on its own: delete what you no longer need from Explorer.").into(),
         Layer::Programs => lang.pick("Los programas que tienes instalados.", "The programs you have installed.").into(),
-        Layer::Games => lang.pick("Suelen ser lo que más ocupa. Si quitas alguno y luego lo echas de menos, siempre se puede volver a descargar.", "They usually take up the most. If you remove one and miss it later, you can always download it again.").into(),
+        Layer::Games => lang.pick("Suelen ser lo que más ocupa. Si quitas alguno y luego lo echas de menos, casi siempre se puede volver a descargar.", "They usually take up the most. If you remove one and miss it later, you can almost always download it again.").into(),
         Layer::Data => lang.pick("Lo que los programas van dejando fuera de su carpeta, casi siempre en carpetas escondidas. Lo de un programa de tu lista se va con él, menos lo que sea tuyo.", "What programs leave outside their own folder, almost always in hidden folders. What belongs to a program in your list goes with it, except what is yours.").into(),
         Layer::Trash => lang.pick("Lo que ya tiraste y los archivos de paso. Se quita en Limpieza.", "What you already threw away and temporary files. You can remove it in Clean-up.").into(),
         Layer::Kept => lang.fill("Lo que ha quitado Raíz y aún se puede devolver. Se borra a los {} días, al abrir Raíz. Lo tuyo se queda hasta que tú lo borres.", "What Raíz has removed and can still be put back. It is deleted after {} days, when you open Raíz. What is yours stays until you delete it.", &[&days]),
@@ -1195,7 +1211,7 @@ mod tests {
     const ROOT: &str = r"C:\";
 
     fn stone(name: &str, bytes: u64, inside: Vec<Stone>) -> Stone {
-        Stone { name: name.into(), path: format!(r"C:\{name}"), bytes, what: What::Folder, inside, grown: 0 }
+        Stone { name: name.into(), path: format!(r"C:\{name}"), bytes, what: What::Folder, inside, grown: 0, twins: 0, held: 0 }
     }
 
     fn land(layer: Layer, stones: Vec<Stone>) -> Land {
@@ -1206,6 +1222,19 @@ mod tests {
 
     fn names(s: &Spot, g: &Ground) -> Vec<String> {
         s.walk(g).unwrap().1.iter().map(|x| x.name.clone()).collect()
+    }
+
+    /// Con la letra muy grande en la ventana mínima el cielo es estrecho: la cifra se achica, no se corta.
+    #[test]
+    fn lo_libre_se_lee_entero_en_un_cielo_estrecho() {
+        let g = Ground::unknown(&Drive { root: ROOT.into(), label: String::new(), total: 476 << 30, free: 61 << 30 });
+        for lang in [Lang::Es, Lang::En] {
+            kit::measure(600.0, |ui| {
+                let canvas = Rect::from_min_size(egui::Pos2::ZERO, vec2(165.0, 280.0));
+                let (free, _) = sky_sign(ui.painter(), canvas, lang, &g, egui::Color32::WHITE);
+                assert!(!free.elided, "{}", free.text());
+            });
+        }
     }
 
     /// Una carpeta que solo tiene otra es un pasillo: se pasa de largo al entrar y también al salir.
@@ -1221,6 +1250,9 @@ mod tests {
         // «x» no tiene nada dentro: ahí no se entra solo.
         deep.enter(&spot.walk(&g).unwrap().1[2].inside[0]);
         assert_eq!(names(&deep, &g), ["a", "b", "sala", "uno"]);
+        // La ficha lleva el nombre de lo que se pulsó.
+        let at = |s: &Spot| entrance(&s.walk(&g).unwrap().1);
+        assert_eq!((at(&spot), at(&deep), entrance(&[])), (0, 3, 0));
         assert_eq!(deep.leave(&g), Some(spot.clone()));
         assert_eq!(spot.leave(&g), Some(top.clone()));
         assert_eq!(top.leave(&g), None);

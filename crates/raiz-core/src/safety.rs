@@ -149,8 +149,11 @@ pub fn is_protected_path_dirs(d: &KnownDirs, path: &str) -> bool {
             }
         }
     }
-    // Lo que Raíz guarda en cada uno de los demás discos.
-    if n.get(2..).is_some_and(|rest| winpath::within_norm(rest, r"\$raiz")) {
+    // En la raíz de cualquier disco: lo que guarda Raíz en él, lo que es de Windows y las apps de la Store que viven ahí. De
+    // estas solo puede sobrar la carpeta de una.
+    let rest = n.get(2..).unwrap_or("");
+    if [r"\$raiz", r"\$recycle.bin", r"\system volume information", r"\windowsapps"].iter().any(|own| winpath::within_norm(rest, own))
+        || winpath::within_norm(rest, r"\wpsystem") && (winpath::depth(&n) < 6 || !crate::store::is_far(&n)) {
         return true;
     }
     // La propia cuarentena, los ajustes y el registro de Raíz.
@@ -436,6 +439,8 @@ mod tests {
             r"C:\PROGRA~1\COMMON~1", r"C:\Users\Bob", r"C:\Users\Ana\OneDrive", r"C:\Users\Ana\source",
             r"C:\Users\Bob\Documents", r"C:\Users\Ana\AppData\Local\D3DSCache", r"C:\ProgramData\Package Cache", r"C:\Users\Ana\AppData\Local\VirtualStore",
             r"D:\$Raiz", r"d:\$raiz\20261227-101112-abcd\3\Hollow Grove", r"E:\Juegos\..\$Raiz\x",
+            r"D:\WindowsApps", r"D:\WindowsApps\Notas_1.0_x64__abc", r"D:\System Volume Information\x", r"D:\$Recycle.Bin\S-1-5-21-7-1001",
+            r"D:\WpSystem", r"D:\WpSystem\S-1-5-21-7-1001", r"D:\WpSystem\S-1-5-21-7-1001\AppData\Local\Packages", r"D:\WpSystem\x\1\2\3\4\5",
         ] {
             assert!(is_protected_path_dirs(&d, p), "debería estar protegida: {p}");
         }
@@ -445,7 +450,7 @@ mod tests {
             r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Firefox.lnk",
             r"C:\Users\Ana\AppData\Local\Packages\Microsoft.MicrosoftSolitaireCollection_8wekyb3d8bbwe",
             r"D:\Juegos\Hollow Grove", r"C:\Users\Ana\AppData\Local\Programs\Cosa", r"C:\ProgramData\Package Cache\{5a1b}",
-            r"D:\$Raizame\x", r"D:\Juegos\$Raiz",
+            r"D:\$Raizame\x", r"D:\Juegos\$Raiz", r"D:\WpSystem\S-1-5-21-7-1001\AppData\Local\Packages\Notas_abc", r"D:\Juegos\WindowsApps",
         ] {
             assert!(!is_protected_path_dirs(&d, p), "no debería estar protegida: {p}");
         }

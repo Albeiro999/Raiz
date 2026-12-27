@@ -546,10 +546,16 @@ fn el_disco_se_recorre_con_el_teclado() {
     // Arriba del todo ya no hay adónde volver.
     ui.key(Key::Escape, Modifiers::NONE);
     assert!(ui.app.page == Page::Disk && ui.find("Juegos, ").len() == 1);
+    // Una carpeta que solo lleva a otra se enseña con su nombre y lo que hay al final. «Disco» lleva arriba.
+    ui.click("Lo que guardan los programas, ");
+    ui.click(".ollama, ");
+    assert!(ui.find("blobs").len() == 1 && ui.find(".ollama").iter().any(|n| n.role() == Role::Heading), "{}", ui.dump());
+    ui.key(Key::Num3, Modifiers::COMMAND);
+    assert!(ui.find("Volver").iter().all(|n| Ui::name(n) != "Volver") && ui.find("Juegos, ").len() == 1, "{}", ui.dump());
     // El otro disco.
     ui.click("Disco: D:");
     ui.wait_for("El propio disco, ");
-    assert!(ui.find("Windows, ").is_empty() && ui.find("Datos de programas, ").is_empty(), "{}", ui.dump());
+    assert!(ui.find("Windows, ").is_empty() && ui.find("Lo que guardan los programas, ").is_empty(), "{}", ui.dump());
 }
 
 /// Lo que ha crecido está arriba y lleva a verlo. Fuera de la portada del disco también se dice cuánto.

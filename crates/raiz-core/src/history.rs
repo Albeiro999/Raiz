@@ -74,7 +74,7 @@ pub(crate) const FILE: &str = "history.json";
 const BROKEN: &str = "history.dañado.json";
 /// Las entradas más viejas se van al pasar de aquí.
 const MAX_EVENTS: usize = 2000;
-const MAX_BYTES: usize = 16 << 20;
+pub(crate) const MAX_BYTES: usize = 16 << 20;
 
 /// Que dos hilos no se pisen al leer, añadir y escribir.
 static LOCK: Mutex<()> = Mutex::new(());

@@ -169,11 +169,18 @@ enum Q {
         json: bool,
     },
     /// Devuelve todo a su sitio · Put everything back
-    Restore { id: String },
+    Restore {
+        /// Id, como sale en «quarantine list» · Id, as shown by "quarantine list"
+        id: String,
+    },
     /// Borra del todo una entrada · Delete an entry for good
-    Delete { id: String },
+    Delete {
+        /// Id, como sale en «quarantine list» · Id, as shown by "quarantine list"
+        id: String,
+    },
     /// Borra del todo lo que lleve más de N días · Delete for good what is older than N days
     Purge {
+        /// Cuántos días · How many days
         #[arg(long, default_value_t = 7)]
         days: u32,
     },
@@ -1239,6 +1246,18 @@ pub(crate) mod tests {
 
     fn profile(e: &Engine) -> String {
         raiz_core::winpath::join(&e.p.dirs.app_data, r"Mozilla\Firefox\Profiles\x1y2z3.default-release\prefs.js")
+    }
+
+    #[test]
+    fn todo_lo_que_se_escribe_tiene_ayuda_en_los_dos_idiomas() {
+        fn check(c: &clap::Command) {
+            for a in c.get_arguments() {
+                let help = a.get_help().map(ToString::to_string).unwrap_or_default();
+                assert!(help.contains(" · "), "{} {}: «{help}»", c.get_name(), a.get_id());
+            }
+            c.get_subcommands().for_each(check);
+        }
+        check(&<Cli as clap::CommandFactory>::command());
     }
 
     #[test]

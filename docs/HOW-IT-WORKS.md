@@ -78,7 +78,7 @@ Only Windows and the PC's administrators can open those folders.
 
 - Every step is written down **before** it is taken. If the power goes out halfway, what is missing can still be put back.
 - Putting things back never overwrites anything newer. If you reinstalled the program and it has new settings, those stay, and the old ones remain kept.
-- After 7 days, or as many as you choose, Raíz tells you and deletes it the next time you open it, with a day's grace. What another account on the PC kept waits until Raíz is opened from that account.
+- After 7 days, or as many as you choose, Raíz tells you and deletes it the next time you open it, with a day's grace. Not what has things of yours: that waits until you delete it. What another account on the PC kept waits until Raíz is opened from that account.
 - If the drive something is kept on isn't connected, it waits: it is neither lost nor deleted for being old. It doesn't matter if the drive comes back with another letter. If you delete it without the drive, it goes the next time you open Raíz with that drive connected.
 - Space is freed when what was kept is deleted. Until then Raíz counts it separately.
 
@@ -88,7 +88,7 @@ Three things can't be undone: temporary files from **Clean-up**, the files Epic 
 
 ## The other pages
 
-**Disk.** Used and free space are what Windows says. Raíz measures the rest folder by folder and sorts it into layers: your things, programs, games, what programs keep, recycle bin and temporary files, and other folders. What is missing to reach the used space belongs to Windows: its files, hibernation, virtual memory, restore points… That is why it always adds up. Everything counts for what it really takes: what is only in the cloud takes nothing, and a file with several names counts once. This page only looks. To remove something it takes you to the program, to the folder or to the right page in Windows.
+**Disk.** Used and free space are what Windows says. Raíz measures the rest folder by folder and sorts it into layers: your things, programs, games, what programs keep, recycle bin and temporary files, what is kept just in case, and other folders. What is missing to reach the used space belongs to Windows: its files, hibernation, virtual memory, restore points… That is why it always adds up. Everything counts for what it really takes: what is only in the cloud takes nothing, and a file with several names counts once. This page only looks. To remove something it takes you to the program, to the folder or to the right page in Windows.
 
 **What has grown.** When it finishes measuring, Raíz notes down how the disk is, and from then on compares it with how it was a week earlier. It lists what has grown by half a gigabyte or more (on a 2 TB drive, two gigabytes or more). When in doubt it says nothing: something that only changed its name, place or owner hasn't grown. Those notes never leave your PC.
 

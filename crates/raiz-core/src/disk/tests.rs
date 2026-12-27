@@ -20,7 +20,7 @@ pub(super) struct Pc {
 }
 
 impl Pc {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let drive = |root: &str, total, free| Drive { root: root.into(), label: String::new(), total: total * GB, free: free * GB };
         Self { fs: Arc::default(), reg: Arc::new(MemRegistry::new()), drives: vec![drive(r"C:\", 500, 100), drive(r"D:\", 1000, 900)], points: None, now: None }
     }
@@ -30,16 +30,27 @@ impl Pc {
         self
     }
 
-    fn program(&self, name: &str, dir: &str, uninstall: &str) -> &Self {
+    pub(super) fn program(&self, name: &str, dir: &str, uninstall: &str) -> &Self {
         for (value, data) in [("DisplayName", name), ("InstallLocation", dir), ("UninstallString", uninstall)] {
             self.reg.set_value(Hive::LocalMachine, &format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{name}"), &RegValue::sz(value, data)).unwrap();
         }
         self
     }
 
+    pub(super) fn points(&mut self, points: Option<u64>) -> &mut Self {
+        self.points = points;
+        self
+    }
+
     pub(super) fn engine(&self) -> Engine {
+        self.engine_of("")
+    }
+
+    /// Con la cuenta de ese identificador.
+    fn engine_of(&self, sid: &str) -> Engine {
         let dirs = KnownDirs::standard("Ana");
-        let sys = NullSystem { drives: self.drives.clone(), points: self.points, disk: Mutex::new(self.now), ..Default::default() };
+        let sid = Mutex::new(Some(sid.to_string()).filter(|s| !s.is_empty()));
+        let sys = NullSystem { drives: self.drives.clone(), points: self.points, disk: Mutex::new(self.now), sid, ..Default::default() };
         Engine::new(Platform { reg: self.reg.clone(), fs: self.fs.clone(), sys: Arc::new(sys), env: Arc::new(dirs.env_map()), dirs, demo: false })
     }
 
@@ -191,7 +202,6 @@ fn lo_pequeno_tambien_suma() {
     assert_eq!((docs.bytes, docs.inside.len()), (5 * GB + (20 << 20), 1));
 }
 
-/// Si se cambia de página se deja a medias.
 /// Un archivo con varios nombres ocupa una vez, y siempre en la misma carpeta: se mire antes la que se mire.
 #[test]
 fn los_que_tienen_varios_nombres() {
@@ -235,6 +245,7 @@ fn los_que_tienen_varios_nombres() {
     assert_eq!(layer(&pc.ground(1), Layer::Other), [("Fotos", 9), ("copia.iso", 5)]);
 }
 
+/// Si se cambia de página se deja a medias.
 #[test]
 fn se_puede_dejar() {
     let pc = Pc::new();
@@ -289,4 +300,37 @@ fn si_mide_mas_de_lo_ocupado() {
     pc.put(r"D:\a\x", 3);
     let g = pc.engine().ground(&pc.drives[1], &[], &AtomicBool::new(false), &|_| {}).unwrap();
     assert_eq!((g.pending, g.strata.len(), layer(&g, Layer::Other)), (0, 1, vec![("a", 3)]));
+}
+
+/// Los sitios de Windows que se miran por su nombre pueden ser una unión a otro disco: ahí no se entra.
+#[test]
+fn una_union_de_windows_no_se_mide() {
+    for link in [r"C:\Windows\Installer", r"C:\Windows\SoftwareDistribution"] {
+        let pc = pc();
+        pc.fs.add_link(link, SystemTime::now());
+        let g = pc.ground(0);
+        let windows: Vec<&str> = layer(&g, Layer::Windows).iter().map(|s| s.0).collect();
+        assert_eq!(windows.contains(&"Installer"), !link.ends_with("Installer"), "{windows:?}");
+        assert_eq!(windows.contains(&"Download"), !link.ends_with("SoftwareDistribution"), "{windows:?}");
+    }
+}
+
+/// Las apps de la Store que viven en otro disco: ellas son piezas de Windows y lo que guardan, de cada una.
+#[test]
+fn las_apps_de_la_store_en_otro_disco() {
+    let pc = pc();
+    pc.put(r"D:\WindowsApps\Juego_1_x64__abc\j.pak", 8).put(r"D:\WpSystem\S-1-5-21-1\AppData\Local\Packages\Estudio.Juego_abc\LocalState\x", 3).put(r"D:\WpSystem\S-1-5-21-2\AppData\Local\Packages\Otro_abc\x", 2);
+    let e = pc.engine_of("S-1-5-21-1");
+    let g = e.ground(&pc.drives[1], &[], &AtomicBool::new(false), &|_| {}).unwrap();
+    assert_eq!(layer(&g, Layer::Data), [("Juego", 3)]);
+    assert_eq!(g.strata.iter().find(|s| s.layer == Layer::Data).unwrap().stones[0].what, What::Package);
+    // Lo de la otra cuenta va con las apps, sin salir como una carpeta suelta.
+    assert_eq!((layer(&g, Layer::Programs), layer(&g, Layer::Other)), (vec![("WindowsApps", 10)], vec![("Fotos", 40)]));
+    // Si está en la lista, lo que guarda es suyo: se llega por los enlaces de su carpeta de C:.
+    pc.fs.add_link_to(r"C:\Users\Ana\AppData\Local\Packages\Estudio.Juego_abc\LocalState", r"D:\WpSystem\S-1-5-21-1\AppData\Local\Packages\Estudio.Juego_abc\LocalState", SystemTime::now());
+    let store = StoreInfo { full_name: "Estudio.Juego_1_x64__abc".into(), family_name: "Estudio.Juego_abc".into() };
+    let listed = Program { id: "store:j".into(), name: "El juego".into(), source: ProgramSource::Store, store: Some(store), install_location: Some(r"D:\WindowsApps\Juego_1_x64__abc".into()), ..Default::default() };
+    let g = e.ground(&pc.drives[1], &[listed], &AtomicBool::new(false), &|_| {}).unwrap();
+    assert_eq!((layer(&g, Layer::Data), layer(&g, Layer::Programs)), (vec![("El juego", 3)], vec![("El juego", 8), ("WindowsApps", 2)]));
+    assert_eq!(g.strata.iter().find(|s| s.layer == Layer::Data).unwrap().stones[0].what, What::Program("store:j".into()));
 }

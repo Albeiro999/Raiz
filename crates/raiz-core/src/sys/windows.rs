@@ -429,9 +429,7 @@ impl FileSystem for WinFs {
         // Si el disco al que lleva no está puesto, lo que dice el propio enlace.
         let path = guard::exact(path);
         let real = std::fs::canonicalize(&path).or_else(|_| std::fs::read_link(path)).ok()?;
-        let real = real.to_str()?.strip_prefix(r"\\?\")?.to_string();
-        // Un volumen sin letra (`Volume{…}`) no tiene ruta que se pueda enseñar ni medir igual.
-        (real.as_bytes().get(1..3) == Some(b":\\")).then_some(real)
+        crate::platform::lettered(real.to_str()?)
     }
 
     // `list_dir` llama enlace a todo punto de reanálisis, y así nada de eso se toca. Para medir basta
@@ -868,10 +866,10 @@ fn ps_number(script: &'static str, arg: String) -> Option<u64> {
     rx.recv_timeout(Duration::from_secs(45)).ok().flatten()?.as_u64()
 }
 
-/// Lo que ocupan en la unidad de `$env:RAIZ_ARG` las copias de restauración: las que se guardan en ella.
+/// Lo que ocupan en la unidad de `$env:RAIZ_ARG` las copias de restauración: las que se guardan en ella. 0 si
+/// no hay ninguna; nada si no se encuentra la unidad o no se deja mirar.
 const SHADOW_SIZE: &str = "$v = (Get-CimInstance Win32_Volume | Where-Object { $_.DriveLetter -eq $env:RAIZ_ARG }).DeviceID; \
-    $s = @(Get-CimInstance Win32_ShadowStorage | Where-Object { $_.DiffVolume.DeviceID -eq $v }); \
-    if ($v -and $s) { [long]($s | Measure-Object AllocatedSpace -Sum).Sum }";
+    if ($v) { $n = 0; Get-CimInstance Win32_ShadowStorage | Where-Object { $_.DiffVolume.DeviceID -eq $v } | ForEach-Object { $n += $_.AllocatedSpace }; [long]$n }";
 
 /// Lo que guarda la Optimización de distribución. `Get-DeliveryOptimizationStatus` solo cuenta lo que
 /// está en marcha.

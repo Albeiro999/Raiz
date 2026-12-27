@@ -397,8 +397,9 @@ impl Net {
         }
         // Mientras siga trabajando se lo puede llevar otra vez: la red se queda con el suyo.
         let back = || if last { p.fs.rename(&from, to) } else { p.fs.link_file(&from, to) };
-        // El enlace conserva sus permisos; una copia toma los de su sitio.
-        (!f.copied && back().is_ok()) || quarantine::copy_missing(p, &from, to).is_ok()
+        // El enlace conserva sus permisos; una copia toma los de su sitio. Si ya no cabe otra, vuelve la que hay y los toma allí.
+        let same = || last && p.fs.rename(&from, to).is_ok_and(|()| p.fs.inherit_again(to).is_ok() || p.fs.exists(to));
+        (!f.copied && back().is_ok()) || quarantine::copy_missing(p, &from, to).is_ok() || same()
     }
 
     /// Vuelve a hacer la carpeta de un archivo, y las de encima que falten, con los permisos que tenían.
@@ -518,16 +519,21 @@ pub(crate) fn recover(p: &Platform) -> Vec<Net> {
     // La de otro Raíz que sigue abierto está en uso.
     let me = std::process::id();
     let open: Vec<u32> = p.sys.processes().into_iter().filter(|x| x.pid != me && x.name.to_lowercase().starts_with("raiz")).map(|x| x.pid).collect();
+    let mut open_nets = HashSet::new();
     for e in nets {
         let (stamp, owner) = e.name.rsplit_once('-').unwrap_or_default();
-        if owner.parse().is_ok_and(|pid| open.contains(&pid)) {
-            continue;
-        }
+        let busy = owner.parse().is_ok_and(|pid| open.contains(&pid));
         let last = NaiveDateTime::parse_from_str(stamp, STAMP).map_or(true, |t| (Utc::now() - t.and_utc()).num_seconds().abs() > FRESH);
         let note = winpath::join(&e.path, SHEET);
         let sheet = p.fs.read_file(&note, 256 << 20).and_then(|d| serde_json::from_slice(&d).ok());
         let net = Net { dir: e.path, sheet: Sheet::default() };
         match sheet {
+            // No se toca, pero las más viejas tienen que saber qué guarda.
+            Some(sheet) if busy => {
+                open_nets.insert(net.dir.clone());
+                left.push(Net { sheet, ..net });
+            }
+            None if busy => {}
             Some(sheet) => {
                 let mut net = Net { sheet, ..net };
                 // Con una de hace horas nadie acaba de borrar nada: no se hace esperar a la ventana.
@@ -542,6 +548,7 @@ pub(crate) fn recover(p: &Platform) -> Vec<Net> {
             None => {}
         }
     }
+    left.retain(|n| !open_nets.contains(&n.dir));
     left.reverse();
     left
 }
@@ -1343,6 +1350,23 @@ mod tests {
         }
     }
 
+    /// Lo que se copió porque no se le podía dar otro nombre vuelve aunque ya no quepa otra copia, y con los permisos de su
+    /// sitio.
+    #[test]
+    fn vuelve_aunque_ya_no_quepa_otra_copia() {
+        let pc = pc();
+        let prog = far_app(&pc);
+        let e = pc.raiz(|fs, _| {
+            fs.remove_dir_all(NOTES_APP).unwrap();
+            fs.remove_dir_all(r"D:\WpSystem").unwrap();
+            fs.full.lock().unwrap().push(r"C:\".into());
+        });
+        assert_eq!(e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).unwrap(), UninstallOutcome::Finished { exit_code: Some(0) });
+        let plum = format!(r"{NOTES_APP}\LocalState\Notas\plum.sqlite");
+        assert!(pc.fs.exists(&plum) && pc.fs.inherited.lock().unwrap().contains(&plum));
+        assert_eq!(nets(&e), 0);
+    }
+
     /// Tras un corte de luz, la app puede volver a estar en su disco: lo que falte vuelve por sus enlaces.
     #[test]
     fn vuelve_a_la_app_que_ya_se_ha_reinstalado_en_su_disco() {
@@ -1377,6 +1401,21 @@ mod tests {
         let e = pc.raiz(|fs, _| fs.remove_dir_all(NOTES_APP).unwrap());
         assert_eq!(e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).unwrap(), UninstallOutcome::Finished { exit_code: Some(0) });
         assert!(pc.fs.exists(r"D:\mio\LocalState\Notas\plum.sqlite") && !pc.fs.exists(NOTES_APP));
+    }
+
+    /// Con su disco puesto, un enlace a una carpeta que ya no está no guarda nada. Si no está ni la de la app, puede
+    /// que sea otro disco con la misma letra.
+    #[test]
+    fn un_enlace_de_la_store_a_una_carpeta_borrada_no_estorba() {
+        for (gone, ok) in [(format!(r"{FAR_APP}\TempState"), true), (FAR_APP.to_string(), false)] {
+            let pc = pc();
+            let prog = far_app(&pc);
+            let e = pc.raiz(|fs, _| fs.remove_dir_all(NOTES_APP).unwrap());
+            pc.fs.remove_dir_all(&gone).unwrap();
+            // En Windows, un enlace a lo que no está no se deja listar.
+            pc.fs.unknown.lock().unwrap().push(format!(r"{NOTES_APP}\TempState"));
+            assert_eq!(e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).is_ok(), ok, "{gone}");
+        }
     }
 
     /// Lo que la acompaña no le quita el sitio a lo del usuario.
@@ -1452,6 +1491,44 @@ mod tests {
         ] {
             assert_eq!(own_rules(all).as_deref(), own, "{all}");
         }
+    }
+
+    /// Con más archivos de los que se miran, lo del usuario entra igual: no se abre el desinstalador con algo sin guardar.
+    #[test]
+    fn con_miles_de_archivos_lo_suyo_tambien_se_guarda() {
+        let pc = pc();
+        for i in 0..100_000 {
+            pc.fs.add_file(&format!(r"{DATA}\zz\{i}.dat"), 1, SystemTime::now());
+        }
+        let e = pc.raiz(|_, _| {});
+        cast(&e.p, "", &mine(&[DATA]), &[], false).unwrap().unwrap();
+        pc.fs.remove_dir_all(DATA).unwrap();
+        pc.ages();
+        assert!(recover(&e.p).is_empty());
+        assert!(pc.text(NOTE).is_some(), "se mira después de los otros cien mil");
+    }
+
+    /// Otro Raíz abierto tiene la más nueva: la vieja que se recoge aquí no ocupa el sitio de lo que guarda aquella.
+    #[test]
+    fn la_de_otro_raiz_abierto_tambien_manda() {
+        let pc = pc();
+        let e = pc.raiz(|_, _| {});
+        for text in ["vieja", "última"] {
+            pc.fs.remove_file(NOTE).unwrap();
+            pc.fs.add_file_bytes(NOTE, text.as_bytes().to_vec(), SystemTime::now());
+            cast(&e.p, "", &mine(&[DATA]), &[], false).unwrap().unwrap();
+        }
+        pc.fs.remove_dir_all(DATA).unwrap();
+        pc.ages();
+        // La última es la de un Raíz que sigue abierto.
+        let newest = e.p.fs.list_dir(&base(&e.p).unwrap()).pop().unwrap().path;
+        pc.fs.rename(&newest, &format!("{}-1000", newest.rsplit_once('-').unwrap().0)).unwrap();
+        let mut p = e.p.clone();
+        p.sys = Arc::new(NullSystem { running: vec![r"C:\Program Files\Raiz\raiz.exe".into()], ..disks(&[("C:", 1), ("D:", 2)]) });
+        assert!(recover(&p).len() == 1 && pc.text(NOTE).is_none(), "la devuelve la otra");
+        assert_eq!(nets(&e), 2);
+        assert!(recover(&e.p).is_empty() && nets(&e) == 0);
+        assert_eq!(pc.text(NOTE).as_deref(), Some("última"));
     }
 
     /// Dos programas con el mismo sitio: cuando el primero ya no está apuntado, sus cosas parecen del otro.
