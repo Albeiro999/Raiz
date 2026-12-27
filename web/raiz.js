@@ -318,7 +318,8 @@
     // Cada letrero, justo del ancho de sus palabras: al partirse en dos líneas le sobra caja.
     for (const { firstElementChild: s } of restos) { const r = document.createRange(); s.style.width = ''; r.selectNodeContents(s); s.style.width = `${Math.ceil(r.getBoundingClientRect().width + 2 * parseFloat(getComputedStyle(s).paddingLeft)) + 1}px`; }
     lienzo.style.left = `${medidas.izq}px`;
-    hebras = raices(20260, sitio.width, alto - HONDO - 78);
+    // Debajo de la raíz más larga cabe su letrero, sea cual sea la letra.
+    hebras = raices(20260, sitio.width, alto - HONDO - Math.max(78, 4.3 * parseFloat(getComputedStyle(document.documentElement).fontSize)));
     tope = Math.max(...hebras.map(h => (h.mayor.grupo === TUYO ? 0 : h.antes + h.largo))) + cielo + 90;
     if (fuera) d = tope;
     separa();
