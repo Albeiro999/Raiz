@@ -89,39 +89,26 @@ Titulo 'Equipo'
 [Environment]::OSVersion.VersionString; (Get-CimInstance Win32_OperatingSystem).Caption
 Get-CimInstance Win32_LogicalDisk | Format-Table DeviceID, DriveType, FileSystem, VolumeName, Size, FreeSpace | Out-String | Write-Host
 
-Titulo 'Lo que ocupa cada clase de archivo'
-$D = Join-Path $T 'tipos'; New-Item -ItemType Directory -Force $D | Out-Null
-[IO.File]::WriteAllBytes("$D\chico.txt", [byte[]](1..100)); [IO.File]::WriteAllBytes("$D\normal.bin", (New-Object byte[] 1000000))
+Titulo 'Archivos comprimidos por Windows, en el disco de Windows'
+$D = 'C:\ProgramData\sonda-tipos'; New-Item -ItemType Directory -Force $D | Out-Null
 $r = New-Object byte[] 4000000; for ($i = 0; $i -lt $r.Length; $i++) { $r[$i] = [byte](($i -shr 6) -band 255) }
-[IO.File]::WriteAllBytes("$D\ntfs.bin", $r); compact /c "$D\ntfs.bin" | Out-Null
-[IO.File]::WriteAllBytes("$D\lzx.bin", $r); compact /c /exe:lzx "$D\lzx.bin" | Out-Null
-[IO.File]::WriteAllBytes("$D\xpress.bin", $r); compact /c /exe:xpress8k "$D\xpress.bin" | Out-Null
-$f = [IO.File]::Create("$D\hueco.bin"); fsutil sparse setflag "$D\hueco.bin" | Out-Null; $f.SetLength(500000000); $f.Close(); fsutil sparse setflag "$D\hueco.bin"; fsutil file seteof "$D\hueco.bin" 500000000
-New-Item -ItemType HardLink -Path "$D\enlace-duro.bin" -Target "$D\normal.bin" | Out-Null
+[IO.File]::WriteAllBytes("$D\lzx.bin", $r); compact /c /exe:lzx "$D\lzx.bin"
+[IO.File]::WriteAllBytes("$D\xpress.bin", $r); compact /c /exe:xpress8k "$D\xpress.bin"
 .\sonda.exe lista $D
+"  de System32, los que dicen ocupar 0:"
+.\sonda.exe lista 'C:\Windows\System32' | Select-String 'alloc=0 ' | Where-Object { $_ -notmatch 'size=0 ' } | Select-Object -First 12
 
-Titulo 'Recorrer el disco entero'
-.\sonda.exe anda 'C:\' '8,8,1,4,16'
-if (Test-Path 'D:\') { .\sonda.exe anda 'D:\' '8' }
-
-Titulo 'Carpetas de OneDrive (Cloud Files)'
-New-Item -ItemType Directory -Force "$T\cuenta" | Out-Null
-.\sonda.exe nube "$T\cuenta\nube"
-"  pwsh recorre: " + @(Get-ChildItem -Recurse "$T\cuenta" -ErrorAction SilentlyContinue).Count
-
-Titulo 'Puntos de restauración'
-try { Get-CimInstance Win32_ShadowStorage -ErrorAction Stop | Format-List * | Out-String | Write-Host } catch { "  $_" }
-vssadmin list shadowstorage
-
-Titulo 'Almacenamiento reservado y archivos de la raíz'
-fsutil storagereserve query C:
-Get-ChildItem -Force C:\ | Format-Table Mode, Length, Name | Out-String | Write-Host
-
-Titulo 'Optimización de distribución'
-Get-Command *DeliveryOptimization* -ErrorAction SilentlyContinue | Format-Table Name, Version | Out-String | Write-Host
-try { Get-DeliveryOptimizationPerfSnap -ErrorAction Stop | Format-List * | Out-String | Write-Host } catch { "  $_" }
-try { Get-DeliveryOptimizationStatus -ErrorAction Stop | Select-Object -First 2 | Format-List * | Out-String | Write-Host } catch { "  $_" }
-Get-Service DoSvc -ErrorAction SilentlyContinue | Format-Table Status, StartType, Name | Out-String | Write-Host
+Titulo 'El lanzador de Epic, recién instalado'
+$msi = Join-Path $T 'epic.msi'
+try {
+  Invoke-WebRequest 'https://launcher-public-service-prod06.ol.epicgames.com/launcher/api/installer/download/EpicGamesLauncherInstaller.msi' -OutFile $msi -UseBasicParsing -TimeoutSec 120
+  "  $((Get-Item $msi).Length) bytes, firma: $((Get-AuthenticodeSignature $msi).SignerCertificate.Subject)"
+  $x = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn /norestart" -Wait -PassThru; "  msiexec: $($x.ExitCode)"
+  foreach ($k in 'HKLM\SOFTWARE\Epic Games', 'HKLM\SOFTWARE\WOW6432Node\Epic Games', 'HKLM\SOFTWARE\EpicGames', 'HKLM\SOFTWARE\WOW6432Node\EpicGames', 'HKCU\Software\Epic Games', 'HKLM\SOFTWARE\Classes\com.epicgames.launcher') { "  -- $k"; reg query $k /s 2>&1 | Select-Object -First 30 }
+  foreach ($d in 'C:\ProgramData\Epic', 'C:\Program Files (x86)\Epic Games', 'C:\Program Files\Epic Games') { if (Test-Path $d) { icacls $d; Get-ChildItem -Recurse -Depth 5 -Force $d | Select-Object -First 60 | ForEach-Object { "    $($_.FullName)" } } else { "  no está $d" } }
+  Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object DisplayName -like '*Epic*' | Format-List DisplayName, DisplayVersion, Publisher, InstallLocation, UninstallString, EstimatedSize | Out-String | Write-Host
+  foreach ($d in 'C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests', 'C:\ProgramData\Epic\EpicGamesLauncher\Data', 'C:\ProgramData\Epic\EpicGamesLauncher') { if (Test-Path $d) { icacls $d } }
+} catch { "  ERROR $_" }
 
 Titulo 'Una app de la Store y lo que guarda'
 reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock /v AllowDevelopmentWithoutDevLicense /t REG_DWORD /d 1 /f | Out-Null
@@ -149,14 +136,14 @@ try {
   New-Item -ItemType Directory -Force "$pk\LocalState\notas" | Out-Null
   Set-Content "$pk\LocalState\notas\mia.txt" 'nota'; Set-Content "$pk\LocalState\plum.sqlite" 'base'
   icacls "$pk\LocalState"; icacls "$pk\LocalState\notas\mia.txt"
-  New-Item -ItemType Directory -Force "$T\red" | Out-Null
-  New-Item -ItemType HardLink -Path "$T\red\mia.txt" -Target "$pk\LocalState\notas\mia.txt" | Out-Null
+  $R = 'C:\ProgramData\sonda-red'; New-Item -ItemType Directory -Force $R | Out-Null
+  New-Item -ItemType HardLink -Path "$R\mia.txt" -Target "$pk\LocalState\notas\mia.txt" | Out-Null
   Remove-AppxPackage $k.PackageFullName -ErrorAction Stop
   Dentro 'después de quitarla'
-  "  la red: $(Get-Content "$T\red\mia.txt")"; icacls "$T\red\mia.txt"
+  "  la red: $(Get-Content "$R\mia.txt")"; icacls "$R\mia.txt"
   # Se devuelve a mano y se vuelve a instalar.
   New-Item -ItemType Directory -Force "$pk\LocalState\notas" | Out-Null
-  New-Item -ItemType HardLink -Path "$pk\LocalState\notas\mia.txt" -Target "$T\red\mia.txt" | Out-Null
+  New-Item -ItemType HardLink -Path "$pk\LocalState\notas\mia.txt" -Target "$R\mia.txt" | Out-Null
   icacls "$pk"; icacls "$pk\LocalState"
   Add-AppxPackage -Register "$A\AppxManifest.xml" -ErrorAction Stop
   Dentro 'devuelta y vuelta a instalar'
