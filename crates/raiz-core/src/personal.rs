@@ -440,6 +440,12 @@ fn placed(p: &Platform, path: &str) -> Option<Personal> {
     (!shortcut && folders.iter().any(|r| !r.is_empty() && winpath::within_norm(&n, &winpath::norm(r)))).then_some(Personal::Documents)
 }
 
+/// ¿Es un enlace a otro sitio? Lo de dentro no se mira. Los de una app de la Store que vive en otro disco no cuentan:
+/// llevan a lo suyo.
+fn leaves(p: &Platform, e: &FsEntry) -> bool {
+    e.is_link && crate::store::away(&*p.fs, &e.path).is_none()
+}
+
 /// Los archivos de una carpeta (o uno suelto) y si cada uno es de lo del usuario. Sin las cachés ni
 /// los programas que haya dentro: eso se vuelve a hacer o a instalar.
 pub(crate) fn files(p: &Platform, root: &str, game: bool) -> Vec<(FsEntry, bool)> {
@@ -454,7 +460,7 @@ pub(crate) fn files(p: &Platform, root: &str, game: bool) -> Vec<(FsEntry, bool)
     while let Some((dir, game)) = stack.pop() {
         let list = p.fs.list_dir(&dir);
         let spot = Spot::new(p, &dir, &list, game);
-        for e in list.into_iter().filter(|e| !e.is_link && !skip.contains(&winpath::norm(&e.path))) {
+        for e in list.into_iter().filter(|e| !leaves(p, e) && !skip.contains(&winpath::norm(&e.path))) {
             if e.is_dir {
                 stack.push((e.path, spot.game));
                 continue;
@@ -497,7 +503,7 @@ fn scan(p: &Platform, path: &str, game: bool) -> Option<Personal> {
             if seen > MAX_ENTRIES {
                 return best;
             }
-            if e.is_link {
+            if leaves(p, &e) {
                 continue;
             }
             if e.is_dir {
@@ -570,7 +576,7 @@ pub(crate) fn caches(p: &Platform, root: &str) -> Vec<String> {
         if list.iter().any(|e| !e.is_dir && !e.is_link && spot.file(e).is_some_and(|k| k != Personal::BrowserProfile)) {
             continue;
         }
-        for e in list.into_iter().filter(|e| e.is_dir && !e.is_link) {
+        for e in list.into_iter().filter(|e| e.is_dir && !leaves(p, e)) {
             let name = e.name.to_lowercase();
             if SAVE_DIRS.contains(&name.as_str()) || spot.leads(&name) {
                 continue;

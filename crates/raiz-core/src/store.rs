@@ -3,9 +3,13 @@
 //! Windows solo dice cómo se llaman las que salen en el menú Inicio. Del resto (códecs, piezas de
 //! la barra de juegos, paquetes de idioma…) da un nombre técnico: lo demás está en su
 //! `AppxManifest.xml`.
+//!
+//! Lo que guarda una que vive en otro disco está allí, en `D:\WpSystem\<cuenta>\AppData\Local\Packages\<app>`. En
+//! su carpeta de siempre Windows deja un enlace a cada una de dentro, y al quitarla borra lo de los dos sitios. Está
+//! cifrado con una clave que se va con ella: lo que se quede en ese disco ya no lo abre nadie.
 
 use crate::model::{InstallerKind, Program, ProgramSource, StoreApp, StoreInfo};
-use crate::platform::Platform;
+use crate::platform::{FileSystem, Platform};
 use crate::tasks::{decode_entities, decode_text, elements, text_of};
 use crate::winpath;
 
@@ -138,6 +142,45 @@ pub(crate) fn home(p: &Platform, prog: &Program) -> Option<String> {
     (winpath::depth(&real) >= 1).then_some(real)
 }
 
+pub(crate) const FAR: &str = "guarda lo suyo en otro disco y ahora no se puede leer. Conéctalo y vuelve a intentarlo";
+
+/// ¿Es `link` uno de los enlaces que deja Windows en la carpeta de una app que vive en otro disco? Lleva a la misma
+/// carpeta de allí. Lo que haya detrás de los demás no lo borra Windows, y no se sigue.
+pub(crate) fn is_away(link: &str, real: &str) -> bool {
+    let (link, real) = (winpath::norm(link), winpath::norm(real));
+    // De `d:\wpsystem\s-1-5-…\appdata\local\packages\app\localstate`, lo de detrás de la cuenta.
+    let own = real.splitn(4, '\\').nth(3).filter(|own| is_far(&real) && own.split('\\').count() == 5);
+    own.is_some_and(|own| link.strip_suffix(own).is_some_and(|d| d.ends_with('\\')))
+}
+
+/// ¿Es de lo que guardan en otro disco las apps que viven en él?
+pub(crate) fn is_far(path: &str) -> bool {
+    let n = winpath::norm(path);
+    let mut parts = n.split('\\').skip(1);
+    parts.next() == Some("wpsystem") && parts.skip(1).take(3).eq(["appdata", "local", "packages"])
+}
+
+/// A dónde lleva un enlace de esos.
+pub(crate) fn away(fs: &(impl FileSystem + ?Sized), link: &str) -> Option<String> {
+    let own = winpath::norm(link).contains(r"\appdata\local\packages\");
+    fs.real_path(link).filter(|real| own && is_away(link, real))
+}
+
+/// Los enlaces que tiene la carpeta de una app que vive en otro disco, y a dónde llevan.
+fn all_away(p: &Platform, dir: &str) -> Vec<(String, String)> {
+    p.fs.list_dir(dir).into_iter().filter(|e| e.is_link).filter_map(|e| Some((away(&*p.fs, &e.path)?, e.path))).map(|(real, link)| (link, real)).collect()
+}
+
+/// La carpeta que tiene en otro disco la app que guarda lo suyo en `dir`.
+pub(crate) fn far(p: &Platform, dir: &str) -> Option<String> {
+    all_away(p, dir).first().and_then(|(_, real)| winpath::parent(real))
+}
+
+/// ¿Guarda algo en un disco que no está puesto o no se deja leer?
+pub(crate) fn out_of_reach(p: &Platform, dir: &str) -> bool {
+    all_away(p, dir).iter().any(|(link, _)| p.fs.try_list_dir(link).is_err())
+}
+
 /// Lo que ocupa. `None` si no se puede mirar.
 pub(crate) fn size(p: &Platform, prog: &Program) -> Option<u64> {
     home(p, prog).map(|d| p.fs.dir_size(&d)).filter(|b| *b > 0)
@@ -146,6 +189,29 @@ pub(crate) fn size(p: &Platform, prog: &Program) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn los_enlaces_de_las_que_viven_en_otro_disco() {
+        const FAR: &str = r"D:\WpSystem\S-1-5-21-7-1001\AppData\Local\Packages\Notas_abc\LocalState";
+        const HERE: &str = r"C:\Users\Ana\AppData\Local\Packages\Notas_abc\LocalState";
+        assert!(is_away(HERE, FAR) && is_away(&HERE.to_uppercase(), FAR) && is_far(FAR));
+        for (link, real) in [
+            (HERE, FAR.replace("Notas_abc", "Otra_abc")),
+            (HERE, FAR.replace("LocalState", "RoamingState")),
+            (HERE, FAR.replace("WpSystem", "Mio")),
+            (HERE, FAR.replace(r"D:\", r"D:\x\")),
+            (HERE, r"C:\Windows\System32\config".to_string()),
+            (HERE, HERE.to_string()),
+            (&HERE[..HERE.len() - 11], FAR[..FAR.len() - 11].to_string()),
+            (r"C:\Mio\LocalState", FAR.to_string()),
+            (&HERE.replace(r"\AppData", r"\XAppData"), FAR.to_string()),
+        ] {
+            assert!(!is_away(link, &real), "{link} → {real}");
+        }
+        for path in [r"D:\WpSystem", r"D:\WpSystem\S-1-5-21-7-1001\AppData\Local\Otra", r"C:\x\WpSystem\S-1\AppData\Local\Packages\a", ""] {
+            assert!(!is_far(path), "{path}");
+        }
+    }
 
     /// Recortes de fichas de verdad.
     const CALCULATOR: &str = r#"<?xml version="1.0" encoding="utf-8"?>

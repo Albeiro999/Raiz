@@ -891,16 +891,26 @@ impl Finder<'_> {
     }
 
     fn steam_games(&mut self, steam: &steam::Steam, busy: &Busy) {
+        let p = self.p;
+        // Si se pasaron a otro disco con un enlace, se quitan de donde están: el suyo es el que las guarda. Lo que las
+        // usa puede ir por los dos caminos.
+        let real = |dir: String| (p.fs.real_path(&dir).unwrap_or_else(|| dir.clone()), dir);
+        let used = |s: &Self, dir: &str, e: &FsEntry| {
+            let link = winpath::join(dir, &e.name);
+            s.in_use(busy, &e.path) || !winpath::eq(&link, &e.path) && s.in_use(busy, &link)
+        };
         for lib in &steam.libraries {
-            for e in full_folders(self.p, &lib.common()) {
+            let (at, dir) = real(lib.common());
+            for e in full_folders(p, &at) {
                 let theirs = steam.has_folder(&e.name) || NOT_GAMES.iter().any(|n| n.eq_ignore_ascii_case(&e.name));
-                if !theirs && !self.in_use(busy, &e.path) {
+                if !theirs && !used(self, &dir, &e) {
                     let name = e.name.clone();
                     self.no_game(e, &name, STEAM);
                 }
             }
-            for e in full_folders(self.p, &winpath::join(&lib.apps(), r"workshop\content")) {
-                if e.name.bytes().all(|b| b.is_ascii_digit()) && !steam.has_game(&e.name) && !self.in_use(busy, &e.path) {
+            let (at, dir) = real(winpath::join(&lib.apps(), r"workshop\content"));
+            for e in full_folders(p, &at) {
+                if e.name.bytes().all(|b| b.is_ascii_digit()) && !steam.has_game(&e.name) && !used(self, &dir, &e) {
                     let owner = format!("Steam Workshop · {}", e.name);
                     self.no_game(e, &owner, STEAM);
                 }

@@ -225,11 +225,75 @@ try {
   if ($u) { Comprueba (@($u.put_back) -contains $dibujo.datos) "Raiz Dibujo: la red devolvió lo tuyo (put_back: $($u.put_back -join ', '))" }
   foreach ($r in $stCache + $stSueltos) { Comprueba (-not (Test-Path -LiteralPath "$($dibujo.datos)\$r")) "Raiz Dibujo: lo temporal no vuelve ($r)" }
   Comprueba (-not @(StoreRedes | Where-Object { $redes -notcontains $_ })) "Raiz Dibujo: no queda ninguna red en $stRed"
+
+  # ---- 8. Raiz Notas vive ahora en D:. Lo que guarda está allí, cifrado con una clave que se va con ella, y en
+  # su carpeta de C: Windows solo deja enlaces.
+  Remove-Item -LiteralPath $notas.datos -Recurse -Force -ErrorAction SilentlyContinue
+  $stLejos = "D:\WpSystem\$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)\AppData\Local\Packages\$($notas.familia)"
+  # En las máquinas de GitHub está apagado el servicio que lleva los discos de las apps.
+  Set-Service StorSvc -StartupType Manual; Start-Service StorSvc
+  function StoreEn5($orden) { powershell -NoProfile -Command "`$ErrorActionPreference = 'Stop'; $orden" | Out-String | Write-Host }
+  StoreEn5 "Add-AppxVolume -Path D: | Out-Null"
+  function StorePonLejos {
+    StoreEn5 "Add-AppxPackage -Path '$stDir\Raiz.Notas.msix' -Volume (Get-AppxVolume | Where-Object PackageStorePath -like 'D:*' | Select-Object -First 1)"
+    $notas.sitio = (Get-AppxPackage -Name "Raiz.Notas").InstallLocation
+    $l = Get-Item -LiteralPath "$($notas.datos)\LocalState" -Force -ErrorAction SilentlyContinue
+    if ($l.LinkType -ne "Junction" -or -not (Test-Path -LiteralPath "$stLejos\LocalState")) { throw "Raiz Notas no se ha instalado en D: ($($l.LinkType) $($l.Target))" }
+    foreach ($r in $stSuyo) { Archivo "$($notas.datos)\$r" $(if ($r -like "*mia.txt") { "mi nota" } else { "de lejos: $r" }) }
+    foreach ($r in $stSueltos) { Archivo "$($notas.datos)\$r" "temporal" }
+    foreach ($r in $stCache) { Bulto "$($notas.datos)\$r" 2MB }
+  }
+  StorePonLejos
+  $e = Get-Item -LiteralPath "$stLejos\LocalState\notas\mia.txt" -Force
+  Write-Host "INFO en D: está $($e.Attributes); el enlace es de $((Get-Acl -LiteralPath "$($notas.datos)\LocalState").Owner)"
+  $antes = StoreHuellas $notas.datos $stSuyo
+  $permiso = StorePermiso "$stLejos\LocalState"
+  $redes = StoreRedes
+  $s = @(RaizJson @("list", "--all") "raiz-cli list --all con una en D:" | Where-Object { $_.program.name -eq "Raiz Notas" })[0].stats
+  Comprueba ($s.data_bytes -ge 6MB -and $s.data_bytes -lt 12MB) "en D:: list cuenta lo que guarda allí ($($s.data_bytes) bytes, sembrados 6 MB)"
+  $d = RaizJson @("uninstall", "Raiz Notas", "--dry-run") "Raiz Notas en D: ensayo"
+  if ($d) {
+    Muestra $d.report
+    $suya = @($d.report.items | Where-Object { "$(Donde $_)" -like "*\Packages\$($notas.familia)*" -and $_.personal })
+    Comprueba ($suya.Count -eq 1 -and (Donde $suya[0]) -eq $notas.datos -and -not $suya[0].selected) "en D:, ensayo: su carpeta sale una vez, como tuya y sin marcar"
+  }
+  $u = RaizJson @("uninstall", "Raiz Notas", "--yes") "Raiz Notas en D: uninstall"
+  Start-Sleep 5
+  Comprueba ((StoreHay "Raiz.Notas") -eq 0) "Windows ya no tiene la Raiz Notas de D:"
+  StoreComprueba $notas.datos $stSuyo $antes "Raiz Notas quitada de D:"
+  Comprueba (-not (Get-Item -LiteralPath "$($notas.datos)\LocalState" -Force -ErrorAction SilentlyContinue).LinkType) "en D:: lo tuyo ha vuelto a una carpeta de verdad"
+  $hay = StorePermiso "$($notas.datos)\LocalState"
+  Comprueba ($hay -ceq $permiso -and $hay -like "S-1-15-*") "en D:: LocalState conserva el permiso del paquete (antes: $permiso; ahora: $hay)"
+  if ($u) {
+    Comprueba (@($u.put_back) -contains $notas.datos) "en D:: la red devolvió lo tuyo (put_back: $($u.put_back -join ', '))"
+    Comprueba ($u.uninstaller_bytes -ge 35MB) "en D:: cuenta lo que ha liberado allí ($($u.uninstaller_bytes) bytes)"
+  }
+  Comprueba (-not (Test-Path -LiteralPath $stLejos)) "en D: no queda nada suyo"
+  Comprueba (-not @(StoreRedes | Where-Object { $redes -notcontains $_ })) "en D:: no queda ninguna red en $stRed"
+  # Instalada otra vez en C:, encuentra lo suyo.
+  StorePon "Raiz.Notas"
+  $notas.sitio = (Get-AppxPackage -Name "Raiz.Notas").InstallLocation
+  StoreComprueba $notas.datos $stSuyo $antes "Raiz Notas pasada a C:"
+  if ($stAbre) { $leido = StoreAbre $notas "aqui"; Comprueba ($leido -ceq "aqui:mi nota") "la app que vivía en D: lee su nota en C: ($leido)" }
+  $null = Raiz @("uninstall", "Raiz Notas", "--yes", "--json")
+  Remove-Item -LiteralPath $notas.datos -Recurse -Force -ErrorAction SilentlyContinue
+
+  # Con una nota abierta, Windows la deja en D:. Raíz la devuelve igual, y dice que queda eso.
+  StorePonLejos
+  $antes = StoreHuellas $notas.datos $stSuyo
+  $f = [IO.File]::Open("$stLejos\LocalState\notas\mia.txt", "Open", "Read", "Read")
+  try { $u = RaizJson @("uninstall", "Raiz Notas", "--yes") "Raiz Notas en D: con una nota abierta" } finally { $f.Close() }
+  Start-Sleep 5
+  if (-not (StoreHay "Raiz.Notas")) {
+    StoreComprueba $notas.datos $stSuyo $antes "Raiz Notas quitada de D: con una nota abierta"
+    if (Test-Path -LiteralPath $stLejos) { Comprueba (@($u.left_untouched) + @($u.record.items | ForEach-Object { Donde $_ }) -contains $stLejos) "lo que Windows deja en D: sale en el informe (left_untouched: $($u.left_untouched -join ', '))" }
+    else { Write-Host "INFO Windows no ha dejado nada en D:" }
+  } else { Fallo "con una nota abierta, Windows no la quita de D:" }
 } finally {
   foreach ($n in $stNombres) {
     $k = Get-AppxPackage -Name $n
     if ($k) { Remove-AppxPackage -Package $k.PackageFullName -ErrorAction SilentlyContinue }
-    Get-ChildItem "$env:LOCALAPPDATA\Packages\${n}_*" -Directory -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    Get-ChildItem "$env:LOCALAPPDATA\Packages\${n}_*", "D:\WpSystem\*\AppData\Local\Packages\${n}_*" -Directory -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
   }
   # Una red que se haya quedado devolvería lo sembrado la próxima vez.
   Get-ChildItem -LiteralPath $stRed -Directory -ErrorAction SilentlyContinue |

@@ -297,6 +297,8 @@ pub enum Evidence {
     KnownPlace { shared: bool },
     /// Al desinstalar se borró sin preguntar y Raíz lo ha devuelto a su sitio.
     PutBack,
+    /// La app vivía en ese disco: si se vuelve a instalar allí, Windows 11 vacía esta carpeta.
+    LivedElsewhere { disk: String },
     /// Con esto sabe ese lanzador que el juego está instalado.
     LauncherNote { store: String },
     /// Está donde ese lanzador (Steam, Epic) pone sus juegos, y no lo tiene apuntado.
@@ -493,6 +495,9 @@ pub struct Anchors {
     pub msi_product_code: Option<String>,
     pub uninstall_key: Option<RegKeyRef>,
     pub store_family: Option<String>,
+    /// La carpeta que tiene en otro disco una app de la Store que vive en él.
+    #[serde(default)]
+    pub far: Option<String>,
     /// Bytes que ocupaba antes de empezar.
     #[serde(default)]
     pub size_before: u64,

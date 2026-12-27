@@ -613,6 +613,7 @@ fn status_text(lang: Lang, prog: &Program, s: &BatchStatus, left: usize) -> Stri
             }
             if rest.iter().any(|i| i.evidence.contains(&Evidence::PutBack)) {
                 t += lang.pick(" Se borraron cosas tuyas y Raíz las ha devuelto.", " Things of yours were deleted and Raíz put them back.");
+                t += &i18n::lived_elsewhere(lang, rest);
             }
             t
         }

@@ -267,7 +267,7 @@ pub trait FileSystem: Send + Sync {
         None
     }
 
-    /// Carpeta a la que lleva un enlace.
+    /// La ruta de verdad de algo, sin enlaces. La de un enlace, aquello a lo que lleva, aunque ahora no esté.
     fn real_path(&self, _path: &str) -> Option<String> {
         None
     }
@@ -344,9 +344,10 @@ pub trait FileSystem: Send + Sync {
         newest
     }
 
-    /// Lo que ocupa una carpeta (o un archivo) en el disco. No sigue enlaces.
+    /// Lo que ocupa una carpeta (o un archivo) en el disco. No sigue enlaces, menos los de las apps de la Store que viven
+    /// en otro disco: lo de allí es suyo.
     fn dir_size(&self, path: &str) -> u64 {
-        self.stat(path).map_or(0, |root| if root.is_dir { self.tree_size(&root.path) } else { root.size })
+        self.stat(path).filter(|e| !e.is_link).map_or(0, |root| if root.is_dir { self.tree_size(&root.path) } else { root.size })
     }
 
     /// Lo que ocupa lo que hay dentro de una carpeta. Un archivo con varios nombres, una vez.
@@ -356,8 +357,10 @@ pub trait FileSystem: Send + Sync {
         let mut stack = vec![(dir.to_string(), 0usize)];
         while let Some((dir, depth)) = stack.pop() {
             let Ok(list) = self.weigh_dir(&dir) else { continue };
-            for e in list.into_iter().filter(|e| !e.is_link) {
-                if e.is_dir {
+            for e in list {
+                if e.is_link {
+                    stack.extend(crate::store::away(self, &winpath::join(&dir, &e.name)).map(|real| (real, depth + 1)));
+                } else if e.is_dir {
                     if depth < 64 {
                         stack.push((winpath::join(&dir, &e.name), depth + 1));
                     }

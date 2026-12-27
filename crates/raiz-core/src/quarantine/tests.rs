@@ -1151,7 +1151,8 @@ fn la_carpeta_de_otro_se_aparta_si_no_guarda_nada() {
         }
         let rec = uninstalled(&p, &fs, "D:");
         let home = format!(r"{root}\{}", rec.id);
-        assert_eq!((fs.dir_size(r"D:\$Raiz.apartada-0"), fs.dir_size(&home)), (1, 150));
+        // Lo que hay detrás de un enlace no se cuenta.
+        assert_eq!((fs.dir_size(r"D:\$Raiz.apartada-0"), fs.dir_size(&home)), (if link && whole { 0 } else { 1 }, 150));
         take(if whole { root } else { &home });
         let before = inside(&fs, root);
         // Otra cosa del mismo disco se guarda y vuelve igual, en el de Windows si hace falta.

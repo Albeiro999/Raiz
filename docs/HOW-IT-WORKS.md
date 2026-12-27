@@ -18,6 +18,8 @@ If the uninstaller is missing or broken, **Remove without its uninstaller** does
 
 **Store apps** are removed by Windows, along with everything they kept. That is why Raíz first saves what is yours (notes, recordings, saved games) and then puts it back where it was: if you install the app again, it finds it. If it can't save it, it doesn't remove the app, and tells you so.
 
+The same goes for the ones you installed on another drive, except that your things go back to Windows' drive: on the other one they are encrypted with a key that goes away with the app. If you install it on that other drive again, Windows 11 may empty its folder, and Raíz tells you, so that you can copy your things somewhere else first.
+
 Windows also keeps a copy of the apps it came with, in case you create another account, and of any app that a deleted account had. If nobody else uses the app, Raíz deletes that copy. Accounts you create later won't have it: it can be installed for free from the Store. If another account on the computer uses the app, its files stay, and Raíz tells you so.
 
 Many **Epic games** aren't in Windows' list. Raíz finds them in the notes their launcher keeps, and removes them without opening it: it deletes the files Epic put there, which are on a list inside the game's folder, and nothing else. Those aren't kept: to play again you have to download them again. Your mods and saved games stay, and you review them afterwards. If that list can't be read, Raíz doesn't guess: it offers to remove the whole folder, and then keeps it just in case. For the ones that are in Windows' list, and for Steam, Ubisoft or EA games, it asks their launcher.

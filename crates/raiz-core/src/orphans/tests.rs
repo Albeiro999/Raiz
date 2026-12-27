@@ -642,6 +642,20 @@ fn bibliotecas_que_steam_no_conoce() {
         pc.reg.delete_key_tree(HKCU, r"Software\Valve\Steam").unwrap();
     });
     assert!(without.iter().any(|i| i.location() == r"D:\SteamLibrary\steamapps") && without.iter().any(|i| i.location() == lost), "{without:?}");
+    // Su `common` es un enlace a esta: es suya, y lo que Steam no tiene apuntado está en este disco.
+    const LINKED: &str = r"D:\SteamLibrary\steamapps\common";
+    let link = |pc: &mut Pc| {
+        pc.fs.add_link_to(LINKED, &format!(r"{lost}\common"), days_ago(500));
+    };
+    let moved = found(&link);
+    assert_eq!(moved.iter().map(|i| (i.location(), &i.evidence[0])).collect::<Vec<_>>(), [(format!(r"{lost}\common\Perdido"), &Evidence::NoGame { store: "Steam".into() })]);
+    for at in [LINKED, &format!(r"{lost}\common")] {
+        assert_eq!(found(&|pc| {
+            link(pc);
+            install(pc, "Servidor", "Alguien");
+            pc.sz(HKLM, &format!(r"{UNINSTALL}\Servidor"), "InstallLocation", &format!(r"{at}\Perdido"));
+        }), [], "vive un programa dentro, apuntado en {at}");
+    }
     // Basta con algo en `common`.
     assert_eq!(found(&|pc| pc.fs.remove_file(&format!(r"{lost}\appmanifest_40.acf")).unwrap()).len(), 1);
 
@@ -658,9 +672,6 @@ fn bibliotecas_que_steam_no_conoce() {
             pc.fs.add_link_to(r"D:\Atajo", r"E:\Viejo", days_ago(500));
             manifest(pc, r"D:\Atajo", "40", "Perdido");
             libraries(pc, &[STEAM, r"D:\SteamLibrary", r"D:\Atajo"]);
-        })),
-        ("su `common` es un enlace a esta", Box::new(|pc| {
-            pc.fs.add_link_to(r"D:\SteamLibrary\steamapps\common", r"E:\Viejo\steamapps\common", days_ago(500));
         })),
         ("un juego suyo es un enlace a uno de esta", Box::new(|pc| {
             pc.fs.add_link_to(&format!(r"{COMMON}\Movido"), r"E:\Viejo\steamapps\common\Perdido", days_ago(500));

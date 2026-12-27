@@ -14,7 +14,7 @@ use crate::model::*;
 use crate::names::{self, NameKeys, NameMatch};
 use crate::platform::{FsEntry, Platform};
 use crate::signs::{At, Place, Signs, version_after};
-use crate::{cmdline, lnk, personal, safety, startup, tasks, wait, winpath};
+use crate::{cmdline, lnk, personal, safety, startup, store, tasks, wait, winpath};
 
 use Hive::{CurrentUser as HKCU, LocalMachine as HKLM};
 
@@ -320,6 +320,7 @@ pub fn prepare(p: &Platform, prog: &Program) -> Anchors {
         msi_product_code: prog.msi_product_code.clone(),
         uninstall_key: prog.registry_key.clone(),
         store_family: prog.store.as_ref().map(|s| s.family_name.clone()),
+        far: None,
         size_before: 0,
         measured: Vec::new(),
         unseen: None,
@@ -703,10 +704,18 @@ impl<'a> Ctx<'a> {
 
     /// Lo que guarda una aplicación de la Store.
     fn scan_package(&mut self) {
-        if let Some(family) = self.anchors.store_family.clone()
-            && let Some(path) = package_dir(self.p, &family) {
-            self.add(LeftoverKind::Folder, Target::Path { path, is_dir: true }, Confidence::High, Evidence::StoreFamily { family });
+        let Some(family) = self.anchors.store_family.clone() else { return };
+        let here = package_dir(self.p, &family);
+        let far = self.stranded(here.as_deref());
+        for path in here.into_iter().chain(far) {
+            self.add(LeftoverKind::Folder, Target::Path { path, is_dir: true }, Confidence::High, Evidence::StoreFamily { family: family.clone() });
         }
+    }
+
+    /// Lo que ha dejado Windows en el otro disco, de una de la Store que vivía en él: lo que estuviera abierto. Mientras la
+    /// de aquí (`here`) tenga sus enlaces, son lo mismo.
+    fn stranded(&self, here: Option<&str>) -> Option<String> {
+        self.anchors.far.clone().filter(|d| here.is_none_or(|h| store::far(self.p, h).is_none()) && self.p.fs.exists(d))
     }
 
     /// Una carpeta de primer nivel: ¿es el producto, el fabricante o nada?
@@ -1567,9 +1576,10 @@ impl<'a> Ctx<'a> {
             // Lo que queda de una de la Store en su paquete lo ha devuelto Raíz: no son sus archivos.
             let data = prog.store.as_ref().and_then(|s| package_dir(p, &s.family_name)).filter(|d| self.anchors.measured.contains(d));
             let files = if prog.is_store() { left - data.as_ref().map_or(0, size).min(left) } else { 0 };
+            let far = self.stranded(data.as_deref()).map_or(0, |d| size(&d));
             // Sin carpeta que medir, lo que ha crecido el sitio libre (y no más de lo que decía ocupar).
             let gained = self.anchors.unseen.and_then(|(free, size)| Some(self.p.sys.disk_space(&self.p.dirs.system_drive)?.free.saturating_sub(free).min(size)));
-            (self.anchors.size_before.saturating_sub(left).max(gained.unwrap_or(0)), files)
+            (self.anchors.size_before.saturating_sub(left.saturating_add(far)).max(gained.unwrap_or(0)), files)
         } else {
             (0, 0)
         };

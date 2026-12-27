@@ -500,7 +500,9 @@ impl Engine {
         let all = self.programs();
         a.measured = crate::store::home(&self.p, prog).map_or_else(|| self.program_dirs(prog, &all), |d| vec![d]);
         // Windows borra también lo que guardaba una de la Store.
-        a.measured.extend(prog.store.as_ref().and_then(|s| scan::package_dir(&self.p, &s.family_name)));
+        let data = prog.store.as_ref().and_then(|s| scan::package_dir(&self.p, &s.family_name));
+        a.far = data.as_ref().and_then(|d| crate::store::far(&self.p, d));
+        a.measured.extend(data);
         a.size_before = a.measured.iter().map(|d| self.p.fs.dir_size(d)).sum();
         if let (false, true, Some(size)) = (prog.is_store(), only_setup(&a.measured), prog.estimated_size) {
             a.unseen = self.disk().map(|d| (d.free, size));
@@ -586,6 +588,9 @@ impl Engine {
         let before = self.nets.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.net.program() == prog.id).map(|c| c.net.dir.clone());
         before.iter().for_each(|net| self.pull(net, false));
         if let Some(store) = &prog.store {
+            if scan::package_dir(&self.p, &store.family_name).is_some_and(|d| crate::store::out_of_reach(&self.p, &d)) {
+                return Err(anyhow!(crate::store::FAR));
+            }
             // Windows borra su carpeta entera, también lo que haya hecho el usuario con ella.
             let net = self.cast_net(prog, &[])?;
             let removed = (!cancel.load(Ordering::Relaxed)).then(|| {
@@ -751,7 +756,8 @@ impl Engine {
         let put_back = self.put_back.lock().unwrap_or_else(|e| e.into_inner());
         for t in put_back.get(&prog.id).into_iter().flatten() {
             for it in report.items.iter_mut().filter(|i| i.personal.is_some() && (i.target == *t || scan::covers(&i.target, t) || scan::covers(t, &i.target))) {
-                it.evidence.insert(0, Evidence::PutBack);
+                let lived = anchors.far.as_ref().map(|d| Evidence::LivedElsewhere { disk: quarantine::drive(d) });
+                it.evidence.splice(0..0, [Evidence::PutBack].into_iter().chain(lived));
             }
         }
         report

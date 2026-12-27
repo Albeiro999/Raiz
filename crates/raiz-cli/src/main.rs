@@ -848,12 +848,8 @@ fn print_outcome(cx: &Ctx, report: &ScanReport, record: Option<&Record>, freed: 
             ));
         }
     }
-    if let Some(kind) = report.put_back().filter_map(|i| i.personal).max() {
-        let what = text::personal_things(cx.lang, kind);
-        say!(cx, "{}", cx.t(
-            format!("Al desinstalar se borraron sin preguntar cosas tuyas ({what}). Raíz las había guardado antes y las ha devuelto a su sitio."),
-            format!("The uninstall deleted things of yours without asking ({what}). Raíz had saved them first and put them back."),
-        ));
+    if let Some(said) = text::put_back(cx.lang, report) {
+        say!(cx, "{said}");
     }
     let mut mine: Vec<&str> = report.items.iter().filter_map(|i| i.personal).map(|p| text::personal_label(cx.lang, p)).collect();
     mine.sort_unstable();

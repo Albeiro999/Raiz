@@ -99,6 +99,14 @@ Si algo suyo no se puede poner a salvo, no se quita, y se dice.
 
 Qué es suyo: lo mismo que en cualquier programa y, además, lo que alguien ha escrito o grabado (`.txt`, `.docx`, `.m4a`…) en los dos sitios donde una app guarda lo que se hace con ella (`LocalState` y `RoamingState`), si no es un registro ni un aviso. Con una sola cosa suya vuelve también lo que la acompaña (sus ajustes), pero no los temporales (`TempState`, `AC\INetCache`). Si solo tenía ajustes, no queda nada de ella.
 
+**Las que viven en otro disco** guardan lo suyo en `D:\WpSystem\<cuenta>\AppData\Local\Packages\<familia>`, y en `Packages\<familia>` Windows solo deja una unión a cada carpeta. Visto en Windows Server 2022 y 2025:
+
+- Al quitarla borra las dos carpetas. Lo de `D:` está cifrado con una clave de la app: un segundo nombre que se quede allí ya no se puede leer. Por eso se copia a `C:` sin cifrar (`COPY_FILE_ALLOW_DECRYPTED_DESTINATION`) y vuelve a `Packages\<familia>` como carpeta de verdad.
+- Raíz sigue esas uniones y ninguna otra: solo si llevan a la misma carpeta de allí. Si el usuario puso la suya, Windows quita el enlace y deja lo de detrás.
+- Si se vuelve a instalar en `C:`, la app lo encuentra. En `D:`, Windows Server 2022 lo respeta, pero el 2025 (como Windows 11 24H2) vacía la carpeta: se avisa.
+- Si su disco no está puesto no se sabe qué guarda, y no se quita.
+- Lo que estuviera abierto se queda en `D:`: sale en el informe y no cuenta como liberado.
+
 ## 5. Limpieza
 
 Nuevos grupos de temporales (para siempre, se vuelven a crear solos):

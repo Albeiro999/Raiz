@@ -159,6 +159,8 @@ pub(crate) fn cast(p: &Platform, program: &str, items: &[Leftover], home: &[Stri
                 if files.len() > MAX_FILES {
                     files.retain(|(_, yours)| *yours);
                 }
+                // Lo suyo, lo primero: si hay que copiarlo, puede que no quepa todo.
+                files.sort_by_key(|(_, yours)| !yours);
                 if files.iter().any(|(_, yours)| *yours) {
                     found.push((it.target.clone(), files));
                 }
@@ -1281,6 +1283,112 @@ mod tests {
         let r = e.scan(&prog, &anchors, ScanMode::AfterUninstall, &|_| {});
         let it = r.items.iter().find(|i| i.location() == NOTES_APP).unwrap();
         assert_eq!((it.personal, it.selected, &it.evidence[0]), (Some(Personal::Documents), false, &Evidence::PutBack));
+    }
+
+    const FAR_APP: &str = r"D:\WpSystem\S-1-5-21-7-1001\AppData\Local\Packages\Notas_8wekyb3d8bbwe";
+
+    /// La misma, pero vive en D:. Windows hace los enlaces con la cuenta del usuario.
+    fn far_app(pc: &Pc) -> Program {
+        let (prog, t) = (store_app(pc), SystemTime::now());
+        for name in ["LocalState", "LocalCache", "TempState", "AC", "Settings"] {
+            let (link, real) = (format!(r"{NOTES_APP}\{name}"), format!(r"{FAR_APP}\{name}"));
+            for f in all_files(&pc.fs, &link) {
+                pc.fs.add_file_bytes(&format!("{real}{}", &f[link.len()..]), pc.fs.read_file(&f, 99).unwrap(), t);
+            }
+            pc.fs.remove_dir_all(&link).unwrap();
+            pc.fs.add_link_to(&link, &real, t);
+            pc.fs.foreign.lock().unwrap().push(link);
+        }
+        // El enlace tiene los mismos permisos que la carpeta.
+        for (dir, rules) in [(format!(r"{NOTES_APP}\LocalState"), "D:AI(A;;FA;;;S-1-15-3-7)(A;OICIID;FA;;;SY)"), (format!(r"{FAR_APP}\LocalState\Notas"), "D:AI(A;ID;FA;;;S-1-15-3-7)")] {
+            pc.fs.rules.lock().unwrap().insert(winpath::norm(&dir), rules.into());
+        }
+        prog
+    }
+
+    fn all_files(fs: &MemFs, dir: &str) -> Vec<String> {
+        fs.list_dir(dir).into_iter().flat_map(|e| if e.is_dir { all_files(fs, &e.path) } else { vec![e.path] }).collect()
+    }
+
+    /// De una app que vive en otro disco, Windows borra lo de los dos. Lo del usuario vuelve a su carpeta de siempre, de
+    /// verdad: lo que se dejara en el otro no lo abriría nadie.
+    #[test]
+    fn la_de_la_store_que_vive_en_otro_disco() {
+        for in_use in [false, true] {
+            let pc = pc();
+            let prog = far_app(&pc);
+            let e = pc.raiz(move |fs, _| {
+                fs.remove_dir_all(NOTES_APP).unwrap();
+                if in_use { fs.remove_file(&format!(r"{FAR_APP}\LocalState\Notas\fotos\1.png")).unwrap() } else { fs.remove_dir_all(r"D:\WpSystem").unwrap() }
+            });
+            let anchors = e.prepare(&prog);
+            assert_eq!((anchors.far.as_deref(), anchors.size_before), (Some(FAR_APP), 41), "se mide lo de los dos discos");
+            let before = e.scan(&prog, &anchors, ScanMode::Forced, &|_| {});
+            let seen: Vec<_> = before.items.iter().map(|i| (i.location(), i.personal, i.selected)).collect();
+            assert_eq!(seen, [(NOTES_APP.to_string(), Some(Personal::Documents), false)], "una vez, y como lo tuyo");
+            assert_eq!(e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).unwrap(), UninstallOutcome::Finished { exit_code: Some(0) });
+            let mut back = all_files(&pc.fs, NOTES_APP);
+            back.sort();
+            assert_eq!(back, [r"LocalState\Notas\fotos\1.png", r"LocalState\Notas\plum.sqlite", r"Settings\settings.dat"].map(|f| format!(r"{NOTES_APP}\{f}")));
+            assert!(!pc.fs.stat(&format!(r"{NOTES_APP}\LocalState")).unwrap().is_link);
+            assert_eq!(pc.fs.permissions(&format!(r"{NOTES_APP}\LocalState")).as_deref(), Some("D:AI(A;;FA;;;S-1-15-3-7)"));
+            assert_eq!(nets(&e), 0);
+            let after = e.scan(&prog, &anchors, ScanMode::AfterUninstall, &|_| {});
+            let left: Vec<String> = after.items.iter().map(Leftover::location).collect();
+            assert_eq!(left, [NOTES_APP, FAR_APP][..if in_use { 2 } else { 1 }], "lo que estaba abierto se queda en el otro");
+            let stays = pc.fs.dir_size(NOTES_APP) + pc.fs.dir_size(FAR_APP);
+            assert_eq!((after.uninstaller_bytes, after.left_bytes), (41u64.saturating_sub(stays), 0), "lo que sigue ahí no se ha liberado");
+            assert_eq!(after.items[0].evidence[..2], [Evidence::PutBack, Evidence::LivedElsewhere { disk: "D:".into() }]);
+            assert!(crate::text::put_back(crate::text::Lang::Es, &after).unwrap().contains("vivía en D:"));
+        }
+    }
+
+    /// Tras un corte de luz, la app puede volver a estar en su disco: lo que falte vuelve por sus enlaces.
+    #[test]
+    fn vuelve_a_la_app_que_ya_se_ha_reinstalado_en_su_disco() {
+        let pc = pc();
+        let prog = far_app(&pc);
+        let e = pc.raiz(|_, _| {});
+        let items = crate::scan::yours(&e.p, &prog, &[]);
+        std::mem::forget(cast(&e.p, &prog.id, &items, &[], false).unwrap().unwrap());
+        pc.fs.remove_dir_all(&format!(r"{FAR_APP}\LocalState\Notas")).unwrap();
+        pc.ages();
+        assert!(recover(&e.p).is_empty());
+        assert_eq!(pc.fs.read_file(&format!(r"{FAR_APP}\LocalState\Notas\plum.sqlite"), 99).as_deref(), Some(&b"la lista"[..]));
+        assert_eq!(nets(&e), 0);
+    }
+
+    /// Su disco no está puesto: no se sabe qué guarda, y no se quita. Un enlace que puso el usuario lleva a lo que
+    /// Windows no borra, y no estorba.
+    #[test]
+    fn la_de_la_store_que_tiene_su_disco_quitado() {
+        let pc = pc();
+        let prog = far_app(&pc);
+        let e = pc.raiz(|_, _| panic!("se ha quitado"));
+        pc.fs.unknown.lock().unwrap().push(format!(r"{NOTES_APP}\TempState"));
+        let why = e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).unwrap_err();
+        assert!(crate::text::reason(crate::text::Lang::En, &why.to_string()).starts_with("it keeps its things on another drive"), "{why}");
+        assert_eq!(nets(&e), 0);
+
+        let pc = self::pc();
+        let prog = store_app(&pc);
+        pc.fs.remove_dir_all(&format!(r"{NOTES_APP}\LocalState")).unwrap();
+        pc.fs.add_file(r"D:\mio\LocalState\Notas\plum.sqlite", 9, SystemTime::now()).add_link_to(&format!(r"{NOTES_APP}\LocalState"), r"D:\mio\LocalState", SystemTime::now());
+        let e = pc.raiz(|fs, _| fs.remove_dir_all(NOTES_APP).unwrap());
+        assert_eq!(e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).unwrap(), UninstallOutcome::Finished { exit_code: Some(0) });
+        assert!(pc.fs.exists(r"D:\mio\LocalState\Notas\plum.sqlite") && !pc.fs.exists(NOTES_APP));
+    }
+
+    /// Lo que la acompaña no le quita el sitio a lo del usuario.
+    #[test]
+    fn lo_suyo_se_copia_lo_primero() {
+        let pc = pc();
+        let prog = far_app(&pc);
+        pc.fs.add_file(&format!(r"{FAR_APP}\LocalState\Aplicación\a.dat"), MAX_COPY - 5, SystemTime::now());
+        let e = pc.raiz(|fs, _| [NOTES_APP, r"D:\WpSystem"].iter().for_each(|d| fs.remove_dir_all(d).unwrap()));
+        e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).unwrap();
+        assert_eq!(pc.text(&format!(r"{NOTES_APP}\LocalState\Notas\plum.sqlite")).as_deref(), Some("la lista"));
+        assert!(!pc.fs.exists(&format!(r"{NOTES_APP}\LocalState\Aplicación")));
     }
 
     /// Una nota de texto basta. Si solo tiene ajustes y registros, no queda nada de ella.

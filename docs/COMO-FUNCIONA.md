@@ -16,6 +16,8 @@ Si el desinstalador ya no existe o no funciona, **Quitar sin su desinstalador** 
 
 Las **apps de la Store** las quita Windows, y con ellas todo lo que guardaban. Por eso Raíz pone antes a salvo lo que sea tuyo (notas, grabaciones, partidas) y después lo devuelve a su sitio: si vuelves a instalar la app, lo encuentra. Si no lo puede poner a salvo, no la quita, y te lo dice.
 
+Con las que instalaste en otro disco pasa lo mismo, pero lo tuyo vuelve al disco de Windows: en el otro está cifrado con una clave que se va con la app. Si la instalas de nuevo en ese otro disco, Windows 11 puede vaciar su carpeta, y Raíz te avisa para que antes copies lo tuyo a otro sitio.
+
 Windows se guarda además una copia de las que trae de fábrica, por si creas otra cuenta, y también la de cualquier app que tuviera una cuenta ya borrada. Si nadie más la usa, Raíz borra esa copia. Las cuentas que crees después no traerán la app: se instala gratis desde la Store. Si la usa otra cuenta del equipo, sus archivos se quedan, y te lo dice.
 
 Muchos **juegos de Epic** no salen en la lista de Windows. Raíz los encuentra en los apuntes de su lanzador y los quita sin abrirlo: borra los archivos que puso Epic, que están en una lista dentro de la carpeta del juego, y nada más. Esos no los guarda: para volver a jugar hay que bajarlos otra vez. Tus mods y tus partidas se quedan y los revisas después. Si esa lista no se puede leer, Raíz no adivina: te ofrece quitar la carpeta entera, y entonces la guarda por si acaso. Los que sí salen en la lista de Windows, y los de Steam, Ubisoft o EA, se los pide a su lanzador.

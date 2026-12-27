@@ -329,7 +329,24 @@ pub fn personal_things(lang: Lang, k: Personal) -> &'static str {
     }
 }
 
-/// Con el programa se irían cosas del usuario. `store`: las borra Windows, seguro.
+/// Lo que se cuenta cuando Raíz ha devuelto lo que se llevó el desinstalador. `None` si no hizo falta.
+pub fn put_back(lang: Lang, report: &ScanReport) -> Option<String> {
+    let kind = report.put_back().filter_map(|i| i.personal).max()?;
+    let said = lang.fill(
+        "Al desinstalar se borraron sin preguntar cosas tuyas ({}). Raíz las había guardado antes y las ha devuelto a su sitio.",
+        "The uninstall deleted things of yours without asking ({}). Raíz had saved them first and put them back.",
+        &[&personal_things(lang, kind)],
+    );
+    Some(said + &lived_elsewhere(lang, &report.items))
+}
+
+/// Lo que hay que saber si una app de la Store que vivía en otro disco se vuelve a instalar.
+pub fn lived_elsewhere(lang: Lang, items: &[Leftover]) -> String {
+    let e = items.iter().flat_map(|i| &i.evidence).find(|e| matches!(e, Evidence::LivedElsewhere { .. }));
+    e.map_or_else(String::new, |e| format!(" {}", evidence_text(lang, e)))
+}
+
+/// Con el programa se irían cosas del usuario.
 pub fn yours_warning(lang: Lang, k: Personal) -> String {
     lang.fill("En su carpeta hay cosas tuyas: {}. Su desinstalador puede llevárselas. Si las quieres, cópialas antes.", "There are things of yours in its folder: {}. Its uninstaller may take them. If you want them, copy them first.", &[&personal_things(lang, k)])
 }
@@ -385,6 +402,11 @@ pub fn evidence_text(lang: Lang, e: &Evidence) -> String {
         SameAsFolder { dir } => lang.fill("Se llama como su carpeta: {}", "It has the same name as its folder: {}", &[dir]),
         KnownPlace { shared: false } => lang.pick("Es donde este programa guarda lo suyo.", "It is where this program keeps its things.").into(),
         KnownPlace { shared: true } => lang.pick("Este programa guarda cosas ahí, pero puede que otros también.", "This program keeps things there, but others may too.").into(),
+        LivedElsewhere { disk } => lang.fill(
+            "La app vivía en {}. Si la vuelves a instalar ahí, Windows 11 puede borrar lo que hay en su carpeta: cópialo antes a otro sitio.",
+            "The app lived on {}. If you install it there again, Windows 11 may delete what is in its folder: copy it somewhere else first.",
+            &[disk],
+        ),
         PutBack => lang.pick("Al desinstalar se borró sin preguntar. Raíz lo había guardado y lo ha devuelto a su sitio.", "It was deleted without asking during the uninstall. Raíz had saved it and put it back.").into(),
         Cache => lang.pick("Se vuelve a hacer o a descargar solo. Lo tuyo, que está al lado, se queda.", "It gets made or downloaded again by itself. What is yours, next to it, stays.").into(),
         LauncherNote { store } => lang.fill("Con esto sabe {} que el juego está instalado.", "This is how {} knows the game is installed.", &[store]),
@@ -400,6 +422,7 @@ const REASONS: &[(&str, &str)] = &[
     ("Raíz ya está trabajando en otra ventana. Espera a que termine.", "Raíz is already working in another window. Wait for it to finish."),
     (crate::rescue::UNSAFE, "it could take things of yours and they could not be saved. Remove it with its own windows"),
     (crate::rescue::UNSAFE_STORE, "Windows would delete things of yours and they could not be saved. Copy them somewhere else and remove it from Windows Settings"),
+    (crate::store::FAR, "it keeps its things on another drive that can't be read right now. Connect it and try again"),
     (crate::epic::OPEN, "Epic Games or the game is still open. Close them and try again"),
     ("Windows no contestó a tiempo", "Windows did not answer in time"),
     ("Windows no ha guardado el cambio", "Windows did not save the change"),

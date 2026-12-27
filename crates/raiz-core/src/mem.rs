@@ -287,7 +287,7 @@ impl MemFs {
         self
     }
 
-    /// Una unión de la que se sabe a dónde lleva.
+    /// Una unión de la que se sabe a dónde lleva: se puede mirar y cambiar lo de dentro pasando por ella.
     pub fn add_link_to(&self, path: &str, target: &str, created: SystemTime) -> &Self {
         self.add_link(path, created);
         if let Some(n) = self.nodes.lock().unwrap().get_mut(&winpath::norm(path)) {
@@ -316,6 +316,34 @@ impl MemFs {
         let (mut nodes, root) = (self.nodes.lock().unwrap(), winpath::norm(drive));
         nodes.retain(|k, _| !k.starts_with(&root));
         nodes.extend(image.0.clone());
+    }
+
+    /// La ruta sin las uniones que tenga en medio, como la sigue Windows. La última parte se queda como está.
+    fn follow(nodes: &BTreeMap<String, MemNode>, path: &str) -> String {
+        let mut path = winpath::clean(path);
+        for _ in 0..8 {
+            let up = std::iter::successors(winpath::parent(&path), |d| winpath::parent(d));
+            let link = up.filter_map(|d| nodes.get(&winpath::norm(&d)).filter(|n| n.is_link).and_then(|n| n.data.clone()).map(|to| (d.len(), to))).last();
+            let Some((len, to)) = link else { break };
+            path = format!("{}{}", String::from_utf8_lossy(&to), &path[len..]);
+        }
+        path
+    }
+
+    /// La carpeta en la que está lo de dentro: si `dir` es una unión, la de detrás.
+    fn inside(nodes: &BTreeMap<String, MemNode>, dir: &str) -> String {
+        winpath::parent(&Self::follow(nodes, &winpath::join(dir, "x"))).unwrap_or_default()
+    }
+
+    /// La ruta para cambiar algo. Como en Windows, Raíz solo pasa por las uniones que puso un administrador y por las de la
+    /// Store.
+    fn way(&self, path: &str) -> io::Result<String> {
+        let nodes = self.nodes.lock().unwrap();
+        let foreign = self.foreign.lock().unwrap().iter().any(|f| {
+            let link = nodes.get(&winpath::norm(f)).filter(|n| n.is_link && winpath::is_strictly_within(path, f));
+            link.is_some_and(|n| !crate::store::is_away(f, &String::from_utf8_lossy(n.data.as_deref().unwrap_or_default())))
+        });
+        if foreign { Err(io::Error::new(io::ErrorKind::PermissionDenied, "la ruta pasa por un enlace que no puso un administrador")) } else { Ok(Self::follow(&nodes, path)) }
     }
 
     fn is_locked(&self, path: &str) -> bool {
@@ -356,14 +384,19 @@ fn same_drive(a: &str, b: &str) -> io::Result<()> {
 
 impl FileSystem for MemFs {
     fn stat(&self, path: &str) -> Option<FsEntry> {
-        self.nodes.lock().unwrap().get(&winpath::norm(path)).map(Self::entry)
+        let nodes = self.nodes.lock().unwrap();
+        let real = Self::follow(&nodes, path);
+        let e = nodes.get(&winpath::norm(&real)).map(Self::entry)?;
+        // La ruta es la que se ha preguntado, no la de detrás de la unión.
+        Some(if winpath::eq(&real, path) { e } else { FsEntry { path: winpath::join(&winpath::parent(path)?, &e.name), ..e } })
     }
 
     fn list_dir(&self, path: &str) -> Vec<FsEntry> {
         let nodes = self.nodes.lock().unwrap();
-        let base = winpath::norm(path);
+        let base = winpath::norm(&Self::inside(&nodes, path));
+        let through = base != winpath::norm(path);
         match nodes.get(&base) {
-            Some(n) if n.is_dir && !self.unknown.lock().unwrap().iter().any(|u| winpath::norm(u) == base) => {}
+            Some(n) if n.is_dir && !self.unknown.lock().unwrap().iter().any(|u| [base.clone(), winpath::norm(path)].contains(&winpath::norm(u))) => {}
             _ => return Vec::new(),
         }
         let prefix = if base.ends_with('\\') { base.clone() } else { format!("{base}\\") };
@@ -372,6 +405,7 @@ impl FileSystem for MemFs {
             .take_while(|(k, _)| k.starts_with(&prefix))
             .filter(|(k, _)| !k[prefix.len()..].contains('\\') && k.len() > prefix.len())
             .map(|(_, n)| Self::entry(n))
+            .map(|e| if through { FsEntry { path: winpath::join(path, &e.name), ..e } } else { e })
             .collect()
     }
 
@@ -382,7 +416,7 @@ impl FileSystem for MemFs {
 
     fn read_file(&self, path: &str, max_bytes: usize) -> Option<Vec<u8>> {
         let nodes = self.nodes.lock().unwrap();
-        let n = nodes.get(&winpath::norm(path))?;
+        let n = nodes.get(&winpath::norm(&Self::follow(&nodes, path)))?;
         if n.is_dir || n.remote {
             return None;
         }
@@ -391,12 +425,14 @@ impl FileSystem for MemFs {
     }
 
     fn create_dir_all(&self, path: &str) -> io::Result<()> {
+        let path = self.way(path)?;
         let mut nodes = self.nodes.lock().unwrap();
-        Self::ensure_dirs(&mut nodes, path, SystemTime::now());
+        Self::ensure_dirs(&mut nodes, &path, SystemTime::now());
         Ok(())
     }
 
     fn create_dir(&self, path: &str) -> io::Result<()> {
+        let path = &self.way(path)?;
         if self.exists(path) {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("ya existe: {path}")));
         }
@@ -414,18 +450,25 @@ impl FileSystem for MemFs {
     }
 
     fn permissions(&self, path: &str) -> Option<String> {
-        self.rules.lock().unwrap().get(&winpath::norm(path)).cloned()
+        let real = Self::follow(&self.nodes.lock().unwrap(), path);
+        self.rules.lock().unwrap().get(&winpath::norm(&real)).cloned()
     }
 
     fn create_dir_as(&self, path: &str, permissions: &str) -> io::Result<()> {
         self.create_dir(path)?;
-        self.rules.lock().unwrap().insert(winpath::norm(path), permissions.into());
+        self.rules.lock().unwrap().insert(winpath::norm(&self.way(path)?), permissions.into());
         Ok(())
     }
 
     fn missing(&self, path: &str) -> bool {
         let n = winpath::norm(path);
-        !self.exists(path) && !self.unknown.lock().unwrap().iter().any(|u| winpath::within_norm(&n, &winpath::norm(u)))
+        if self.exists(path) || self.unknown.lock().unwrap().iter().any(|u| winpath::within_norm(&n, &winpath::norm(u))) {
+            return false;
+        }
+        // De lo que hay detrás de una unión a algo que no está, no se sabe.
+        let up = std::iter::successors(winpath::parent(path), |d| winpath::parent(d)).find(|d| self.exists(d));
+        let nodes = self.nodes.lock().unwrap();
+        up.is_none_or(|d| nodes.contains_key(&winpath::norm(&Self::inside(&nodes, &d))))
     }
 
     fn is_trusted(&self, path: &str) -> bool {
@@ -454,6 +497,7 @@ impl FileSystem for MemFs {
     }
 
     fn write_file(&self, path: &str, data: &[u8]) -> io::Result<()> {
+        let path = &self.way(path)?;
         let parent = winpath::parent(path).ok_or_else(|| not_found(path))?;
         let mut nodes = self.nodes.lock().unwrap();
         if !nodes.get(&winpath::norm(&parent)).is_some_and(|n| n.is_dir) {
@@ -480,6 +524,7 @@ impl FileSystem for MemFs {
     }
 
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        let (from, to) = (&self.way(from)?, &self.way(to)?);
         same_drive(from, to)?;
         if self.is_locked(from) || self.is_loaded(from, true) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "archivo en uso"));
@@ -508,6 +553,7 @@ impl FileSystem for MemFs {
     }
 
     fn copy_file(&self, from: &str, to: &str) -> io::Result<()> {
+        let (from, to) = (&self.way(from)?, &self.way(to)?);
         let mut nodes = self.nodes.lock().unwrap();
         let mut node = nodes.get(&winpath::norm(from)).cloned().ok_or_else(|| not_found(from))?;
         if node.is_dir || node.remote {
@@ -523,6 +569,7 @@ impl FileSystem for MemFs {
     }
 
     fn link_file(&self, from: &str, to: &str) -> io::Result<()> {
+        let (from, to) = (&self.way(from)?, &self.way(to)?);
         same_drive(from, to)?;
         self.copy_file(from, to)?;
         let mut nodes = self.nodes.lock().unwrap();
@@ -542,6 +589,7 @@ impl FileSystem for MemFs {
     }
 
     fn remove_file(&self, path: &str) -> io::Result<()> {
+        let path = &self.way(path)?;
         if self.is_locked(path) || self.is_loaded(path, false) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "archivo en uso"));
         }
@@ -557,6 +605,7 @@ impl FileSystem for MemFs {
     }
 
     fn remove_dir(&self, path: &str) -> io::Result<()> {
+        let path = &self.way(path)?;
         let mut nodes = self.nodes.lock().unwrap();
         let base = winpath::norm(path);
         if !nodes.get(&base).is_some_and(|n| n.is_dir) {
@@ -570,6 +619,7 @@ impl FileSystem for MemFs {
     }
 
     fn remove_dir_all(&self, path: &str) -> io::Result<()> {
+        let path = &self.way(path)?;
         if self.is_locked(path) || self.is_loaded(path, false) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "archivo en uso"));
         }
@@ -592,8 +642,9 @@ impl FileSystem for MemFs {
 
     fn real_path(&self, path: &str) -> Option<String> {
         let nodes = self.nodes.lock().unwrap();
-        let link = nodes.get(&winpath::norm(path)).filter(|n| n.is_link)?;
-        String::from_utf8(link.data.clone()?).ok()
+        // De una unión sin destino no se sabe.
+        nodes.get(&winpath::norm(&Self::follow(&nodes, path))).filter(|n| !n.is_link || n.data.is_some())?;
+        Some(Self::inside(&nodes, path))
     }
 }
 

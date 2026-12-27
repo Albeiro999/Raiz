@@ -12,7 +12,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_NO_MORE_FILES, ERROR_SUCCESS, LocalFree};
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_ENCRYPTION_FAILED, ERROR_NO_MORE_FILES, ERROR_SUCCESS, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
     SetSecurityInfo,
@@ -23,11 +23,13 @@ use windows_sys::Win32::Security::{
     SECURITY_ATTRIBUTES, UNPROTECTED_DACL_SECURITY_INFORMATION, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    COPY_FILE_COPY_SYMLINK, COPY_FILE_FAIL_IF_EXISTS, CopyFileExW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
+    COPY_FILE_ALLOW_DECRYPTED_DESTINATION, COPY_FILE_COPY_SYMLINK, COPY_FILE_FAIL_IF_EXISTS, CopyFileExW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileBasicInfo,
     FileIdBothDirectoryInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetLongPathNameW, MoveFileExW, OPEN_EXISTING, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
+
+use crate::store;
 
 use super::session::{local_text, sid_text};
 use super::windows::{Handle, from_wide, last_error, to_wide};
@@ -310,7 +312,9 @@ impl Pin {
     }
 }
 
-/// Ruta de una carpeta con sus enlaces ya seguidos. Solo sigue los que puso un administrador.
+/// Ruta de una carpeta con sus enlaces ya seguidos. Solo sigue los que puso un administrador y los de las apps de la Store
+/// que viven en otro disco, que Windows hace con la cuenta del usuario: llevan a la misma carpeta de allí, y la ruta de esa
+/// se mira igual que esta.
 fn resolve(dir: &str, depth: u32) -> io::Result<String> {
     if depth > 8 {
         return Err(refused("demasiados enlaces seguidos"));
@@ -328,11 +332,10 @@ fn resolve(dir: &str, depth: u32) -> io::Result<String> {
             cur = next;
             continue;
         }
-        if !owned_by_admin(&next) {
+        let to = strip_prefix(std::fs::read_link(exact(&next))?.to_string_lossy().into_owned());
+        if !owned_by_admin(&next) && !store::is_away(&next, &to) {
             return Err(refused("la ruta pasa por un enlace que no puso un administrador"));
         }
-        let to = std::fs::read_link(exact(&next))?.to_string_lossy().into_owned();
-        let to = strip_prefix(to);
         cur = if to.starts_with("Volume{") {
             // Un disco montado en una carpeta: la carpeta es la que es.
             next
@@ -390,13 +393,23 @@ pub(super) fn rename(from: &str, to: &str) -> io::Result<()> {
 pub(super) fn copy_file(from: &str, to: &str) -> io::Result<()> {
     let (_a, from) = pinned(from)?;
     let (_b, to) = pinned(to)?;
-    let (a, b) = (to_wide(from), to_wide(&to));
+    let (a, b) = (to_wide(&from), to_wide(&to));
+    let copy = |flags| {
+        // SAFETY: rutas terminadas en NUL; sin función de progreso ni cancelación.
+        let ok = unsafe { CopyFileExW(a.as_ptr(), b.as_ptr(), None, std::ptr::null(), std::ptr::null_mut(), flags) };
+        if ok == 0 { Err(last_error()) } else { Ok(()) }
+    };
     // Un enlace se copia como enlace: nunca se lee lo que tiene detrás, que podría ser algo que
     // solo ven los administradores.
     let flags = COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_COPY_SYMLINK;
-    // SAFETY: rutas terminadas en NUL; sin función de progreso ni cancelación.
-    let ok = unsafe { CopyFileExW(a.as_ptr(), b.as_ptr(), None, std::ptr::null(), std::ptr::null_mut(), flags) };
-    if ok == 0 { Err(last_error()) } else { settle(&to) }
+    // Lo de una app de la Store que vive en otro disco está cifrado, y la clave se va con ella. En el de Windows no lo
+    // estaría: su copia tampoco. A lo que haya cifrado el usuario no se le quita.
+    let store = store::is_far(&strip_prefix(from.to_string_lossy().into_owned()));
+    match copy(flags) {
+        Err(e) if store && e.raw_os_error() == Some(ERROR_ENCRYPTION_FAILED as i32) => copy(flags | COPY_FILE_ALLOW_DECRYPTED_DESTINATION)?,
+        done => done?,
+    }
+    settle(&to)
 }
 
 /// Un segundo nombre para el mismo archivo (un enlace duro). Falla si no es la misma unidad.
@@ -789,6 +802,47 @@ mod tests {
         }
         remove_dir_all(&link).unwrap();
         assert!(Path::new(&format!(r"{real}\no-tocar.txt")).exists());
+    }
+
+    /// Los de las apps de la Store que viven en otro disco, que son de la cuenta del usuario, sí. Pero solo si llevan a
+    /// la misma carpeta de allí y sin pasar por otro.
+    #[test]
+    fn sigue_los_enlaces_de_la_store() {
+        let t = tempfile::tempdir().unwrap();
+        let root = long_name(&text(t.path())).unwrap();
+        // Esa carpeta va en la raíz de un disco.
+        let far = format!(r"C:\WpSystem\raiz-prueba-{}", std::process::id());
+        let app = |name: &str| format!(r"AppData\Local\Packages\{name}");
+        let me = format!("*{}", crate::sys::session::user_sid().unwrap());
+        let link = |at: &str, to: &str| {
+            std::fs::create_dir_all(Path::new(at).parent().unwrap()).unwrap();
+            let ok = junction(Path::new(at), Path::new(to));
+            // Lo que hace un administrador es de los administradores.
+            ok && Command::new("icacls").args([at, "/setowner", &me, "/L"]).output().is_ok_and(|o| o.status.success()) && !owned_by_admin(at)
+        };
+        let notes = format!(r"{far}\{}\LocalState", app("Notas_abc"));
+        std::fs::create_dir_all(&notes).unwrap();
+        let secret = format!(r"{root}\importante");
+        std::fs::create_dir_all(format!(r"{secret}\LocalState")).unwrap();
+        let (good, wrong, crooked) = (format!(r"{root}\{}\LocalState", app("Notas_abc")), format!(r"{root}\{}\RoamingState", app("Notas_abc")), format!(r"{root}\{}\LocalState", app("Otra_abc")));
+        let middle = format!(r"{far}\{}", app("Otra_abc"));
+        if link(&good, &notes) && link(&wrong, &notes) && link(&middle, &secret) && link(&crooked, &format!(r"{middle}\LocalState")) {
+            create_dir_all(&format!(r"{good}\notas")).unwrap();
+            write_file(&format!(r"{good}\notas\a.txt"), b"x").unwrap();
+            assert!(Path::new(&format!(r"{notes}\notas\a.txt")).exists());
+            copy_file(&format!(r"{good}\notas\a.txt"), &format!(r"{root}\copia.txt")).unwrap();
+            rename(&format!(r"{good}\notas\a.txt"), &format!(r"{good}\b.txt")).unwrap();
+            assert!(Path::new(&format!(r"{notes}\b.txt")).exists());
+            for bad in [&wrong, &crooked] {
+                assert!(write_file(&format!(r"{bad}\c.txt"), b"x").is_err(), "{bad}");
+            }
+        } else {
+            assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "en GitHub se tiene que poder probar");
+        }
+        // Con los enlaces dentro: se quitan, sin seguirlos.
+        std::fs::remove_dir_all(&far).unwrap();
+        let _ = std::fs::remove_dir(r"C:\WpSystem");
+        assert!(Path::new(&format!(r"{secret}\LocalState")).exists());
     }
 
     #[test]
