@@ -177,6 +177,9 @@ impl FileSystem for Fs {
         }
         self.f.plugged(p).is_ok() && !self.fs.exists(p)
     }
+    fn is_trusted(&self, p: &str) -> bool {
+        self.fs.is_trusted(p)
+    }
     fn try_list_dir(&self, p: &str) -> io::Result<Vec<FsEntry>> {
         self.fs.stat(p).ok_or(io::ErrorKind::NotFound)?;
         Ok(self.fs.list_dir(p))
@@ -188,6 +191,7 @@ impl FileSystem for Fs {
     }
     fn create_dir(&self, p: &str) -> io::Result<()> {
         self.f.op()?;
+        self.f.plugged(p)?;
         self.fs.create_dir(p)
     }
     fn write_file(&self, p: &str, d: &[u8]) -> io::Result<()> {
@@ -750,7 +754,24 @@ fn con_otra_letra_y_con_fallos_vuelve_todo() {
     );
 }
 
-/// Alguien desenchufa el disco de los juegos en mitad de cada paso y luego lo vuelve a poner.
+/// En exFAT no hay permisos y lo de ese disco se copia al de Windows, pero para darlo por devuelto también hay
+/// que esperar a que lo tenga a salvo.
+#[test]
+fn donde_no_hay_permisos_y_con_fallos_vuelve_todo() {
+    every_n(
+        |w| {
+            w.fs.foreign.lock().unwrap().push(r"D:\$Raiz".into());
+            remove_all(w);
+        },
+        |w| {
+            let _ = restore(&w.p, &only_entry(w).unwrap());
+        },
+        check_restores,
+    );
+}
+
+/// Alguien desenchufa el disco de los juegos en mitad de cada paso y luego lo vuelve a poner. Si se lo quitan
+/// sin avisar, el disco puede perder lo último que se le había hecho.
 #[test]
 fn quitar_el_disco_a_medias_no_pierde_nada() {
     let run = |job: &str, w: &World| {
@@ -763,7 +784,7 @@ fn quitar_el_disco_a_medias_no_pierde_nada() {
         }
     };
     let mut bad = Vec::new();
-    for no_rename in [false, true] {
+    for (no_rename, back) in [(false, false), (false, true), (true, false), (true, true)] {
         for job in ["quitar", "quitar para siempre", "devolver", "vaciar"] {
             for n in 1.. {
                 let w = world(no_rename);
@@ -773,9 +794,11 @@ fn quitar_el_disco_a_medias_no_pierde_nada() {
                 }
                 let f = w.f.clone();
                 *w.f.meanwhile.lock().unwrap() = Some(Box::new(move || {
+                    f.safe.lock().unwrap().iter().for_each(|(d, image)| f.fs.put_image(d, image));
                     f.fs.change_letter("D:", "Z:");
                     f.games.lock().unwrap().clear();
                 }));
+                *w.f.back.lock().unwrap() = [false, back];
                 arm(&w, n, false);
                 run(job, &w);
                 let reached = w.f.count.load(Ordering::SeqCst) >= n;
@@ -788,7 +811,8 @@ fn quitar_el_disco_a_medias_no_pierde_nada() {
                 // Lo que se vació sin él se acaba de borrar al abrir Raíz.
                 expire(&w.p, 9000, Utc::now()).unwrap();
                 let done = list(&w.p).into_iter().flat_map(|r| r.items).filter(|i| i.status == ItemStatus::Done);
-                bad.extend(done.filter(|i| w.fs.exists(&i.location)).map(|i| format!("{what}: consta como quitado y sigue ahí {}", i.location)));
+                let what = format!("{what} atrás={back}");
+                bad.extend(done.filter(|i| !back && w.fs.exists(&i.location)).map(|i| format!("{what}: consta como quitado y sigue ahí {}", i.location)));
                 match job {
                     "quitar" | "devolver" => check_restores(&w, &before, &what, &mut bad),
                     "vaciar" if only_entry(&w).is_none() && w.fs.dir_size(&stash(&w)) > 1 => bad.push(format!("{what}: consta como vacía y queda algo")),

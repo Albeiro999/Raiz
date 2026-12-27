@@ -235,6 +235,16 @@ fn las_copias_no_salen_de_su_entrada() {
     assert_eq!(stored_path(r"C:\q\id", r"files\0\Foo").unwrap(), r"C:\q\id\files\0\Foo");
 }
 
+/// El código es el nombre de su carpeta: si el apunte dijera el de otra, vaciar esta se llevaría la otra.
+#[test]
+fn un_apunte_no_se_hace_pasar_por_otra_entrada() {
+    let (p, _reg, fs) = mem_platform();
+    let [old, new] = ["Foo", "Bar"].map(|name| removed(&p, &fs, name).0);
+    tamper(&p, &old.id, |m| (m.id, m.created) = (new.id.clone(), m.created - chrono::Duration::days(9)));
+    purge_older_than(&p, 7).unwrap();
+    assert_eq!(list(&p).into_iter().map(|r| r.program_name).collect::<Vec<_>>(), ["Bar"]);
+}
+
 #[test]
 fn devolver_no_escribe_en_windows() {
     let (p, _reg, fs) = mem_platform();
@@ -460,6 +470,12 @@ fn una_carpeta_vacia_vuelve_con_su_desktop_ini() {
     // En definitivo no se guarda nada.
     execute(&p, "X", &item(), &[], true).unwrap();
     assert!(!fs.exists(&dir));
+    // Un enlace que hayan puesto en su sitio no se quita.
+    put(b"[.ShellClassInfo]");
+    let rec = execute(&p, "X", &item(), &[], false).unwrap();
+    fs.add_link(&dir, SystemTime::now());
+    assert_eq!(restore(&p, &rec.id).unwrap().failed, []);
+    assert!(fs.stat(&dir).unwrap().is_link && fs.exists(&ini));
 }
 
 #[test]
@@ -748,6 +764,15 @@ fn lo_copiado_vuelve_aunque_el_disco_ya_no_sea_el_mismo() {
     plug(&mut p, &[("E:", 7)]);
     assert_eq!(restore(&p, &rec.id).unwrap().failed, []);
     assert_eq!(fs.dir_size(r"E:\Juegos\Acme\Foo"), 150);
+    // Ni aunque otra cosa sí se quedara en él: espera esa sola.
+    fs.foreign.lock().unwrap().clear();
+    fs.loaded.lock().unwrap().push(r"E:\Juegos\Acme\Foo\a.dat".into());
+    fs.add_file(r"E:\Juegos\Bar\b.dat", 5, SystemTime::now());
+    let rec = execute(&p, "Foo", &[folder(r"E:\Juegos\Acme\Foo"), folder(r"E:\Juegos\Bar")], &[], false).unwrap();
+    fs.change_letter("E:", "Z:");
+    plug(&mut p, &[("E:", 8)]);
+    assert_eq!(restore(&p, &rec.id).unwrap().failed, [(r"E:\Juegos\Bar".to_string(), NO_DISK.to_string())]);
+    assert_eq!(fs.dir_size(r"E:\Juegos"), 150);
 }
 
 /// Tras un corte de luz, su disco puede tener otra vez parte de lo que ya se había borrado de él. Si todo
@@ -812,6 +837,24 @@ fn lo_copiado_vuelve_copiandose() {
     }
 }
 
+/// Una carpeta vacía que hayan vuelto a crear no deja mover, y copiarlo todo en el mismo disco pide otro tanto de
+/// sitio.
+#[test]
+fn sobre_una_carpeta_vacia_vuelve_sin_copiarse() {
+    for (disk, kept) in [("C:", r"C:\ProgramData\Raiz\quarantine\{}\files"), ("D:", r"D:\$Raiz\{}")] {
+        let (mut p, _reg, fs) = mem_platform();
+        plug(&mut p, &[("D:", GAMES)]);
+        let rec = uninstalled(&p, &fs, disk);
+        let (game, kept) = (format!(r"{disk}\Juegos\Acme\Foo"), format!(r"{}\1\Foo", kept.replace("{}", &rec.id)));
+        assert_eq!(fs.dir_size(&kept), 150);
+        fs.add_dir(&game, SystemTime::now());
+        // Con algo que no puede volver, lo guardado no se limpia y se ve qué queda.
+        fs.add_file(&winpath::join(&p.dirs.app_data, r"Foo\otro.ini"), 1, SystemTime::now());
+        restore(&p, &rec.id).unwrap();
+        assert_eq!((fs.dir_size(&game), fs.exists(&kept)), (150, false));
+    }
+}
+
 #[test]
 fn dos_discos_con_las_letras_cambiadas_entre_si() {
     let (mut p, _reg, fs) = mem_platform();
@@ -838,6 +881,34 @@ fn todo_copiado_a_un_disco_nuevo() {
     assert_eq!(restore(&p, &rec.id).unwrap().failed, []);
     assert_eq!(fs.dir_size(r"G:\Juegos\Acme\Foo"), 150);
     assert_eq!(inside(&fs, r"D:\"), []);
+}
+
+/// Y el viejo puede seguir puesto, ya vacío, y con otra cosa en su sitio. Lo guardado vuelve al disco donde está.
+#[test]
+fn todo_copiado_a_un_disco_nuevo_con_el_viejo_puesto() {
+    for status in [ItemStatus::Done, ItemStatus::Failed(INTERRUPTED.into())] {
+        for reused in [false, true] {
+            let (mut p, _reg, fs) = mem_platform();
+            plug(&mut p, &[("D:", GAMES)]);
+            let rec = uninstalled(&p, &fs, "D:");
+            tamper(&p, &rec.id, |m| {
+                m.entries[1].status = status.clone();
+                // De lo que se copió al de Windows solo se sabe el número del viejo.
+                let copied = Backup::Moved { stored: r"files\9\Bar".into(), copied: true, disk: Some(GAMES) };
+                let bar = Entry { target: folder(r"D:\Juegos\Bar").target, status: ItemStatus::Restored, backup: copied, ..m.entries[1].clone() };
+                m.entries.insert(0, bar.clone());
+                m.entries.push(bar);
+            });
+            fs.change_letter("D:", "G:");
+            plug(&mut p, &[("D:", GAMES), ("G:", 6)]);
+            if reused {
+                fs.add_file(r"D:\Juegos\Acme\Foo\otro.dat", 7, SystemTime::now());
+            }
+            let old = inside(&fs, r"D:\");
+            assert_eq!(restore(&p, &rec.id).unwrap().failed, []);
+            assert_eq!((fs.dir_size(r"G:\Juegos\Acme\Foo"), inside(&fs, r"D:\")), (150, old), "{status:?} {reused}");
+        }
+    }
 }
 
 /// Un clon tiene el mismo número y guarda lo mismo: con los dos puestos vale el que tiene la letra apuntada.
@@ -875,6 +946,10 @@ fn con_su_disco_quitado_no_se_pierde() {
     plug(&mut p, &[("E:", 7), ("G:", GAMES)]);
     assert_eq!(restore(&p, &rec.id).unwrap().failed, []);
     assert!(fs.dir_size(r"G:\Juegos\Acme\Foo") == 150 && list(&p)[0].restored);
+    // Devuelto todo, ya no guarda nada en él: para vaciarla no hace falta que esté.
+    plug(&mut p, &[]);
+    delete(&p, &rec.id).unwrap();
+    assert!(list(&p).is_empty());
 }
 
 /// Lo que se manda borrar deja de verse y de ocupar en el momento. Lo del disco que falta se borra cuando
@@ -1020,10 +1095,44 @@ fn donde_no_hay_permisos_se_copia_como_siempre() {
         assert_eq!(restore(&p, &rec.id).unwrap().failed, []);
         assert_eq!(inside(&fs, &root), before);
     }
-    // En una carpeta de otro con ese nombre no se mete nada.
-    fs.add_file(r"D:\$Raiz\suyo.txt", 1, SystemTime::now());
-    uninstalled(&p, &fs, "D:");
-    assert_eq!(inside(&fs, r"D:\$Raiz"), [(r"D:\$Raiz\suyo.txt".to_string(), 1)]);
+    assert!(make_home(&p, r"D:\$Raiz\x").is_err() && !fs.exists(r"D:\$Raiz"), "no deja nada");
+}
+
+/// Una `$Raiz` que puso otro se aparta con lo suyo. Pero con lo de una entrada dentro, o si no se puede ver qué
+/// tiene, no se mueve: diría que la copia ya no está, y se daría por vaciada con todo ahí.
+#[test]
+fn la_carpeta_de_otro_se_aparta_si_no_guarda_nada() {
+    let root = r"D:\$Raiz";
+    for (link, whole) in [(false, true), (false, false), (true, true), (true, false)] {
+        let (mut p, _reg, fs) = mem_platform();
+        plug(&mut p, &[("D:", GAMES)]);
+        let take = |at: &str| {
+            if link {
+                fs.add_link(at, SystemTime::now());
+            } else {
+                fs.foreign.lock().unwrap().push(at.into());
+            }
+        };
+        // Una carpeta con algo, o un archivo que se llama igual.
+        fs.add_file(if whole { r"D:\$Raiz\suyo.txt" } else { root }, 1, SystemTime::now());
+        if whole {
+            take(root);
+        }
+        let rec = uninstalled(&p, &fs, "D:");
+        let home = format!(r"{root}\{}", rec.id);
+        assert_eq!((fs.dir_size(r"D:\$Raiz.apartada-0"), fs.dir_size(&home)), (1, 150));
+        take(if whole { root } else { &home });
+        let before = inside(&fs, root);
+        // Otra cosa del mismo disco se guarda y vuelve igual, en el de Windows si hace falta.
+        for unknown in [&[root.to_string()][..], &[]] {
+            *fs.unknown.lock().unwrap() = unknown.to_vec();
+            assert_eq!(restore(&p, &uninstalled(&p, &fs, "D:").id).unwrap().failed, []);
+            fs.remove_dir_all(r"D:\Juegos").unwrap();
+        }
+        assert_eq!(restore(&p, &rec.id).unwrap().failed[0].1, format!("no lo escribió Raíz: {home}"));
+        assert!(delete(&p, &rec.id).is_err());
+        assert_eq!(inside(&fs, root), before, "{link} {whole}");
+    }
 }
 
 /// Los de `$Raiz` se vuelven a poner siempre: que sea de un administrador no quita que la pueda cambiar
