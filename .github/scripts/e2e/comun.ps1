@@ -103,6 +103,17 @@ function Archivo($path, $text) {
   [IO.File]::WriteAllText($path, $text)
 }
 
+# Un programa de verdad que no hace nada. Con «espera» se queda abierto hasta que lo cierren.
+function Programa($exe) {
+  $nada = Join-Path $env:RUNNER_TEMP "raiz-nada.exe"
+  if (-not (Test-Path $nada)) {
+    [IO.File]::WriteAllText("$nada.cs", 'class P { static void Main(string[] a) { if (a.Length > 0 && a[0] == "espera") System.Threading.Thread.Sleep(-1); } }')
+    & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/out:$nada" "$nada.cs" | Write-Host
+  }
+  New-Item -ItemType Directory -Force -Path (Split-Path $exe) | Out-Null
+  Copy-Item -LiteralPath $nada -Destination $exe -Force
+}
+
 # ¿Está en el equipo lo que dice una línea del registro de lo guardado?
 function Existe($loc) {
   if ($loc -like "Servicio: *") { return Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\$($loc.Substring(10))" }
