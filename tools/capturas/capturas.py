@@ -16,7 +16,8 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 ASSETS = os.path.join(RAIZ, "crates/raiz-gui/assets")
 X2 = 2  # Todo se dibuja al doble, para pantallas nítidas.
 TEMAS = {"light": ("#E0E7D8", "#1E281A"), "dark": ("#18120E", "#F3EADB")}  # Palette::panel y ::text
-PAGINAS = {"home": 7, "programs": 6, "details": 6, "disk": 8, "cleanup": 7, "startup": 6, "history": 8, "wizard": 9, "wizard-look": 9, "batch": 7}
+PAGINAS = {"home": 7, "programs": 6, "details": 6, "disk": 8, "room": 8, "cleanup": 7, "startup": 6, "history": 8, "wizard": 9, "wizard-look": 9, "batch": 7}
+DESDE = {"room": ("disk", 851, 158)}  # Las que no se abren solas: desde qué página y con qué botón.
 VENTANA = (1120, 720)
 DEMO_VENTANA = (1040, 660)
 DEMO_SEGUNDOS = 11.5
@@ -116,9 +117,13 @@ class Marco:
 
 
 def pagina(o, nombre, idioma, tema):
-    s = Pantalla(o.bin, nombre, idioma, tema, *VENTANA)
+    vista, *boton = DESDE.get(nombre, (nombre,))
+    s = Pantalla(o.bin, vista, idioma, tema, *VENTANA)
     try:
         time.sleep(PAGINAS[nombre])
+        if boton:
+            s.clic(*boton)
+            time.sleep(4)
         png = s.dir + "/foto.png"
         s.foto(png)
         im = Marco(s.ancho, s.alto, tema).poner(Image.open(png), 1800)
@@ -165,7 +170,7 @@ def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--bin", default=RAIZ + "/target/release/raiz")
     a.add_argument("--salida", default=RAIZ + "/docs/img")
-    a.add_argument("--solo", default="demo,home,programs,disk,cleanup,startup,history")
+    a.add_argument("--solo", default="demo,home,programs,disk,room,cleanup,startup")
     a.add_argument("--idioma", default="es,en")
     a.add_argument("--tema", default="light,dark")
     a.add_argument("--plan", default="1.6:521,623 8.2:521,623", help="clics de la animación: segundo:x,y")
