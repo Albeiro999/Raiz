@@ -1,102 +1,129 @@
 # Preguntas a un Windows de verdad mientras se programa la 1.1. Se quita cuando estén contestadas.
-# Lo que se devuelve, ¿vuelve con los permisos que tenía?
+# Una app de la Store que vive en otro disco: ¿dónde guarda lo suyo, qué borra Windows y a dónde tiene que volver?
 $ErrorActionPreference = 'Continue'
-
-Add-Type -TypeDefinition @'
-using System; using System.ComponentModel; using System.Runtime.InteropServices;
-public static class S {
-  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string s, uint rev, out IntPtr sd, IntPtr len);
-  [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetSecurityDescriptorDacl(IntPtr sd, out int present, out IntPtr acl, out int def);
-  [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern uint SetNamedSecurityInfoW(string name, int type, uint what, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl);
-  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateDirectoryW(string path, ref SA sa);
-  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool MoveFileExW(string a, string b, uint flags);
-  [StructLayout(LayoutKind.Sequential)] struct SA { public int Len; public IntPtr Sd; public int Inherit; }
-  static IntPtr Sd(string s) { IntPtr sd; if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(s, 1, out sd, IntPtr.Zero)) throw new Win32Exception(); return sd; }
-  public static void Make(string path, string sddl) { var sa = new SA { Sd = Sd(sddl) }; sa.Len = Marshal.SizeOf(sa); if (!CreateDirectoryW(path, ref sa)) throw new Win32Exception(); }
-  // what: 4 = DACL; 0x80000000 = sin heredar; 0x20000000 = heredando.
-  public static void Set(string path, string sddl, uint what) {
-    int present, def; IntPtr acl; GetSecurityDescriptorDacl(Sd(sddl), out present, out acl, out def);
-    uint r = SetNamedSecurityInfoW(path, 1, what, IntPtr.Zero, IntPtr.Zero, acl, IntPtr.Zero); if (r != 0) throw new Win32Exception((int)r);
-  }
-  public static void Move(string a, string b) { if (!MoveFileExW(a, b, 0)) throw new Win32Exception(); }
-}
-'@
-
 Write-Host (Get-CimInstance Win32_OperatingSystem | ForEach-Object { "$($_.Caption) $($_.Version)" })
-$privada = "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
-$caja = "$env:ProgramData\RaizSonda"
-function Permisos($path) { (Get-Acl -LiteralPath $path).GetSecurityDescriptorSddlForm("Access") }
-function Foto($raiz) {
-  $f = [ordered]@{}
-  foreach ($r in "", "\sub", "\sub\a.txt", "\suya", "\suya\b.txt", "\sola", "\sola\c.txt") { if (Test-Path -LiteralPath "$raiz$r") { $f[$r ? $r : "(ella)"] = Permisos "$raiz$r" } }
-  $f
+$dir = Join-Path $env:RUNNER_TEMP "sonda"; New-Item -ItemType Directory -Force $dir | Out-Null
+$yo = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+if (-not (Test-Path D:\)) {
+  "create vdisk file=`"$dir\d.vhd`" maximum=2000 type=expandable`nselect vdisk file=`"$dir\d.vhd`"`nattach vdisk`ncreate partition primary`nformat fs=ntfs quick`nassign letter=D" | Set-Content "$dir\d.txt" -Encoding ascii
+  diskpart /s "$dir\d.txt" | Select-Object -Last 3 | Write-Host
 }
-function Dice($f) { foreach ($k in $f.Keys) { Write-Host ("     {0,-14} {1}" -f $k, $f[$k]) } }
-function Compara($que, $antes, $ahora) {
-  $mal = @($antes.Keys | Where-Object { $antes[$_] -cne $ahora[$_] })
-  if ($mal) { Write-Host "   CAMBIA $que"; foreach ($k in $mal) { Write-Host ("     {0,-14} {1}" -f $k, $ahora[$k]) } } else { Write-Host "   IGUAL  $que" }
-}
-function Cierra { [S]::Set($caja, $privada, 0x80000004L) }
-function Propios($path) {
-  $p = "D:" + -join ([regex]::Matches((Permisos $path), '\([^()]*\)').Value | Where-Object { $_ -notmatch '^\(\w+;[A-Z]*ID' })
-  if ($p -eq "D:") { "D:AI" } else { $p }
-}
+Write-Host "yo soy $yo; D: es $((Get-Volume -DriveLetter D).FileSystemType)"
 
-[S]::Make($caja, $privada)
-Write-Host "la caja recién creada:      $(Permisos $caja)"
-Cierra
-Write-Host "la caja, puesta otra vez:   $(Permisos $caja)"
-New-Item -ItemType Directory "$caja\quarantine\vieja\files\1", "$caja\red\vieja" -Force | Out-Null
-[S]::Make("$caja\quarantine\nueva", $privada); New-Item -ItemType Directory "$caja\quarantine\nueva\files\1" -Force | Out-Null
-[S]::Make("$caja\red\nueva", $privada)
-Write-Host "una de dentro, de la 1.0:   $(Permisos "$caja\quarantine\vieja")"
-Write-Host "una de dentro, sellada:     $(Permisos "$caja\quarantine\nueva")"
-
-foreach ($suya in "$env:ProgramFiles\RaizSondaSuya", "$env:ProgramData\RaizSondaSuya", "C:\RaizSondaSuya", "$env:APPDATA\RaizSondaSuya") {
-  Write-Host "`n=================== $suya"
-  New-Item -ItemType Directory -Force "$suya\sub", "$suya\suya", "$suya\sola" | Out-Null
-  Set-Content "$suya\sub\a.txt" "a"; Set-Content "$suya\suya\b.txt" "b"; Set-Content "$suya\sola\c.txt" "c"
-  icacls "$suya\suya" /grant "*S-1-5-32-546:(OI)(CI)R" | Out-Null
-  icacls "$suya\sola" /inheritance:r /grant "*S-1-5-32-546:(OI)(CI)F" /grant "*S-1-5-32-544:(OI)(CI)F" | Out-Null
-  $antes = Foto $suya
-  Dice $antes
-  # La red: otro nombre del mismo archivo, con el archivo en su sitio.
-  New-Item -ItemType HardLink -Path "$caja\red\nueva\1" -Target "$suya\sub\a.txt" | Out-Null
-  Cierra; Compara "un archivo en su sitio, con la red sellada" $antes (Foto $suya)
-  Remove-Item "$caja\red\nueva\1"
-  # La caja nueva, sellada.
-  $sitio = "$caja\quarantine\nueva\files\1\x"
-  [S]::Move($suya, $sitio); Cierra; [S]::Move($sitio, $suya)
-  Compara "devuelta de una carpeta sellada" $antes (Foto $suya)
-  # Alguien entró en la sellada con «Continuar» y Raíz la vuelve a cerrar.
-  [S]::Move($suya, $sitio)
-  icacls "$caja\quarantine\nueva" /grant "*S-1-5-32-545:(OI)(CI)F" | Out-Null
-  [S]::Set("$caja\quarantine\nueva", $privada, 0x80000004L)
-  [S]::Move($sitio, $suya)
-  Compara "devuelta de una sellada que alguien abrió" $antes (Foto $suya)
-  [S]::Set($suya, (Propios $suya), 0x20000004L)
-  Compara "  y arreglada" $antes (Foto $suya)
-  # La red de la 1.0.
-  New-Item -ItemType HardLink -Path "$caja\red\vieja\1" -Target "$suya\sub\a.txt" | Out-Null
-  Cierra; Compara "un archivo en su sitio, con la red de la 1.0" $antes (Foto $suya)
-  Remove-Item "$caja\red\vieja\1"
-  # La caja de la 1.0.
-  $sitio = "$caja\quarantine\vieja\files\1\x"
-  [S]::Move($suya, $sitio); Compara "recién guardada en la de la 1.0" $antes (Foto $sitio)
-  Cierra; [S]::Move($sitio, $suya)
-  Compara "devuelta de la 1.0" $antes (Foto $suya)
-  [S]::Set($suya, (Propios $suya), 0x20000004L)
-  Compara "  y arreglada" $antes (Foto $suya)
-  Remove-Item -LiteralPath $suya -Recurse -Force
+# ---- La app: escribe en su LocalState lo que lee en él.
+@'
+using System; using System.IO; using System.Runtime.InteropServices; using System.Text;
+class A {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetCurrentPackageFamilyName(ref int n, StringBuilder s);
+  static void Main(string[] a) {
+    int n = 256; StringBuilder s = new StringBuilder(n);
+    if (a.Length == 0 || GetCurrentPackageFamilyName(ref n, s) != 0) return;
+    string d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Packages\" + s + @"\LocalState");
+    string leido; try { leido = File.ReadAllText(Path.Combine(d, @"notas\mia.txt")); } catch (Exception e) { leido = e.GetType().Name; }
+    File.WriteAllText(Path.Combine(d, "visto.txt"), a[0] + ":" + leido);
+  }
 }
+'@ | Set-Content "$dir\app.cs"
+$sdk = { param($exe) Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\$exe" | Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1 -ExpandProperty FullName }
+$src = "$dir\app"; New-Item -ItemType Directory -Force $src | Out-Null
+& "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /target:winexe "/out:$src\app.exe" "$dir\app.cs" | Write-Host
+[IO.File]::WriteAllBytes("$src\logo.png", [Convert]::FromBase64String('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='))
+@'
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities" IgnorableNamespaces="uap rescap">
+  <Identity Name="Raiz.Sonda" Publisher="CN=RaizSonda" Version="1.0.0.0" ProcessorArchitecture="x64"/>
+  <Properties><DisplayName>Raiz Sonda</DisplayName><PublisherDisplayName>Raiz Pruebas</PublisherDisplayName><Logo>logo.png</Logo></Properties>
+  <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0"/></Dependencies>
+  <Resources><Resource Language="en-us"/></Resources>
+  <Applications><Application Id="App" Executable="app.exe" EntryPoint="Windows.FullTrustApplication"><uap:VisualElements DisplayName="Raiz Sonda" Description="x" BackgroundColor="transparent" Square150x150Logo="logo.png" Square44x44Logo="logo.png"/></Application></Applications>
+  <Capabilities><rescap:Capability Name="runFullTrust"/></Capabilities>
+</Package>
+'@ | Set-Content -Encoding utf8 "$src\AppxManifest.xml"
+foreach ($v in "AllowAllTrustedApps", "AllowDevelopmentWithoutDevLicense") { reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock /v $v /t REG_DWORD /d 1 /f | Out-Null }
+$cert = New-SelfSignedCertificate -Type Custom -Subject "CN=RaizSonda" -KeyUsage DigitalSignature -CertStoreLocation Cert:\LocalMachine\My -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}")
+Export-Certificate -Cert $cert -FilePath "$dir\firma.cer" | Out-Null
+Import-Certificate -FilePath "$dir\firma.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+$msix = "$dir\sonda.msix"
+& (& $sdk "makeappx.exe") pack /o /d $src /p $msix | Select-Object -Last 1 | Write-Host
+& (& $sdk "signtool.exe") sign /fd SHA256 /sm /sha1 $cert.Thumbprint $msix | Select-Object -Last 1 | Write-Host
 
-# ¿Y un archivo suelto?
-Write-Host "`n=================== un archivo suelto en Archivos de programa"
-$f = "$env:ProgramFiles\raiz-sonda.txt"; $sitio = "$caja\quarantine\vieja\files\1\x.txt"
-Set-Content $f "x"; Write-Host "   $(Permisos $f)"
-[S]::Move($f, $sitio); Cierra; [S]::Move($sitio, $f)
-Write-Host "   devuelto:  $(Permisos $f)"
-[S]::Set($f, (Propios $f), 0x20000004L)
-Write-Host "   arreglado: $(Permisos $f)"
-Remove-Item -LiteralPath $f, $caja -Recurse -Force
+# ---- Lo que se mira.
+$script:familia = ""
+function EnC { "$env:LOCALAPPDATA\Packages\$script:familia" }
+function EnD { "D:\WpSystem\$yo\AppData\Local\Packages\$script:familia" }
+function Fila($e) { "     {0,-60} {1} {2}" -f $e.FullName.Replace($yo, "<SID>").Replace($script:familia, "<FAM>"), $e.Attributes, $(if ($e.LinkType) { "$($e.LinkType) -> $($e.Target)".Replace($yo, "<SID>").Replace($script:familia, "<FAM>") }) }
+function Foto($que) {
+  Write-Host "`n---- $que"
+  foreach ($d in (EnC), (EnD)) {
+    $e = Get-Item -LiteralPath $d -Force -ErrorAction SilentlyContinue
+    if (-not $e) { Write-Host "   (no está) $($d.Replace($yo, '<SID>').Replace($script:familia, '<FAM>'))"; continue }
+    Write-Host (Fila $e)
+    Get-ChildItem -LiteralPath $d -Force | ForEach-Object { Write-Host (Fila $_) }
+  }
+  foreach ($d in (EnC), (EnD)) { $n = "$d\LocalState\notas\mia.txt"; Write-Host "     nota en $($d.Substring(0,2)): $(if (Test-Path -LiteralPath $n) { Get-Content -LiteralPath $n -Raw } else { '(no está)' })" }
+}
+function Permisos($d) { if (Test-Path -LiteralPath $d) { Write-Host "     $($d.Replace($yo, '<SID>').Replace($script:familia, '<FAM>')): $((Get-Acl -LiteralPath $d).Sddl)" } else { Write-Host "     (no está) $d" } }
+function Pon($disco) {
+  try { if ($disco) { Add-AppxPackage -Path $msix -Volume $disco -ErrorAction Stop } else { Add-AppxPackage -Path $msix -ErrorAction Stop } } catch { Write-Host "   NO se instala en '$disco': $_" }
+  $k = Get-AppxPackage -Name Raiz.Sonda
+  if ($k) { $script:familia = $k.PackageFamilyName; Write-Host "   instalada en $($k.InstallLocation)" }
+}
+function Quita {
+  $k = Get-AppxPackage -Name Raiz.Sonda
+  if ($k) { try { Remove-AppxPackage -Package $k.PackageFullName -ErrorAction Stop } catch { Write-Host "   NO se quita: $_" } }
+  try { Get-AppxPackage -AllUsers -Name Raiz.Sonda | ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName -AllUsers -ErrorAction Stop } } catch { Write-Host "   (AllUsers: $_)" }
+  Start-Sleep 3
+}
+function Siembra($base, $texto) { New-Item -ItemType Directory -Force "$base\LocalState\notas" | Out-Null; Set-Content -LiteralPath "$base\LocalState\notas\mia.txt" $texto -NoNewline }
+function Abre($vez) {
+  $visto = "$(EnC)\LocalState\visto.txt"; Remove-Item -LiteralPath $visto -Force -ErrorAction SilentlyContinue
+  $k = Get-AppxPackage -Name Raiz.Sonda
+  try { Invoke-CommandInDesktopPackage -PackageFamilyName $script:familia -AppId App -Command "$($k.InstallLocation)\app.exe" -Args $vez -ErrorAction Stop } catch { Write-Host "   no se abre: $_" }
+  foreach ($i in 1..20) { if (Test-Path -LiteralPath $visto) { break }; Start-Sleep -Milliseconds 500 }
+  Write-Host "     la app dice: $(Get-Content -LiteralPath $visto -Raw -ErrorAction SilentlyContinue)"
+}
+function Limpia { foreach ($d in (EnC), (EnD)) { if (Test-Path -LiteralPath $d) { Get-ChildItem -LiteralPath $d -Force | Where-Object LinkType | ForEach-Object { [IO.Directory]::Delete($_.FullName) }; Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction Continue } } }
+
+Write-Host "`n=================== El disco"
+Get-AppxVolume | Format-List | Out-String | Write-Host
+try { Add-AppxVolume -Path D:\ -ErrorAction Stop | Out-Null } catch { Write-Host "   NO se puede añadir D: $_" }
+Get-AppxVolume | Format-List | Out-String | Write-Host
+Get-ChildItem D:\ -Force | ForEach-Object { Write-Host "     $($_.FullName) $($_.Attributes)" }
+
+Write-Host "`n=================== A. Instalada en D:"
+Pon "D:\"
+Foto "recién instalada en D:"
+foreach ($d in "D:\WindowsApps", "D:\WpSystem", "D:\WpSystem\$yo", "D:\WpSystem\$yo\AppData", "D:\WpSystem\$yo\AppData\Local\Packages", (EnD), "$(EnD)\LocalState", (EnC), "$(EnC)\LocalState") { Permisos $d }
+Write-Host "   lo que hay en D:\WpSystem:"; Get-ChildItem D:\WpSystem -Recurse -Depth 4 -Force -ErrorAction Continue | ForEach-Object { Write-Host (Fila $_) }
+Siembra (EnC) "sembrada en C"
+Foto "con una nota escrita por el camino de C:"
+Abre "A"
+Quita
+Foto "quitada"
+Permisos (EnD); Permisos (EnC)
+
+Write-Host "`n=================== B. La nota vuelve a D: y se instala otra vez en D:"
+Siembra (EnD) "devuelta a D"
+Foto "devuelta"
+Pon "D:\"; Foto "instalada otra vez en D:"; Abre "B"
+Quita; Limpia
+
+Write-Host "`n=================== C. La nota vuelve a C: (carpetas de verdad) y se instala otra vez en D:"
+Siembra (EnC) "devuelta a C"
+Pon "D:\"; Foto "instalada otra vez en D:"; Abre "C"
+Quita; Foto "quitada"; Limpia
+
+Write-Host "`n=================== D. La nota vuelve a D: y se instala en C:"
+Siembra (EnD) "devuelta a D"
+Pon ""; Foto "instalada en C:"; Abre "D"
+Quita; Foto "quitada"; Limpia
+
+Write-Host "`n=================== E. Instalada en C: y movida a D:"
+Pon ""; Siembra (EnC) "de cuando estaba en C"
+$k = Get-AppxPackage -Name Raiz.Sonda
+try { Move-AppxPackage -Package $k.PackageFullName -Volume D:\ -ErrorAction Stop | Out-Null } catch { Write-Host "   NO se mueve: $_" }
+Write-Host "   ahora en $((Get-AppxPackage -Name Raiz.Sonda).InstallLocation)"
+Foto "movida a D:"; Abre "E"
+Quita; Foto "quitada"; Limpia
+Get-ChildItem D:\ -Force | ForEach-Object { Write-Host "     $($_.FullName) $($_.Attributes)" }
 exit 0
