@@ -99,6 +99,12 @@ fn corridor(s: &Stone) -> Option<&Stone> {
     }
 }
 
+/// En qué se entró para llegar a lo último de `path`: el principio de su pasillo.
+fn entrance(path: &[&Stone]) -> usize {
+    let last = path.len().saturating_sub(1);
+    (0..last).rev().take_while(|i| corridor(path[*i]).is_some()).last().unwrap_or(last)
+}
+
 /// Con qué se hizo el corte: mientras no cambie, vale.
 #[derive(Clone, PartialEq)]
 struct Made {
@@ -287,6 +293,11 @@ impl DiskState {
             (land.ground, self.cut.step) = (*g, now);
             self.news();
         }
+    }
+
+    /// Al disco entero.
+    pub fn top(&mut self) {
+        self.spot = None;
     }
 
     /// Sube un piso.
@@ -516,7 +527,7 @@ impl RaizApp {
                     ui.label(RichText::new(name).font(theme::strong(15.0)).color(p.text));
                     ui.label(RichText::new(lang.fill("{} · {} del disco", "{} · {} of the drive", &[&fmt_size(lang, bytes), &percent(lang, bytes, g.drive.total)])).font(theme::body(13.5)).color(p.dim));
                     if let Some(more) = more {
-                        ui.label(RichText::new(more).font(theme::strong(13.5)).color(p.accent));
+                        ui.label(RichText::new(more).font(theme::strong(13.5)).color(p.warn));
                     }
                 });
             }
@@ -788,8 +799,11 @@ impl RaizApp {
     #[allow(clippy::too_many_arguments)]
     fn spot_ui(&self, ui: &mut Ui, column: Rect, spot: &Spot, layer: &Stratum, path: &[&Stone], g: &Ground, wait: bool, alpha: f32, focus: &mut Option<Focus>, act: &mut Option<Act>) -> Option<u64> {
         let (p, lang) = (Palette::of(ui), self.lang);
+        // Quien pulsa `.ollama` busca esa carpeta, aunque lo que se vea sea lo que hay al final de su pasillo.
+        let inside = path.last().map_or(&layer.stones, |s| &s.inside);
+        let path = path.get(..=entrance(path)).unwrap_or_default();
         let stone = path.last().copied();
-        let (name, bytes, inside) = stone.map_or_else(|| (layer_label(lang, g, layer.layer).to_string(), layer.bytes, &layer.stones), |s| (stone_label(lang, s), s.bytes, &s.inside));
+        let (name, bytes) = stone.map_or_else(|| (layer_label(lang, g, layer.layer).to_string(), layer.bytes), |s| (stone_label(lang, s), s.bytes));
         let mut lit = None;
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(column).id_salt(("ficha", spot.layer as usize, spot.keys.clone())));
         ui.set_opacity(alpha);
@@ -799,7 +813,7 @@ impl RaizApp {
             kit::title(ui, &name, 23.0);
             ui.label(RichText::new(lang.fill("{} · {} del disco", "{} · {} of the drive", &[&fmt_size(lang, bytes), &percent(lang, bytes, g.drive.total)])).font(theme::strong(15.0)).color(p.text));
             if let Some(more) = stone.and_then(|s| more_than(lang, g, s)) {
-                ui.label(RichText::new(more).font(theme::strong(14.0)).color(p.accent));
+                ui.label(RichText::new(more).font(theme::strong(14.0)).color(p.warn));
             }
             if let Some(s) = stone.filter(|s| !s.path.is_empty()) {
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
@@ -890,9 +904,9 @@ impl RaizApp {
         let mut left = x1 - g.size().x;
         painter.galley(pos2(left, c.y - 6.0 - g.size().y / 2.0), g, p.text);
         if let Some(more) = more {
-            let g = kit::galley(painter, more, theme::strong(13.0), p.accent);
+            let g = kit::galley(painter, more, theme::strong(13.0), p.warn);
             left -= g.size().x + 8.0;
-            painter.galley(pos2(left, c.y - 6.0 - g.size().y / 2.0), g, p.accent);
+            painter.galley(pos2(left, c.y - 6.0 - g.size().y / 2.0), g, p.warn);
         }
         kit::text_fit(painter, pos2(x0, c.y - 6.0), Align2::LEFT_CENTER, &name, theme::strong(13.5), p.text, left - x0 - 12.0);
         let bar = Rect::from_min_max(pos2(x0, c.y + 9.0), pos2(x1, c.y + 12.0));
@@ -1030,7 +1044,7 @@ struct Hop {
 impl Hop {
     /// Lo que va detrás del nombre y lo que ocupa eso, márgenes incluidos.
     fn tail(&self, ui: &Ui, p: &Palette) -> (Option<Arc<Galley>>, f32) {
-        let g = (!self.more.is_empty()).then(|| kit::galley(ui.painter(), self.more.as_str(), theme::strong(14.0), p.accent));
+        let g = (!self.more.is_empty()).then(|| kit::galley(ui.painter(), self.more.as_str(), theme::strong(14.0), p.warn));
         let wide = g.as_ref().map_or(8.0, |g| g.size().x + 14.0);
         (g, wide)
     }
@@ -1055,7 +1069,7 @@ impl Hop {
         let wide = g.size().x;
         ui.painter().galley_with_override_text_color(pos2(x, rect.center().y - g.size().y / 2.0), g, if on || self.here || more.is_some() { p.text } else { p.dim });
         if let Some(more) = more {
-            ui.painter().galley(pos2(x + wide + 6.0, rect.center().y - more.size().y / 2.0), more, p.accent);
+            ui.painter().galley(pos2(x + wide + 6.0, rect.center().y - more.size().y / 2.0), more, p.warn);
         }
         if resp.has_focus() {
             ui.painter().rect_stroke(rect, 6, Stroke::new(2.0, p.info), egui::StrokeKind::Outside);
@@ -1236,6 +1250,9 @@ mod tests {
         // «x» no tiene nada dentro: ahí no se entra solo.
         deep.enter(&spot.walk(&g).unwrap().1[2].inside[0]);
         assert_eq!(names(&deep, &g), ["a", "b", "sala", "uno"]);
+        // La ficha lleva el nombre de lo que se pulsó.
+        let at = |s: &Spot| entrance(&s.walk(&g).unwrap().1);
+        assert_eq!((at(&spot), at(&deep), entrance(&[])), (0, 3, 0));
         assert_eq!(deep.leave(&g), Some(spot.clone()));
         assert_eq!(spot.leave(&g), Some(top.clone()));
         assert_eq!(top.leave(&g), None);

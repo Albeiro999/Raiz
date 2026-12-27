@@ -667,6 +667,10 @@ impl RaizApp {
     }
 
     fn go(&mut self, page: Page) {
+        // Volver a pulsar «Disco» lleva al disco entero.
+        if page == Page::Disk && self.page == page {
+            self.land.top();
+        }
         self.page = page;
     }
 
