@@ -586,7 +586,7 @@ pub fn startup_source_label(lang: Lang, s: &StartupSource) -> &'static str {
 /// Lo que se ofrece quitar para hacer sitio: cómo se llama y qué pasa al quitarlo.
 pub fn offer_text(lang: Lang, o: &Offer, programs: &[Program]) -> (String, String) {
     let (es, en) = match &o.thing {
-        Thing::Temp => (("Archivos que ya no sirven", "Temporales, informes de fallos y copias de instaladores."), ("Files nobody needs any more", "Temporary files, crash reports and installer copies.")),
+        Thing::Temp => (("Archivos que ya no sirven", "Temporales, informes de fallos y copias de instaladores."), ("Files no longer needed", "Temporary files, crash reports and installer copies.")),
         Thing::Caches => (("Cachés", "Se vuelven a crear solas: algo irá más lento la primera vez."), ("Caches", "They are created again: something will be slower the first time.")),
         Thing::Kept => (("Guardado por si acaso", "Lo que ya quitó Raíz. Al vaciarlo, no se podrá devolver."), ("Kept just in case", "What Raíz already removed. Once emptied, it can't be put back.")),
         Thing::Bin => (("Papelera", "Lo que ya tiraste."), ("Recycle Bin", "What you already threw away.")),

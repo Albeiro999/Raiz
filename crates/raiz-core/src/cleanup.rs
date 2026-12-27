@@ -984,7 +984,7 @@ mod tests {
             "es-ES".into()
         }
         fn recycle_bin(&self, root: Option<&str>) -> Option<RecycleBin> {
-            root.is_none_or(|r| r == r"C:\").then(|| *self.bin.lock().unwrap()).unwrap_or(Some(RecycleBin::default()))
+            if root.is_none_or(|r| r == r"C:\") { *self.bin.lock().unwrap() } else { Some(RecycleBin::default()) }
         }
         fn empty_recycle_bin(&self, root: Option<&str>) -> io::Result<()> {
             if root.is_none_or(|r| r == r"C:\") {

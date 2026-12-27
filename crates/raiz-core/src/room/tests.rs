@@ -632,5 +632,5 @@ fn los_que_se_han_abierto_despues_se_dicen() {
     let idle: Vec<String> = room.offers().iter().filter_map(|o| if let Thing::Idle(id) = &o.thing { Some(id.clone()) } else { None }).collect();
     assert!(idle.len() > 2 && e.awake(&idle).is_empty(), "{idle:?}");
     let used = programs.iter().find(|p| p.name == "Spotify").unwrap();
-    assert_eq!(e.awake(&[idle[0].clone(), used.id.clone()]), [used.id.clone()]);
+    assert_eq!(e.awake(&[idle[0].clone(), used.id.clone()]).concat(), used.id);
 }

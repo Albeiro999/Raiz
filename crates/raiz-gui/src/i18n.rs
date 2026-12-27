@@ -38,8 +38,9 @@ pub fn restore_point_hint(lang: Lang, why: Option<&str>) -> String {
     }
 }
 
-/// «A y B», «A, B y 3 más».
+/// «A y B», «A, B y 3 más». Nunca «y 1 más»: su nombre ocupa lo mismo.
 pub fn some_names(lang: Lang, names: &[&str], max: usize) -> String {
+    let max = if names.len() == max + 1 { max + 1 } else { max };
     let short: Vec<String> = names.iter().take(max).map(|n| crate::kit::truncate_chars(n, 40)).collect();
     let more = names.len().saturating_sub(max);
     match short.split_last() {
@@ -215,6 +216,7 @@ mod tests {
         let say = |names: &[&str]| [some_names(Lang::Es, names, 2), some_names(Lang::En, names, 2)];
         assert_eq!(say(&["A"]), ["A", "A"]);
         assert_eq!(say(&["A", "B"]), ["A y B", "A and B"]);
+        assert_eq!(say(&["A", "B", "C"]), ["A, B y C", "A, B and C"]);
         assert_eq!(say(&["A", "B", "C", "D"]), ["A, B y 2 más", "A, B and 2 more"]);
         let (now, day) = (Utc::now(), chrono::Duration::hours(24));
         // Lo que ya tocaba (Raíz lleva días abierta) también es «hoy».
