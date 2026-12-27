@@ -149,6 +149,10 @@ pub fn is_protected_path_dirs(d: &KnownDirs, path: &str) -> bool {
             }
         }
     }
+    // Lo que Raíz guarda en cada uno de los demás discos.
+    if n.get(2..).is_some_and(|rest| winpath::within_norm(rest, r"\$raiz")) {
+        return true;
+    }
     // La propia cuarentena, los ajustes y el registro de Raíz.
     let log = if d.local_app_data.is_empty() { String::new() } else { winpath::join(&d.local_app_data, "Raiz") };
     for own in [&d.quarantine, &d.settings, &log] {
@@ -430,6 +434,7 @@ mod tests {
             r"C:\Program Files\Foo\..\..\Windows", r"C:\Windows.\System32", r"C:\PROGRA~1\WINDOW~1",
             r"C:\PROGRA~1\COMMON~1", r"C:\Users\Bob", r"C:\Users\Ana\OneDrive", r"C:\Users\Ana\source",
             r"C:\Users\Bob\Documents", r"C:\Users\Ana\AppData\Local\D3DSCache", r"C:\ProgramData\Package Cache", r"C:\Users\Ana\AppData\Local\VirtualStore",
+            r"D:\$Raiz", r"d:\$raiz\20261227-101112-abcd\3\Hollow Grove", r"E:\Juegos\..\$Raiz\x",
         ] {
             assert!(is_protected_path_dirs(&d, p), "debería estar protegida: {p}");
         }
@@ -439,6 +444,7 @@ mod tests {
             r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Firefox.lnk",
             r"C:\Users\Ana\AppData\Local\Packages\Microsoft.MicrosoftSolitaireCollection_8wekyb3d8bbwe",
             r"D:\Juegos\Hollow Grove", r"C:\Users\Ana\AppData\Local\Programs\Cosa", r"C:\ProgramData\Package Cache\{5a1b}",
+            r"D:\$Raizame\x", r"D:\Juegos\$Raiz",
         ] {
             assert!(!is_protected_path_dirs(&d, p), "no debería estar protegida: {p}");
         }

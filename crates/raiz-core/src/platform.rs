@@ -279,6 +279,10 @@ pub trait FileSystem: Send + Sync {
         self.create_dir_all(path)
     }
 
+    /// Oculta una carpeta de Raíz y la marca como del sistema, para que nadie se la encuentre en la raíz
+    /// de su disco. Si no se puede, vale igual.
+    fn hide(&self, _path: &str) {}
+
     /// ¿La puso un administrador o Windows? Lo que haya dejado un usuario sin permisos en la
     /// carpeta de Raíz no se cree.
     fn is_trusted(&self, _path: &str) -> bool {

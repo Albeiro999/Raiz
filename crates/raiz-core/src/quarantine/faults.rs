@@ -1,6 +1,9 @@
 //! Fallos provocados: la operación número N que cambia algo falla, sola o como un corte de luz
 //! (todo lo de después también falla y luego se abre Raíz otra vez con el mismo disco). Se
 //! recorren todas las N y se comprueba que nada de lo elegido se pierde y que lo demás no cambia.
+//!
+//! Hay dos discos, y cada uno guarda sus cambios por su cuenta: tras un corte, uno puede haber vuelto a
+//! lo último que tenía a salvo y el otro no.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -10,12 +13,13 @@ use std::time::{Duration, SystemTime};
 
 use super::*;
 use crate::engine::Engine;
-use crate::mem::{MemFs, MemRegistry, NullSystem};
+use crate::mem::{Image, MemFs, MemRegistry, NullSystem};
 use crate::platform::{FileSystem, FsEntry, KnownDirs, Registry, System};
 
 /// Qué operación falla y cómo.
 #[derive(Default)]
 struct Fault {
+    fs: Arc<MemFs>,
     count: AtomicUsize,
     /// 0: ninguna.
     at: AtomicUsize,
@@ -25,12 +29,19 @@ struct Fault {
     dead: AtomicBool,
     /// Nada se puede mover (otra unidad, algo en uso): se va por el camino de copiar.
     no_rename: AtomicBool,
-    /// Disco lleno: se puede mover, pero no escribir nada nuevo.
-    full: AtomicBool,
+    /// El disco que está lleno: se puede mover, pero no escribir nada nuevo.
+    full: Mutex<&'static str>,
     /// Escritos sin asegurarlos en el disco: tras un corte de luz aparecen vacíos.
     unsynced: Mutex<Vec<String>>,
     /// En la operación N no falla nada: justo antes, otro programa hace esto.
     meanwhile: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// La letra del disco de los juegos. Vacía: está quitado.
+    games: Mutex<String>,
+    /// Se ha preguntado por los discos.
+    asked: AtomicBool,
+    /// Los que en un corte vuelven a lo último que tenían a salvo: el de Windows y el de los juegos.
+    back: Mutex<[bool; 2]>,
+    safe: Mutex<BTreeMap<String, Image>>,
 }
 
 enum Hit {
@@ -66,12 +77,33 @@ impl Fault {
             _ => Err(boom()),
         }
     }
+
+    /// Los discos que vuelven atrás en un corte.
+    fn lazy(&self) -> Vec<String> {
+        let disks = ["C:".to_string(), self.games.lock().unwrap().clone()];
+        disks.into_iter().zip(*self.back.lock().unwrap()).filter(|(_, back)| *back).map(|(d, _)| d).collect()
+    }
+
+    /// El disco de `path` tiene a salvo todo lo que se le ha hecho hasta ahora.
+    fn flushed(&self, path: &str) {
+        let d = drive(path);
+        if self.lazy().contains(&d) {
+            let now = self.fs.image(&d);
+            self.safe.lock().unwrap().insert(d, now);
+        }
+    }
+
+    /// Falla si `path` está en el disco de los juegos y lo han quitado.
+    fn plugged(&self, path: &str) -> io::Result<()> {
+        if drive(path) == "C:" || drive(path) == *self.games.lock().unwrap() { Ok(()) } else { Err(io::ErrorKind::NotFound.into()) }
+    }
 }
 
 fn boom() -> io::Error {
     io::Error::other("fallo provocado")
 }
 
+/// El registro está en el disco de Windows y se guarda detrás de lo que ya se había hecho en él.
 struct Reg {
     r: Arc<MemRegistry>,
     f: Arc<Fault>,
@@ -89,20 +121,27 @@ impl Registry for Reg {
     }
     fn create_key(&self, h: Hive, p: &str) -> io::Result<()> {
         self.f.op()?;
+        self.f.flushed("C:");
         self.r.create_key(h, p)
     }
     fn set_value(&self, h: Hive, p: &str, v: &RegValue) -> io::Result<()> {
         self.f.op()?;
+        self.f.flushed("C:");
         self.r.set_value(h, p, v)
     }
     fn delete_value(&self, h: Hive, p: &str, n: &str) -> io::Result<()> {
         self.f.op()?;
+        self.f.flushed("C:");
         self.r.delete_value(h, p, n)
     }
     fn delete_key_tree(&self, h: Hive, p: &str) -> io::Result<()> {
         match self.f.hit() {
-            Hit::No => self.r.delete_key_tree(h, p),
+            Hit::No => {
+                self.f.flushed("C:");
+                self.r.delete_key_tree(h, p)
+            }
             Hit::Now => {
+                self.f.flushed("C:");
                 // A medias: la primera subclave ya se había ido.
                 if let Some(s) = self.r.subkeys(h, p).first() {
                     let _ = self.r.delete_key_tree(h, &format!(r"{p}\{s}"));
@@ -129,8 +168,16 @@ impl FileSystem for Fs {
     fn read_file(&self, p: &str, n: usize) -> Option<Vec<u8>> {
         self.fs.read_file(p, n)
     }
+    fn missing(&self, p: &str) -> bool {
+        self.f.plugged(p).is_ok() && !self.fs.exists(p)
+    }
+    fn try_list_dir(&self, p: &str) -> io::Result<Vec<FsEntry>> {
+        self.fs.stat(p).ok_or(io::ErrorKind::NotFound)?;
+        Ok(self.fs.list_dir(p))
+    }
     fn create_dir_all(&self, p: &str) -> io::Result<()> {
         self.f.op()?;
+        self.f.plugged(p)?;
         self.fs.create_dir_all(p)
     }
     fn create_dir(&self, p: &str) -> io::Result<()> {
@@ -152,10 +199,12 @@ impl FileSystem for Fs {
     }
     fn write_atomic(&self, p: &str, d: &[u8]) -> io::Result<()> {
         self.f.op()?;
-        if self.f.full.load(Ordering::SeqCst) {
+        if drive(p) == *self.f.full.lock().unwrap() {
             return Err(io::ErrorKind::StorageFull.into());
         }
         self.f.unsynced.lock().unwrap().retain(|x| x != p);
+        // Se asegura lo nuevo, y con ello todo lo de antes. Que ya tenga el nombre bueno, todavía no.
+        self.f.flushed(p);
         self.fs.write_file(p, d)
     }
     fn rename(&self, a: &str, b: &str) -> io::Result<()> {
@@ -168,7 +217,7 @@ impl FileSystem for Fs {
     }
     fn copy_file(&self, a: &str, b: &str) -> io::Result<()> {
         match self.f.hit() {
-            Hit::No => self.fs.copy_file(a, b),
+            Hit::No => self.fs.copy_file(a, b).map(|()| self.f.flushed(b)),
             Hit::Now => {
                 // Se va la luz o se llena el disco a media copia: queda un trozo.
                 if self.fs.stat(b).is_none() {
@@ -269,6 +318,18 @@ impl System for Sys {
     fn user_language(&self) -> String {
         self.inner.user_language()
     }
+    fn drives(&self) -> Vec<Drive> {
+        self.f.asked.store(true, Ordering::SeqCst);
+        // También puede pasar algo justo antes de mirar qué discos hay.
+        if self.f.meanwhile.lock().unwrap().is_some() {
+            self.f.hit();
+        }
+        let games = self.f.games.lock().unwrap().clone();
+        ["C:".into(), games].iter().filter(|d| !d.is_empty()).map(|d| Drive { root: format!(r"{d}\"), ..Default::default() }).collect()
+    }
+    fn volume_serial(&self, d: &str) -> Option<u32> {
+        [("C:", 1), (&*self.f.games.lock().unwrap(), 2)].iter().find(|(x, _)| *x == d).map(|(_, n)| *n)
+    }
 }
 
 impl Sys {
@@ -294,8 +355,8 @@ fn item(kind: LeftoverKind, target: Target) -> Leftover {
 
 fn world(no_rename: bool) -> World {
     let reg = Arc::new(MemRegistry::new());
-    let fs = Arc::new(MemFs::new());
-    let f = Arc::new(Fault::default());
+    let f = Arc::new(Fault { games: Mutex::new("D:".into()), ..Default::default() });
+    let fs = f.fs.clone();
     f.no_rename.store(no_rename, Ordering::SeqCst);
     let dirs = KnownDirs::standard("Ana");
     let then = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
@@ -311,6 +372,12 @@ fn world(no_rename: bool) -> World {
     let empty = winpath::join(&dirs.local_app_data, "FooVendor");
     fs.add_dir(&empty, then);
     fs.add_file_bytes(&winpath::join(&dirs.app_data, r"Otro\no.dat"), b"de otro programa".to_vec(), then);
+    let game = r"D:\Juegos\Acme\Foo".to_string();
+    fs.add_file_bytes(&format!(r"{game}\juego.pak"), b"el juego entero".to_vec(), then);
+    fs.add_file_bytes(&format!(r"{game}\mods\uno.pak"), b"un mod".to_vec(), then);
+    fs.add_dir(r"D:\Juegos\Acme\Vacia", then);
+    fs.add_file_bytes(r"D:\Juegos\Acme\desktop.ini", b"su icono".to_vec(), then);
+    fs.add_file_bytes(r"D:\Juegos\Otro\o.pak", b"de otro juego".to_vec(), then);
     let tasks = format!(r"{}\Tasks", dirs.system32);
     let xml = "<Task><Actions><Exec><Command>C:\\Foo\\a.exe</Command></Exec></Actions></Task>";
     fs.add_file_bytes(&format!(r"{tasks}\FooTask"), xml.as_bytes().to_vec(), then);
@@ -346,35 +413,42 @@ fn world(no_rename: bool) -> World {
         item(LeftoverKind::RegistryKey, Target::RegKey { hive: Cu, path: r"Software\Foo".into() }),
         item(LeftoverKind::Folder, Target::Path { path: foo, is_dir: true }),
         item(LeftoverKind::File, Target::Path { path: single, is_dir: false }),
+        item(LeftoverKind::Folder, Target::Path { path: game, is_dir: true }),
+        item(LeftoverKind::Folder, Target::DirIfEmpty { path: r"D:\Juegos\Acme\Vacia".into() }),
+        item(LeftoverKind::Folder, Target::DirIfEmpty { path: r"D:\Juegos\Acme".into() }),
         item(LeftoverKind::Folder, Target::DirIfEmpty { path: empty }),
         item(LeftoverKind::RegistryKey, Target::KeyIfEmpty { hive: Cu, path: r"Software\FooVendor".into() }),
     ];
     World { p, reg, fs, f, items }
 }
 
-/// Todo lo que hay fuera de la carpeta de Raíz: ruta → contenido (y fecha, en los archivos).
+/// Todo lo que hay fuera de las carpetas de Raíz: ruta → contenido (y fecha, en los archivos). El disco
+/// de los juegos sale siempre como `d:`.
 type Snapshot = BTreeMap<String, String>;
 
 fn snapshot(w: &World) -> Snapshot {
     let mut out = Snapshot::new();
-    let store = winpath::norm(&store_dir(&w.p).unwrap());
+    let games = w.f.games.lock().unwrap().to_lowercase();
+    let stores = [winpath::norm(&store_dir(&w.p).unwrap()), winpath::norm(&stash(w))];
+    let name = |path: &str| path.to_lowercase().replacen(&games, "d:", 1);
     let mut stack = vec![r"C:\".to_string()];
     let mut roots = w.fs.list_dir(r"C:\");
     if roots.is_empty() {
         roots = ["Windows", "Program Files", "ProgramData", "Users"].iter().filter_map(|d| w.fs.stat(&format!(r"C:\{d}"))).collect();
     }
     stack.clear();
+    roots.extend(w.fs.list_dir(&format!(r"{games}\")));
     while let Some(e) = roots.pop() {
-        if winpath::norm(&e.path) == store {
+        if stores.contains(&winpath::norm(&e.path)) {
             continue;
         }
         if e.is_dir {
-            out.insert(e.path.to_lowercase(), "carpeta".into());
+            out.insert(name(&e.path), "carpeta".into());
             roots.extend(w.fs.list_dir(&e.path));
         } else {
             // Una tarea la vuelve a crear Windows: su archivo es nuevo.
             let date = if e.path.ends_with("FooTask") { None } else { e.modified };
-            out.insert(e.path.to_lowercase(), format!("{:?} {date:?}", w.fs.read_file(&e.path, usize::MAX)));
+            out.insert(name(&e.path), format!("{:?} {date:?}", w.fs.read_file(&e.path, usize::MAX)));
         }
     }
     for hive in [Hive::CurrentUser, Hive::LocalMachine] {
@@ -389,6 +463,11 @@ fn snapshot(w: &World) -> Snapshot {
     out
 }
 
+/// Lo que guarda el disco de los juegos.
+fn stash(w: &World) -> String {
+    format!(r"{}\$Raiz", w.f.games.lock().unwrap())
+}
+
 fn diff(a: &Snapshot, b: &Snapshot) -> Vec<String> {
     let mut d: Vec<String> = a.iter().filter(|(k, v)| b.get(*k) != Some(v)).map(|(k, _)| format!("falta o cambia {k}")).collect();
     d.extend(b.keys().filter(|k| !a.contains_key(*k)).map(|k| format!("sobra {k}")));
@@ -400,6 +479,9 @@ fn reboot(w: &World) {
     let cut = w.f.dead.load(Ordering::SeqCst);
     w.f.at.store(0, Ordering::SeqCst);
     w.f.dead.store(false, Ordering::SeqCst);
+    if cut {
+        w.f.lazy().iter().for_each(|d| w.fs.put_image(d, &w.f.safe.lock().unwrap()[d]));
+    }
     let pending: Vec<String> = std::mem::take(&mut *w.fs.pending_reboot.lock().unwrap());
     for p in pending {
         let _ = w.fs.remove_file(&p).or_else(|_| w.fs.remove_dir(&p));
@@ -415,6 +497,7 @@ fn reboot(w: &World) {
 }
 
 fn arm(w: &World, n: usize, cut: bool) {
+    w.f.lazy().iter().for_each(|d| w.f.flushed(d));
     w.f.count.store(0, Ordering::SeqCst);
     w.f.at.store(n, Ordering::SeqCst);
     w.f.cut.store(cut, Ordering::SeqCst);
@@ -440,20 +523,28 @@ fn check_restores(w: &World, before: &Snapshot, what: &str, bad: &mut Vec<String
     }
 }
 
-/// Ejecuta `run` fallando en cada operación N, de las dos maneras y con y sin poder mover.
+/// Ejecuta `run` fallando en cada operación N, de las dos maneras y con y sin poder mover. En los cortes,
+/// además, con cada disco vuelto atrás o no.
 fn every_n(prepare: impl Fn(&World), run: impl Fn(&World), check: impl Fn(&World, &Snapshot, &str, &mut Vec<String>)) {
     let mut bad = Vec::new();
     for no_rename in [false, true] {
-        for cut in [false, true] {
+        for (cut, back) in [(false, [false, false]), (true, [false, false]), (true, [true, false]), (true, [false, true])] {
             for n in 1.. {
                 let w = world(no_rename);
                 let before = snapshot(&w);
                 prepare(&w);
+                *w.f.back.lock().unwrap() = back;
                 arm(&w, n, cut);
                 run(&w);
                 let reached = w.f.count.load(Ordering::SeqCst) >= n;
                 reboot(&w);
-                check(&w, &before, &format!("N={n} corte={cut} copiando={no_rename}"), &mut bad);
+                let what = format!("N={n} corte={cut} atrás={back:?} copiando={no_rename}");
+                check(&w, &before, &what, &mut bad);
+                // Sin una entrada que lo nombre, nadie volvería a ver lo que guarda un disco.
+                let known: Vec<String> = list(&w.p).into_iter().map(|r| r.id).collect();
+                for home in w.fs.list_dir(&stash(&w)).iter().filter(|h| !known.contains(&h.name) && w.fs.dir_size(&h.path) > 1) {
+                    bad.push(format!("{what}: sin entrada {}", home.path));
+                }
                 if !reached {
                     break;
                 }
@@ -461,7 +552,11 @@ fn every_n(prepare: impl Fn(&World), run: impl Fn(&World), check: impl Fn(&World
             }
         }
     }
-    assert!(bad.is_empty(), "{} fallos:\n{}", bad.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+    none(&bad);
+}
+
+fn none(bad: &[String]) {
+    assert!(bad.is_empty(), "{} fallos:\n{}", bad.len(), bad[..bad.len().min(12)].join("\n"));
 }
 
 fn remove_all(w: &World) {
@@ -470,7 +565,24 @@ fn remove_all(w: &World) {
 
 #[test]
 fn quitar_con_fallos_no_pierde_nada() {
-    every_n(|_| {}, remove_all, check_restores);
+    every_n(
+        |_| {},
+        remove_all,
+        |w, before, what, bad| {
+            let now = snapshot(w);
+            let entries = only_entry(w).and_then(|id| load(&w.p, &record_dir(&w.p, &id).ok()?).ok()).map_or(Vec::new(), |m| m.entries);
+            for e in &entries {
+                let (Backup::Moved { copied: false, .. }, Target::Path { path, .. }) = (&e.backup, &e.target) else { continue };
+                let part = |s: &Snapshot| s.clone().into_iter().filter(|(k, _)| winpath::within_norm(k, &winpath::norm(path))).collect::<Vec<_>>();
+                let moved = !w.fs.exists(path) && !w.f.no_rename.load(Ordering::SeqCst);
+                // Consta antes de borrar nada: si volviera como algo movido, traería los permisos de Raíz.
+                if !moved && part(&now) != part(before) {
+                    bad.push(format!("{what}: falta algo de {path} y no consta que lo guardado sea una copia"));
+                }
+            }
+            check_restores(w, before, what, bad);
+        },
+    );
 }
 
 #[test]
@@ -533,9 +645,105 @@ fn vaciar_con_fallos_no_toca_nada_de_fuera() {
                 if !d.is_empty() {
                     bad.push(format!("{what}: {d:?}"));
                 }
+                // Lo que no dio tiempo a vaciar sigue en la lista, y a la siguiente no queda nada.
+                let again: Vec<String> = list(&w.p).iter().filter_map(|r| delete(&w.p, &r.id).err()).map(|e| format!("{e:#}")).collect();
+                let left: u64 = [stash(w), w.p.dirs.quarantine.clone()].iter().map(|d| w.fs.dir_size(d)).sum();
+                if !again.is_empty() || left > 1 {
+                    bad.push(format!("{what}: quedan {left} bytes {again:?}"));
+                }
             },
         );
     }
+}
+
+/// Preguntar por los discos despierta a los que duermen: para lo del de Windows no hace falta.
+#[test]
+fn lo_del_disco_de_windows_no_despierta_a_los_demas() {
+    let w = world(false);
+    let items: Vec<Leftover> = w.items.iter().filter(|i| !i.location().starts_with("D:")).cloned().collect();
+    let quit = || execute(&w.p, "Foo", &items, &[], false).unwrap().id;
+    assert_eq!(restore(&w.p, &quit()).unwrap().failed, []);
+    let id = quit();
+    expire(&w.p, 7, Utc::now() + chrono::Duration::days(9)).unwrap();
+    delete(&w.p, &id).unwrap();
+    assert!(list(&w.p).len() == 1 && !w.f.asked.load(Ordering::SeqCst));
+}
+
+/// Windows le ha dado otra letra al disco, y la suya no la tiene nadie.
+fn new_letter(w: &World) {
+    w.fs.change_letter("D:", "F:");
+    *w.f.games.lock().unwrap() = "F:".into();
+}
+
+#[test]
+fn con_otra_letra_y_con_fallos_vuelve_todo() {
+    every_n(
+        |w| {
+            remove_all(w);
+            new_letter(w);
+        },
+        |w| {
+            let _ = restore(&w.p, &only_entry(w).unwrap());
+        },
+        |w, before, what, bad| {
+            check_restores(w, before, what, bad);
+            if w.fs.exists(r"D:\") || !list(&w.p)[0].restored {
+                bad.push(format!("{what}: algo va a la letra de antes"));
+            }
+        },
+    );
+}
+
+/// Alguien desenchufa el disco de los juegos en mitad de cada paso y luego lo vuelve a poner.
+#[test]
+fn quitar_el_disco_a_medias_no_pierde_nada() {
+    let run = |job: &str, w: &World| {
+        let id = only_entry(w).unwrap_or_default();
+        match job {
+            "quitar" => remove_all(w),
+            "quitar para siempre" => drop(execute(&w.p, "Foo", &w.items, &[], true)),
+            "devolver" => drop(restore(&w.p, &id)),
+            _ => drop(delete(&w.p, &id)),
+        }
+    };
+    let mut bad = Vec::new();
+    for no_rename in [false, true] {
+        for job in ["quitar", "quitar para siempre", "devolver", "vaciar"] {
+            for n in 1.. {
+                let w = world(no_rename);
+                let before = snapshot(&w);
+                if !job.starts_with("quitar") {
+                    remove_all(&w);
+                }
+                let f = w.f.clone();
+                *w.f.meanwhile.lock().unwrap() = Some(Box::new(move || {
+                    f.fs.change_letter("D:", "Z:");
+                    f.games.lock().unwrap().clear();
+                }));
+                arm(&w, n, false);
+                run(job, &w);
+                let reached = w.f.count.load(Ordering::SeqCst) >= n;
+                w.f.at.store(0, Ordering::SeqCst);
+                if reached {
+                    w.fs.change_letter("Z:", "D:");
+                    *w.f.games.lock().unwrap() = "D:".into();
+                }
+                let what = format!("{job} N={n} copiando={no_rename}");
+                let done = list(&w.p).into_iter().flat_map(|r| r.items).filter(|i| i.status == ItemStatus::Done);
+                bad.extend(done.filter(|i| w.fs.exists(&i.location)).map(|i| format!("{what}: consta como quitado y sigue ahí {}", i.location)));
+                match job {
+                    "quitar" | "devolver" => check_restores(&w, &before, &what, &mut bad),
+                    "vaciar" if only_entry(&w).is_none() && w.fs.dir_size(&stash(&w)) > 1 => bad.push(format!("{what}: consta como vacía y queda algo")),
+                    _ => {}
+                }
+                if !reached {
+                    break;
+                }
+                assert!(n < 500);
+            }
+        }
+    }
+    none(&bad);
 }
 
 #[test]
@@ -547,7 +755,7 @@ fn definitivo_con_fallos_solo_toca_lo_elegido() {
         },
         |w, before, what, bad| {
             let after = snapshot(w);
-            for (k, v) in before.iter().filter(|(k, _)| !k.contains("foo") && !k.ends_with("environment") && !k.ends_with(r"\run")) {
+            for (k, v) in before.iter().filter(|(k, _)| !k.contains("foo") && !k.ends_with("environment") && !k.ends_with(r"\run") && !k.contains(r"\acme")) {
                 if after.get(k) != Some(v) {
                     bad.push(format!("{what}: cambia {k}"));
                 }
@@ -577,20 +785,28 @@ fn quitado_a_medias_se_devuelve_aunque_la_primera_vez_falle() {
         }
         assert!(n < 500);
     }
-    assert!(bad.is_empty(), "{} fallos:\n{}", bad.len(), bad.iter().take(12).cloned().collect::<Vec<_>>().join("\n"));
+    none(&bad);
 }
 
 #[test]
 fn devolver_con_el_disco_lleno_no_deja_un_fallo_para_siempre() {
-    let w = world(false);
-    remove_all(&w);
-    let id = only_entry(&w).unwrap();
-    w.f.full.store(true, Ordering::SeqCst);
-    // Mueve las cosas a su sitio, pero no puede anotarlo.
-    assert!(restore(&w.p, &id).is_err());
-    w.f.full.store(false, Ordering::SeqCst);
-    let report = restore(&w.p, &id).unwrap();
-    assert!(report.failed.is_empty(), "{report:?}");
+    for disk in ["C:", "D:"] {
+        let w = world(false);
+        let before = snapshot(&w);
+        remove_all(&w);
+        let id = only_entry(&w).unwrap();
+        *w.f.full.lock().unwrap() = disk;
+        // Mueve las cosas a su sitio, pero no puede anotarlo o no sabe si están a salvo.
+        let first = restore(&w.p, &id);
+        assert!(if disk == "C:" { first.is_err() } else { first.unwrap().failed.len() == 3 });
+        // Para apuntarlo hay que hacerle sitio al de Windows. Que el otro siga lleno da igual.
+        if disk == "C:" {
+            *w.f.full.lock().unwrap() = "";
+        }
+        let report = restore(&w.p, &id).unwrap();
+        assert!(report.failed.is_empty(), "{report:?}");
+        assert_eq!(diff(&before, &snapshot(&w)), [""; 0]);
+    }
 }
 
 /// Unas partidas en la carpeta de Foo y otra en su clave. Da la carpeta y las dos cosas.

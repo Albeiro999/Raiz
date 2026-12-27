@@ -227,7 +227,7 @@ fn las_copias_no_salen_de_su_entrada() {
         assert!(stored_path(r"C:\q\id", bad).is_err(), "{bad}");
         let (p, _reg, fs) = mem_platform();
         let (rec, dir) = removed(&p, &fs, "Foo");
-        tamper(&p, &rec.id, |m| m.entries[0].backup = Backup::Moved { stored: bad.into(), copied: false });
+        tamper(&p, &rec.id, |m| m.entries[0].backup = Backup::Moved { stored: bad.into(), copied: false, disk: None });
         let rep = restore(&p, &rec.id).unwrap();
         assert_eq!((rep.restored, rep.failed.len()), (0, 1), "{bad}");
         assert!(!fs.exists(&dir));
@@ -592,4 +592,560 @@ fn una_cuenta_no_vacia_antes_de_tiempo_lo_de_otra() {
     let late = Utc::now() + chrono::Duration::days(91);
     expire(&p, 90, late).unwrap();
     assert!(expire(&p, 90, late + chrono::Duration::days(2)).unwrap() > 0 && list(&p).is_empty());
+}
+
+// ------------------------------------------------------------------ Cada disco guarda lo suyo
+
+/// El número de serie del disco de los juegos.
+const GAMES: u32 = 0x1D15_C0DE;
+
+/// Los discos puestos y su número de serie. El de Windows está siempre, y el primero.
+fn plug(p: &mut Platform, disks: &[(&str, u32)]) -> Arc<NullSystem> {
+    let all: Vec<(String, u32)> = [("C:", 1)].iter().chain(disks).map(|(d, s)| (d.to_string(), *s)).collect();
+    let drives = all.iter().map(|(d, _)| Drive { root: format!(r"{d}\"), ..Default::default() }).collect();
+    let sys = Arc::new(NullSystem { drives, serials: all, ..Default::default() });
+    p.sys = sys.clone();
+    sys
+}
+
+/// Todo lo que hay en una carpeta, con sus tamaños.
+fn inside(fs: &MemFs, dir: &str) -> Vec<(String, u64)> {
+    let mut out = Vec::new();
+    let mut todo = fs.list_dir(dir);
+    while let Some(e) = todo.pop() {
+        todo.extend(fs.list_dir(&e.path));
+        out.push((e.path, e.size));
+    }
+    out.sort();
+    out
+}
+
+/// Un juego de 150 bytes en `disk`, solo en la carpeta de su empresa, y 30 de ajustes en el de Windows.
+fn install(p: &Platform, fs: &MemFs, disk: &str) -> [Leftover; 3] {
+    let (game, prefs) = (format!(r"{disk}\Juegos\Acme\Foo"), winpath::join(&p.dirs.app_data, "Foo"));
+    let then = SystemTime::UNIX_EPOCH;
+    fs.add_file(&format!(r"{game}\a.dat"), 100, then).add_file(&format!(r"{game}\sub\b.dat"), 50, then).add_file(&format!(r"{prefs}\c.ini"), 30, then);
+    [folder(&prefs), folder(&game), leftover(LeftoverKind::Folder, Target::DirIfEmpty { path: format!(r"{disk}\Juegos\Acme") })]
+}
+
+/// Lo instala y lo quita.
+fn uninstalled(p: &Platform, fs: &MemFs, disk: &str) -> Record {
+    let items = install(p, fs, disk);
+    let rec = execute(p, "Foo", &items, &[], false).unwrap();
+    assert!(rec.items.len() == 3 && rec.items.iter().all(|i| i.status == ItemStatus::Done), "{:?}", rec.items);
+    rec
+}
+
+fn entry_dir(p: &Platform, rec: &Record) -> String {
+    winpath::join(&p.dirs.quarantine, &rec.id)
+}
+
+#[test]
+fn cada_disco_guarda_lo_suyo() {
+    let (mut p, _reg, fs) = mem_platform();
+    plug(&mut p, &[("D:", GAMES)]);
+    install(&p, &fs, "D:");
+    let before = inside(&fs, r"D:\");
+    let rec = uninstalled(&p, &fs, "D:");
+    let there = format!(r"D:\$Raiz\{}\1\Foo", rec.id);
+    assert_eq!(inside(&fs, r"D:\$Raiz").iter().filter(|(_, size)| *size > 0).map(|(f, _)| f.clone()).collect::<Vec<_>>(), [format!(r"{there}\a.dat"), format!(r"{there}\sub\b.dat")]);
+    assert!(!fs.exists(r"D:\Juegos\Acme"));
+    // Al de Windows no se ha copiado nada.
+    assert_eq!(fs.list_dir(&winpath::join(&entry_dir(&p, &rec), "files")).len(), 1);
+    assert_eq!((rec.bytes, list(&p)[0].bytes), (180, 180));
+    // Nadie se la encuentra por casualidad ni se ofrece como resto.
+    assert!(fs.hidden.lock().unwrap().iter().all(|d| d == r"D:\$Raiz") && !fs.hidden.lock().unwrap().is_empty());
+    assert!(safety::is_protected_path(&p, &there));
+    assert_eq!(restore(&p, &rec.id).unwrap().failed, []);
+    assert_eq!(inside(&fs, r"D:\"), before, "todo en su sitio y ni rastro de Raíz");
+    assert!(list(&p)[0].restored);
+}
+
+/// Lo que entiende la 1.0: lo que no conoce de una entrada lo pasa por alto, y así llega a mirar la versión.
+#[test]
+fn la_version_anterior_entiende_lo_de_siempre_y_ve_que_lo_demas_es_mas_nuevo() {
+    #[derive(Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum Old {
+        Moved {
+            stored: String,
+            #[serde(default)]
+            copied: bool,
+        },
+        Container,
+    }
+    #[derive(Deserialize)]
+    struct OldEntry {
+        backup: Old,
+    }
+    #[derive(Deserialize)]
+    struct OldManifest {
+        version: u32,
+        entries: Vec<OldEntry>,
+    }
+    for (disk, version) in [("C:", 1), ("D:", 2)] {
+        let (mut p, _reg, fs) = mem_platform();
+        plug(&mut p, &[("D:", GAMES)]);
+        let dir = entry_dir(&p, &uninstalled(&p, &fs, disk));
+        let data = fs.read_file(&winpath::join(&dir, MANIFEST), 1 << 20).unwrap();
+        let m: OldManifest = serde_json::from_slice(&data).unwrap();
+        assert_eq!((m.version, m.entries.len()), (version, 3), "{disk}");
+        // Y aunque no la mirase, no iría a buscar lo guardado a donde no está.
+        let known = m.entries.iter().all(|e| match &e.backup {
+            Old::Moved { stored, copied } => !copied && stored.starts_with(r"files\"),
+            Old::Container => true,
+        });
+        assert_eq!((known, String::from_utf8_lossy(&data).contains("disk")), (version == 1, version == 2), "{disk}");
+    }
+}
+
+#[test]
+fn lo_de_una_version_mas_nueva_ni_se_devuelve_ni_se_vacia() {
+    let (mut p, _reg, fs) = mem_platform();
+    plug(&mut p, &[("D:", GAMES)]);
+    let rec = uninstalled(&p, &fs, "D:");
+    tamper(&p, &rec.id, |m| m.version = MANIFEST_VERSION + 1);
+    let before = (inside(&fs, r"C:\"), inside(&fs, r"D:\"));
+    for r in [restore(&p, &rec.id).map(|_| 0), delete(&p, &rec.id), purge_older_than(&p, 0).and_then(|_| delete(&p, &rec.id))] {
+        assert!(r.unwrap_err().to_string().starts_with(NEWER_RAIZ));
+    }
+    assert_eq!((inside(&fs, r"C:\"), inside(&fs, r"D:\")), before);
+    assert!(list(&p)[0].damaged);
+}
+
+#[test]
+fn el_disco_vuelve_con_otra_letra() {
+    // La suya puede haber quedado libre o ser ahora de otro. Y pudo guardarlo él o copiarse al de Windows.
+    for (taken, copied) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (mut p, _reg, fs) = mem_platform();
+        plug(&mut p, &[("E:", GAMES)]);
+        if copied {
+            fs.foreign.lock().unwrap().extend([r"E:\$Raiz", r"F:\$Raiz"].map(String::from));
+        }
+        let recs = [uninstalled(&p, &fs, "E:"), uninstalled(&p, &fs, "E:")];
+        fs.change_letter("E:", "F:");
+        plug(&mut p, if taken { &[("E:", 7), ("F:", GAMES)] } else { &[("F:", GAMES)] });
+        if taken {
+            fs.add_file(r"E:\Fotos\1.jpg", 9, SystemTime::UNIX_EPOCH);
+        }
+        let other = inside(&fs, r"E:\");
+        assert_eq!(restore(&p, &recs[0].id).unwrap().failed, []);
+        assert_eq!(fs.dir_size(r"F:\Juegos\Acme\Foo"), 150);
+        assert!(delete(&p, &recs[1].id).unwrap() >= 180);
+        assert!(!fs.exists(r"F:\$Raiz") && fs.dir_size(r"F:\Juegos\Acme\Foo") == 150);
+        assert_eq!(inside(&fs, r"E:\"), other, "ese disco es otro");
+    }
+}
+
+/// Lo que se copió al de Windows no depende de que su disco vuelva: si se cambió por otro o se ha
+/// formateado, va a la letra de siempre.
+#[test]
+fn lo_copiado_vuelve_aunque_el_disco_ya_no_sea_el_mismo() {
+    let (mut p, _reg, fs) = mem_platform();
+    plug(&mut p, &[("E:", GAMES)]);
+    fs.foreign.lock().unwrap().push(r"E:\$Raiz".into());
+    let rec = uninstalled(&p, &fs, "E:");
+    plug(&mut p, &[("E:", 7)]);
+    assert_eq!(restore(&p, &rec.id).unwrap().failed, []);
+    assert_eq!(fs.dir_size(r"E:\Juegos\Acme\Foo"), 150);
+}
+
+/// Tras un corte de luz, su disco puede tener otra vez parte de lo que ya se había borrado de él. Si todo
+/// es igual que lo guardado, es suyo y se completa. Si algo no lo es, es de otro y no se mezcla.
+#[test]
+fn lo_que_sigue_igual_en_su_sitio_se_completa() {
+    let then = SystemTime::UNIX_EPOCH;
+    let (a, b) = (("a.dat", Some((100, then))), (r"sub\b.dat", Some((50, then))));
+    for (left, link, own) in [
+        (&[][..], false, true),
+        (&[a], false, true),
+        (&[a, b], false, true),
+        (&[("a.dat", Some((101, then)))], false, false),
+        (&[(r"sub\b.dat", Some((50, SystemTime::now())))], false, false),
+        (&[a, ("nuevo.dat", Some((1, then)))], false, false),
+        (&[("a.dat", None)], false, false),
+        (&[("sub", Some((0, then)))], false, false),
+        (&[b], true, false),
+    ] {
+        for copied in [false, true] {
+            let (mut p, _reg, fs) = mem_platform();
+            plug(&mut p, &[("D:", GAMES)]);
+            if copied {
+                fs.foreign.lock().unwrap().push(r"D:\$Raiz".into());
+            }
+            let rec = uninstalled(&p, &fs, "D:");
+            let foo = r"D:\Juegos\Acme\Foo";
+            fs.add_dir(foo, then);
+            if link {
+                fs.add_link(&format!(r"{foo}\sub"), then);
+            }
+            for (name, file) in left {
+                let at = format!(r"{foo}\{name}");
+                file.map_or_else(|| fs.add_dir(&at, then), |(size, date)| fs.add_file(&at, size, date));
+            }
+            let before = inside(&fs, foo);
+            let failed = restore(&p, &rec.id).unwrap().failed;
+            assert_eq!(failed, if own { vec![] } else { vec![(foo.to_string(), OCCUPIED.to_string())] }, "{left:?}");
+            assert!(if own { fs.dir_size(foo) == 150 } else { inside(&fs, foo) == before }, "{left:?}");
+        }
+    }
+}
+
+/// Lo que se copió porque algo estaba en uso vuelve copiándose, para que tome los permisos de su sitio:
+/// movido, traería los de la carpeta de Raíz. Lo que se movió aún tiene los suyos.
+#[test]
+fn lo_copiado_vuelve_copiandose() {
+    for copied in [false, true] {
+        let (p, _reg, fs) = mem_platform();
+        let [_, game, _] = install(&p, &fs, "C:");
+        fs.add_file(r"C:\Juegos\Bar\b.dat", 5, SystemTime::now());
+        if copied {
+            fs.loaded.lock().unwrap().push(r"C:\Juegos\Acme\Foo\a.dat".into());
+        }
+        let rec = execute(&p, "Foo", &[game, folder(r"C:\Juegos\Bar")], &[], false).unwrap();
+        fs.loaded.lock().unwrap().clear();
+        // Con algo que no puede volver, lo guardado no se limpia y se ve qué queda.
+        fs.add_file(r"C:\Juegos\Bar\otro.dat", 1, SystemTime::now());
+        assert_eq!(restore(&p, &rec.id).unwrap().failed.len(), 1);
+        assert_eq!(fs.dir_size(r"C:\Juegos\Acme\Foo"), 150);
+        assert_eq!(fs.exists(&winpath::join(&entry_dir(&p, &rec), r"files\0\Foo")), copied);
+    }
+}
+
+#[test]
+fn dos_discos_con_las_letras_cambiadas_entre_si() {
+    let (mut p, _reg, fs) = mem_platform();
+    plug(&mut p, &[("D:", 0xD), ("E:", 0xE)]);
+    fs.add_file(r"D:\Juegos\Uno\a", 10, SystemTime::now()).add_file(r"E:\Juegos\Dos\b", 20, SystemTime::now());
+    let rec = execute(&p, "Foo", &[folder(r"D:\Juegos\Uno"), folder(r"E:\Juegos\Dos")], &[], false).unwrap();
+    for (from, to) in [("D:", "Z:"), ("E:", "D:"), ("Z:", "E:")] {
+        fs.change_letter(from, to);
+    }
+    plug(&mut p, &[("D:", 0xE), ("E:", 0xD)]);
+    assert_eq!(restore(&p, &rec.id).unwrap().failed, []);
+    assert!(fs.exists(r"E:\Juegos\Uno\a") && fs.exists(r"D:\Juegos\Dos\b"));
+    assert!(!fs.exists(r"D:\Juegos\Uno") && !fs.exists(r"E:\Juegos\Dos"));
+}
+
+/// Un disco nuevo con todo lo del viejo tiene otro número de serie: se reconoce por lo que guarda.
+#[test]
+fn todo_copiado_a_un_disco_nuevo() {
+    let (mut p, _reg, fs) = mem_platform();
+    plug(&mut p, &[("D:", GAMES)]);
+    let rec = uninstalled(&p, &fs, "D:");
+    fs.change_letter("D:", "G:");
+    plug(&mut p, &[("D:", 5), ("G:", 6)]);
+    assert_eq!(restore(&p, &rec.id).unwrap().failed, []);
+    assert_eq!(fs.dir_size(r"G:\Juegos\Acme\Foo"), 150);
+    assert_eq!(inside(&fs, r"D:\"), []);
+}
+
+/// Un clon tiene el mismo número y guarda lo mismo: con los dos puestos vale el que tiene la letra apuntada.
+#[test]
+fn con_un_clon_puesto_vuelve_al_de_siempre() {
+    let (mut p, _reg, fs) = mem_platform();
+    plug(&mut p, &[("D:", GAMES)]);
+    let rec = uninstalled(&p, &fs, "D:");
+    for (file, size) in inside(&fs, r"D:\").into_iter().filter(|(_, size)| *size > 0) {
+        fs.add_file(&file.replacen("D:", "F:", 1), size, SystemTime::UNIX_EPOCH);
+    }
+    plug(&mut p, &[("D:", GAMES), ("F:", GAMES)]);
+    assert_eq!(restore(&p, &rec.id).unwrap().failed, []);
+    assert!(fs.dir_size(r"D:\Juegos\Acme\Foo") == 150 && !fs.exists(r"F:\Juegos"));
+}
+
+#[test]
+fn con_su_disco_quitado_no_se_pierde_ni_se_da_por_vaciado() {
+    let (mut p, _reg, fs) = mem_platform();
+    plug(&mut p, &[("E:", GAMES)]);
+    let rec = uninstalled(&p, &fs, "E:");
+    fs.change_letter("E:", "Z:");
+    // En su letra hay ahora otro.
+    plug(&mut p, &[("E:", 7)]);
+    let all = || (inside(&fs, r"C:\"), inside(&fs, r"E:\"), inside(&fs, r"Z:\"));
+    let before = all();
+    assert_eq!(delete(&p, &rec.id).unwrap_err().to_string(), NO_DISK);
+    assert_eq!(purge_older_than(&p, 0).unwrap_err().to_string(), NO_DISK);
+    assert_eq!(all(), before, "no se ha tocado nada");
+    // Lo del disco de Windows no tiene por qué esperar. Lo otro se queda como estaba.
+    let rep = restore(&p, &rec.id).unwrap();
+    assert_eq!((rep.restored, rep.failed.iter().map(|(at, why)| (at.as_str(), why.as_str())).collect::<Vec<_>>()), (1, vec![(r"E:\Juegos\Acme", NO_DISK), (r"E:\Juegos\Acme\Foo", NO_DISK)]));
+    let now = list(&p).remove(0);
+    assert_eq!(now.items.iter().map(|i| i.status.clone()).collect::<Vec<_>>(), [ItemStatus::Restored, ItemStatus::Done, ItemStatus::Done]);
+    assert!(!now.restored && now.bytes == 150);
+    assert_eq!((inside(&fs, r"E:\"), inside(&fs, r"Z:\")), (before.1, before.2));
+    // Se vuelve a poner, con la letra que sea.
+    fs.change_letter("Z:", "G:");
+    plug(&mut p, &[("E:", 7), ("G:", GAMES)]);
+    assert_eq!(restore(&p, &rec.id).unwrap().failed, []);
+    assert!(fs.dir_size(r"G:\Juegos\Acme\Foo") == 150 && list(&p)[0].restored);
+}
+
+#[test]
+fn con_su_disco_quitado_no_corre_el_plazo() {
+    let (mut p, _reg, fs) = mem_platform();
+    plug(&mut p, &[("E:", GAMES)]);
+    let rec = uninstalled(&p, &fs, "E:");
+    let day = chrono::Duration::days(1);
+    let notice = |p: &Platform| list(p)[0].expiry_notice;
+    let t = rec.created + day * 10;
+    assert_eq!((expire(&p, 7, t).unwrap(), notice(&p)), (0, Some(t)));
+    fs.change_letter("E:", "Z:");
+    plug(&mut p, &[]);
+    // El aviso era para que diera tiempo a devolverlo, y así no se puede.
+    for n in [2, 90] {
+        assert_eq!((expire(&p, 7, t + day * n).unwrap(), notice(&p)), (0, None));
+    }
+    // El día que se vuelve a poner avisa otra vez: no se lo lleva nada más abrir.
+    fs.change_letter("Z:", "E:");
+    plug(&mut p, &[("E:", GAMES)]);
+    let back = t + day * 91;
+    assert_eq!((expire(&p, 7, back).unwrap(), notice(&p)), (0, Some(back)));
+    assert!(expire(&p, 7, back + day).unwrap() >= 180);
+    assert!(list(&p).is_empty() && inside(&fs, r"E:\$Raiz").is_empty());
+}
+
+#[test]
+fn si_alguien_borra_a_mano_la_carpeta_del_disco() {
+    let (mut p, _reg, fs) = mem_platform();
+    plug(&mut p, &[("D:", GAMES)]);
+    let recs = [uninstalled(&p, &fs, "D:"), uninstalled(&p, &fs, "D:")];
+    fs.remove_dir_all(r"D:\$Raiz").unwrap();
+    // El disco está: lo que falta es la copia. Y la entrada no se queda ahí para siempre.
+    let rep = restore(&p, &recs[0].id).unwrap();
+    assert_eq!((rep.restored, rep.failed), (2, vec![(r"D:\Juegos\Acme\Foo".to_string(), GONE_COPY.to_string())]));
+    for r in &recs {
+        delete(&p, &r.id).unwrap();
+    }
+    assert!(list(&p).is_empty());
+}
+
+#[test]
+fn lo_guardado_en_otro_disco_no_sale_de_su_carpeta() {
+    let (mut p, _reg, fs) = mem_platform();
+    plug(&mut p, &[("D:", GAMES)]);
+    fs.add_file(r"D:\$Raiz\otra-entrada\1\Foo\a.dat", 5, SystemTime::now());
+    let before = inside(&fs, r"D:\$Raiz");
+    for bad in [r"..\otra-entrada\1\Foo", r"1\..\..\otra-entrada\1\Foo", r"1\a:b", "1", "1/Foo", r"1\\Foo", r"\1\Foo", r"C:\Windows\win.ini", r"\Foo"] {
+        let rec = uninstalled(&p, &fs, "D:");
+        tamper(&p, &rec.id, |m| m.entries[1].backup = Backup::Moved { stored: bad.into(), copied: false, disk: Some(GAMES) });
+        let rep = restore(&p, &rec.id).unwrap();
+        assert_eq!((rep.restored, rep.failed), (2, vec![(r"D:\Juegos\Acme\Foo".to_string(), "copia dañada".to_string())]), "{bad}");
+        assert_eq!(inside(&fs, r"D:\Juegos\Acme"), []);
+        // Y lo que no tiene entrada que lo nombre no se toca nunca.
+        delete(&p, &rec.id).unwrap();
+        assert_eq!(inside(&fs, r"D:\$Raiz"), before, "{bad}");
+    }
+}
+
+#[test]
+fn en_otro_disco_tampoco_se_cree_lo_que_puso_otra_cuenta() {
+    // Se lo ha quedado otra cuenta, o es un enlace a otro sitio: ni se devuelve ni se da por vaciado.
+    for link in [false, true] {
+        for at in [r"D:\$Raiz", "la entrada"] {
+            let (mut p, _reg, fs) = mem_platform();
+            plug(&mut p, &[("D:", GAMES)]);
+            let rec = uninstalled(&p, &fs, "D:");
+            let home = format!(r"D:\$Raiz\{}", rec.id);
+            let at = if at.starts_with("D:") { at } else { &home };
+            if link {
+                fs.add_link(at, SystemTime::now());
+            } else {
+                fs.foreign.lock().unwrap().push(at.into());
+            }
+            let before = inside(&fs, r"D:\");
+            let why = format!("no lo escribió Raíz: {home}");
+            assert_eq!(delete(&p, &rec.id).unwrap_err().to_string(), why);
+            let rep = restore(&p, &rec.id).unwrap();
+            assert_eq!((rep.restored, &rep.failed[0].1), (2, &why), "{at}");
+            assert_eq!(delete(&p, &rec.id).unwrap_err().to_string(), why);
+            fs.remove_dir(r"D:\Juegos\Acme").unwrap();
+            assert_eq!(inside(&fs, r"D:\"), before);
+            // Tampoco sin apunte, que es cuando se mira en todos los discos.
+            fs.write_file(&winpath::join(&entry_dir(&p, &rec), MANIFEST), b"{").unwrap();
+            assert_eq!(list(&p)[0].bytes, 1);
+            delete(&p, &rec.id).unwrap();
+            assert_eq!(inside(&fs, r"D:\"), before);
+        }
+    }
+}
+
+/// En exFAT no se sabe de quién es cada cosa: cualquiera podría cambiar lo guardado.
+#[test]
+fn donde_no_hay_permisos_se_copia_como_siempre() {
+    let (mut p, _reg, fs) = mem_platform();
+    // Ni en un lápiz USB (no sale entre los fijos) ni en un disco sin número: no se podría volver a encontrar.
+    let sys = NullSystem { drives: [r"C:\", r"D:\", r"F:\"].map(|r| Drive { root: r.into(), ..Default::default() }).to_vec(), serials: vec![("D:".into(), GAMES), ("E:".into(), 9)], ..Default::default() };
+    p.sys = Arc::new(sys);
+    fs.foreign.lock().unwrap().push(r"D:\$Raiz".into());
+    for disk in ["D:", "E:", "F:"] {
+        let root = format!(r"{disk}\");
+        install(&p, &fs, disk);
+        let before = inside(&fs, &root);
+        let rec = uninstalled(&p, &fs, disk);
+        assert_eq!(fs.dir_size(&winpath::join(&entry_dir(&p, &rec), r"files\1\Foo")), 150);
+        assert_eq!(inside(&fs, &root).len(), 1, "solo queda Juegos: {disk}");
+        assert_eq!(load(&p, &entry_dir(&p, &rec)).unwrap().version, 1);
+        assert_eq!(restore(&p, &rec.id).unwrap().failed, []);
+        assert_eq!(inside(&fs, &root), before);
+    }
+    // En una carpeta de otro con ese nombre no se mete nada.
+    fs.add_file(r"D:\$Raiz\suyo.txt", 1, SystemTime::now());
+    uninstalled(&p, &fs, "D:");
+    assert_eq!(inside(&fs, r"D:\$Raiz"), [(r"D:\$Raiz\suyo.txt".to_string(), 1)]);
+}
+
+/// Los de `$Raiz` se vuelven a poner siempre: que sea de un administrador no quita que la pueda cambiar
+/// cualquiera. Los de la entrada, solo al hacerla: Windows se los cambiaría a todo lo guardado.
+#[test]
+fn los_permisos_se_ponen_sin_cambiar_los_de_lo_guardado() {
+    let (mut p, _reg, fs) = mem_platform();
+    plug(&mut p, &[("D:", GAMES)]);
+    let [_, game, company] = install(&p, &fs, "D:");
+    fs.add_file(r"D:\Juegos\Acme\Bar\b.dat", 5, SystemTime::now());
+    let made = |act: &dyn Fn()| {
+        fs.private.lock().unwrap().clear();
+        act();
+        fs.private.lock().unwrap().iter().filter(|d| d.starts_with("D:")).cloned().collect::<Vec<_>>()
+    };
+    let root = r"D:\$Raiz".to_string();
+    for _ in 0..2 {
+        let two = made(&|| assert!(execute(&p, "Foo", &[game.clone(), folder(r"D:\Juegos\Acme\Bar"), company.clone()], &[], false).is_ok()));
+        let rec = &list(&p)[0];
+        let home = format!(r"{root}\{}", rec.id);
+        assert_eq!(two, [root.clone(), home.clone(), root.clone()]);
+        let back = made(&|| assert!(restore(&p, &rec.id).unwrap().failed.is_empty()));
+        assert!(back.len() > 1 && back.iter().all(|d| *d == root), "{back:?}");
+        delete(&p, &rec.id).unwrap();
+    }
+}
+
+#[test]
+fn si_no_cabe_en_el_de_windows_no_se_empieza() {
+    // De otro disco, con un giga de holgura. Del suyo basta con que quepa: allí el original se borra después.
+    for (disk, need) in [("D:", 150 + (1 << 30)), ("C:", 150)] {
+        for (free, fits) in [(need - 1, false), (need, true)] {
+            let (mut p, _reg, fs) = mem_platform();
+            *plug(&mut p, &[("D:", GAMES)]).disk.lock().unwrap() = Some(DiskSpace { total: 1 << 40, free });
+            let [_, game, _] = install(&p, &fs, disk);
+            // Con algo abierto no se puede mover de una vez, y hay que copiar.
+            fs.locked.lock().unwrap().push(format!(r"{disk}\Juegos\Acme\Foo\a.dat"));
+            let all = || (inside(&fs, &format!(r"{disk}\Juegos")), inside(&fs, r"D:\"));
+            let before = all();
+            let rec = execute(&p, "Foo", &[game], &[], false).unwrap();
+            let kept = inside(&fs, &winpath::join(&entry_dir(&p, &rec), "files"));
+            if fits {
+                assert!(kept.len() == 5, "{kept:?}");
+                continue;
+            }
+            assert!(matches!(&rec.items[0].status, ItemStatus::Failed(why) if why.starts_with("no cabe en el disco de Windows: ")), "{:?}", rec.items[0].status);
+            assert_eq!((all(), kept, rec.bytes), (before.clone(), vec![], 0));
+            // No se quitó, así que no hay nada que devolver ni que falle.
+            assert_eq!(restore(&p, &rec.id).unwrap().failed, []);
+            assert_eq!(all(), before);
+        }
+    }
+}
+
+/// Un enlace no se copia. Se ve antes de empezar, y lo que tiene detrás no cuenta: ni es suyo ni se acaba.
+#[test]
+fn con_un_enlace_dentro_no_se_empieza_a_copiar() {
+    let (mut p, _reg, fs) = mem_platform();
+    *plug(&mut p, &[]).disk.lock().unwrap() = Some(DiskSpace { total: 1 << 40, free: 2 << 30 });
+    let [_, game, _] = install(&p, &fs, "D:");
+    let link = r"D:\Juegos\Acme\Foo\enlace";
+    fs.add_link(link, SystemTime::now()).add_file(&format!(r"{link}\todo.dat"), 1 << 40, SystemTime::now());
+    let rec = execute(&p, "Foo", &[game], &[], false).unwrap();
+    assert_eq!(rec.items[0].status, ItemStatus::Failed(has_link(link).to_string()));
+}
+
+#[test]
+fn lo_que_esta_en_uso_en_otro_disco_se_aparta_en_el() {
+    for permanent in [false, true] {
+        let (mut p, _reg, fs) = mem_platform();
+        plug(&mut p, &[("D:", GAMES)]);
+        let items = install(&p, &fs, "D:");
+        fs.loaded.lock().unwrap().push(r"D:\Juegos\Acme\Foo\a.dat".into());
+        let rec = execute(&p, "Foo", &items, &[], permanent).unwrap();
+        assert!(rec.items.iter().all(|i| i.status == ItemStatus::Done), "{:?}", rec.items);
+        assert!(!fs.exists(r"D:\Juegos\Acme"));
+        let home = format!(r"D:\$Raiz\{}", rec.id);
+        let aside = format!(r"{home}\en-uso\1");
+        assert!(fs.private.lock().unwrap().contains(&home), "ahí solo llegan los administradores");
+        assert_eq!((fs.stat(&aside).unwrap().size, fs.pending_reboot.lock().unwrap().clone()), (100, vec![aside]));
+        fs.loaded.lock().unwrap().clear();
+        if !permanent {
+            assert_eq!(restore(&p, &rec.id).unwrap().failed, []);
+            assert_eq!(fs.dir_size(r"D:\Juegos\Acme\Foo"), 150);
+        } else {
+            delete(&p, &rec.id).unwrap();
+        }
+        assert!(!fs.exists(r"D:\$Raiz"), "no queda nada suyo: {permanent}");
+    }
+}
+
+#[test]
+fn vaciar_cuenta_lo_de_los_dos_sitios() {
+    for broken in [false, true] {
+        let (mut p, _reg, fs) = mem_platform();
+        plug(&mut p, &[("D:", GAMES)]);
+        let recs = [uninstalled(&p, &fs, "D:"), uninstalled(&p, &fs, "D:")];
+        if broken {
+            // Sin apunte no se sabe en qué discos tiene algo: se mira en todos.
+            fs.write_file(&winpath::join(&entry_dir(&p, &recs[0]), MANIFEST), b"{").unwrap();
+            assert_eq!(list(&p).iter().find(|r| r.id == recs[0].id).map(|r| (r.damaged, r.bytes)), Some((true, 181)));
+        }
+        let other = inside(&fs, &format!(r"D:\$Raiz\{}", recs[1].id));
+        assert!(delete(&p, &recs[0].id).unwrap() >= 180);
+        assert!(!fs.exists(&format!(r"D:\$Raiz\{}", recs[0].id)));
+        assert_eq!(inside(&fs, &format!(r"D:\$Raiz\{}", recs[1].id)), other);
+        assert_eq!(list(&p).len(), 1);
+    }
+}
+
+#[test]
+fn mientras_quede_algo_en_su_disco_la_entrada_sigue() {
+    // Con algo abierto que ni se mueve, y con algo que se aparta y se borra al reiniciar.
+    for locked in [true, false] {
+        let (mut p, _reg, fs) = mem_platform();
+        plug(&mut p, &[("D:", GAMES)]);
+        let rec = uninstalled(&p, &fs, "D:");
+        let busy = if locked { &fs.locked } else { &fs.loaded };
+        busy.lock().unwrap().push(format!(r"D:\$Raiz\{}\1\Foo\a.dat", rec.id));
+        let why = format!("{:#}", delete(&p, &rec.id).unwrap_err());
+        assert!(why.ends_with(IN_USE), "{why}");
+        assert_eq!((fs.dir_size(&format!(r"D:\$Raiz\{}", rec.id)), list(&p).len()), (100, 1));
+        // Solo se programa para el reinicio lo que está donde nadie más puede escribir.
+        assert!(fs.pending_reboot.lock().unwrap().iter().all(|x| winpath::is_strictly_within(x, r"D:\$Raiz")));
+        busy.lock().unwrap().clear();
+        delete(&p, &rec.id).unwrap();
+        assert!(list(&p).is_empty() && !fs.exists(r"D:\$Raiz"));
+    }
+}
+
+/// Si se quita el disco a mitad de vaciar, no contesta: eso no es que ya no tenga nada.
+#[test]
+fn un_disco_que_deja_de_contestar_no_esta_vacio() {
+    let (mut p, _reg, fs) = mem_platform();
+    plug(&mut p, &[("D:", GAMES)]);
+    let rec = uninstalled(&p, &fs, "D:");
+    let home = format!(r"D:\$Raiz\{}", rec.id);
+    fs.change_letter("D:", "Z:");
+    fs.unknown.lock().unwrap().push(r"D:\$Raiz".into());
+    assert!(delete(&p, &rec.id).is_err());
+    assert!(restore(&p, &rec.id).unwrap().failed.iter().any(|(at, _)| at == r"D:\Juegos\Acme\Foo"));
+    fs.unknown.lock().unwrap().clear();
+    fs.change_letter("Z:", "D:");
+    assert_eq!(fs.dir_size(&home), 150);
+    // Ni aunque en su sitio haya otra cosa: no se da por devuelto.
+    let (kept, hole) = (format!(r"{home}\1\Foo"), r"D:\no se lee");
+    fs.rename(&kept, hole).unwrap();
+    fs.unknown.lock().unwrap().push(kept.clone());
+    fs.add_file(r"D:\Juegos\Acme\Foo\nuevo.dat", 1, SystemTime::now());
+    assert_eq!(restore(&p, &rec.id).unwrap().failed, [(r"D:\Juegos\Acme\Foo".to_string(), OCCUPIED.to_string())]);
+    fs.unknown.lock().unwrap().clear();
+    fs.rename(hole, &kept).unwrap();
+    fs.remove_dir_all(r"D:\Juegos\Acme\Foo").unwrap();
+    assert_eq!(restore(&p, &rec.id).unwrap().failed, []);
+    assert_eq!(fs.dir_size(r"D:\Juegos\Acme\Foo"), 150);
 }
