@@ -85,10 +85,21 @@ pub struct Engine {
     nets: Arc<Mutex<Vec<Cast>>>,
 }
 
-/// Una red puesta mientras se desinstala `program` (su id; vacío si la puso un Raíz anterior).
+/// Una red puesta.
 struct Cast {
-    program: String,
     net: rescue::Net,
+    job: Job,
+}
+
+/// En qué anda el desinstalador para el que se puso una red.
+#[derive(Clone, Copy, PartialEq)]
+enum Job {
+    /// Sigue trabajando.
+    Working,
+    /// Lo abrió un Raíz que se cerró a la mitad: no se sabe.
+    Unknown,
+    /// Ha acabado, o no se llegó a abrir.
+    Over,
 }
 
 /// Lo que se le deja, después de abrir Raíz otra vez, a un desinstalador que podría seguir trabajando.
@@ -185,18 +196,24 @@ impl Engine {
         // entra en ella con «Continuar».
         if e.p.sys.is_elevated() {
             let _ = quarantine::secure_store(&e.p);
-            let fresh = rescue::recover(&e.p);
-            if !fresh.is_empty() {
-                let dirs: Vec<String> = fresh.iter().map(|n| n.dir.clone()).collect();
-                e.nets.lock().unwrap_or_else(|e| e.into_inner()).extend(fresh.into_iter().map(|net| Cast { program: String::new(), net }));
-                let me = e.clone();
+            if let Some(late) = e.recover() {
                 std::thread::spawn(move || {
                     std::thread::sleep(LATE);
-                    dirs.iter().for_each(|net| me.pull(net, true));
+                    late();
                 });
             }
         }
         Ok(e)
+    }
+
+    /// Recoge las redes de un Raíz que se cerró a la mitad. Da lo que hay que hacer después con las
+    /// que siguen puestas, si queda alguna.
+    pub(crate) fn recover(&self) -> Option<impl FnOnce() + Send + 'static> {
+        let left = rescue::recover(&self.p);
+        let dirs: Vec<String> = left.iter().map(|n| n.dir.clone()).collect();
+        self.nets.lock().unwrap_or_else(|e| e.into_inner()).extend(left.into_iter().map(|net| Cast { net, job: Job::Unknown }));
+        let me = self.clone();
+        (!dirs.is_empty()).then_some(move || dirs.iter().for_each(|net| me.pull(net, true)))
     }
 
     /// Una sola Raíz cambia cosas a la vez, sea la ventana o `raiz-cli`.
@@ -491,9 +508,9 @@ impl Engine {
         let dirs = self.program_dirs(prog, &self.programs());
         let gone = || self.gone(prog, &dirs);
         // Si se vuelve a quitar el mismo, lo que falte de la otra vez vuelve antes de empezar. Aquella
-        // red sigue puesta: su desinstalador puede seguir trabajando.
+        // red sigue puesta, aunque esta vez sea con ventanas: su desinstalador puede seguir trabajando.
         self.put_back.lock().unwrap_or_else(|e| e.into_inner()).remove(&prog.id);
-        let before: Vec<String> = self.nets.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|c| c.program == prog.id).map(|c| c.net.dir.clone()).collect();
+        let before = self.nets.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.net.program() == prog.id).map(|c| c.net.dir.clone());
         before.iter().for_each(|net| self.pull(net, false));
         // Sin ventanas no puede preguntar si se lleva también lo del usuario: se pone una red debajo.
         let net = match cmd.silent && cmd.url.is_none() {
@@ -543,30 +560,39 @@ impl Engine {
     fn cast_net(&self, prog: &Program, dirs: &[String]) -> Result<Option<String>> {
         let others: Vec<Program> = self.programs().into_iter().filter(|o| o.id != prog.id).collect();
         let items = scan::yours(&self.p, prog, &others);
-        let net = rescue::cast(&self.p, &items, dirs, wait::is_game(prog)).map_err(|e| match items.iter().filter_map(|i| i.personal).max() {
+        let net = rescue::cast(&self.p, &prog.id, &items, dirs, wait::is_game(prog)).map_err(|e| match items.iter().filter_map(|i| i.personal).max() {
             Some(kind) => rescue::Unsafe(kind).into(),
             None => anyhow::Error::from(e),
         })?;
         let Some(net) = net else { return Ok(None) };
         let dir = net.dir.clone();
-        self.nets.lock().unwrap_or_else(|e| e.into_inner()).push(Cast { program: prog.id.clone(), net });
+        self.nets.lock().unwrap_or_else(|e| e.into_inner()).push(Cast { net, job: Job::Working });
         Ok(Some(dir))
     }
 
-    /// Devuelve lo del usuario que falte. Con `last` ya no trabaja nadie y la red se quita.
-    fn pull(&self, net: &str, last: bool) {
+    /// Devuelve lo del usuario que falte. `over`: su desinstalador ha acabado.
+    ///
+    /// Si se ha vuelto a quitar el mismo programa hay varias redes. Se quitan juntas, cuando ya no
+    /// trabaja nadie, y de lo que tengan dos vuelve lo de la última. Si algo no puede volver, la suya
+    /// se queda hasta que se abra Raíz otra vez.
+    fn pull(&self, net: &str, over: bool) {
         let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(i) = nets.iter().position(|c| c.net.dir == net) else { return };
-        // Si se ha vuelto a quitar, la última red tiene lo más nuevo: va antes.
-        let mut back: Vec<Target> = nets[i + 1..].iter().rev().filter(|c| c.program == nets[i].program).flat_map(|c| c.net.pull(&self.p, false).0).collect();
-        let (mine, gone) = nets[i].net.pull(&self.p, last);
-        back.extend(mine);
-        let program = match last {
-            true if gone => nets.remove(i).program,
-            // Algo no ha podido volver: se queda, sin nadie a quien esperar, hasta que se abra Raíz otra vez.
-            true => std::mem::take(&mut nets[i].program),
-            false => nets[i].program.clone(),
-        };
+        let Some(cast) = nets.iter_mut().find(|c| c.net.dir == net) else { return };
+        if over {
+            cast.job = Job::Over;
+        }
+        let program = cast.net.program().to_string();
+        let last = nets.iter().all(|c| c.job == Job::Over || c.net.program() != program);
+        let mut back = Vec::new();
+        for i in (0..nets.len()).rev().collect::<Vec<_>>() {
+            if nets[i].net.program() == program {
+                let (targets, gone) = nets[i].net.pull(&self.p, last);
+                back.extend(targets);
+                if gone {
+                    nets.remove(i);
+                }
+            }
+        }
         let mut all = self.put_back.lock().unwrap_or_else(|e| e.into_inner());
         let known = all.entry(program).or_default();
         for t in back {
@@ -578,7 +604,7 @@ impl Engine {
 
     /// ¿Sigue trabajando algún desinstalador que podría llevarse cosas del usuario?
     pub fn unfinished(&self) -> bool {
-        self.nets.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|c| !c.program.is_empty())
+        self.nets.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|c| c.job == Job::Working)
     }
 
     /// Los espera, para devolver lo que se lleven. Es lo último que se hace antes de cerrar Raíz: lo

@@ -7,7 +7,8 @@
 //!
 //! Si se deja de esperar con él trabajando, lo que falte vuelve en el momento y la red sigue puesta
 //! hasta que acabe. Queda anotada en el disco antes de empezar: si se va la luz a la mitad, lo que
-//! falte vuelve al abrir Raíz otra vez.
+//! falte vuelve al abrir Raíz otra vez. Si entretanto se vuelve a quitar lo mismo hay dos: se recogen
+//! juntas, y de lo que tengan las dos vuelve lo de la última.
 
 use std::io;
 use std::time::Duration;
@@ -36,6 +37,9 @@ const FRESH: i64 = 3600;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Sheet {
+    /// El programa que se quitaba.
+    #[serde(default)]
+    program: String,
     folders: Vec<Folder>,
     keys: Vec<Key>,
 }
@@ -89,16 +93,16 @@ fn base(p: &Platform) -> Option<String> {
     quarantine::store_dir(p).map(|d| winpath::join(&d, FOLDER))
 }
 
-/// Pone la red debajo de lo que hay del usuario en `items`. `home`: las carpetas del programa.
+/// Pone la red debajo de lo que hay del usuario en `items`, que son de `program`. `home`: sus carpetas.
 /// `None` si no hay nada que guardar. Si algo suyo no se puede guardar, falla: sin red no se empieza.
-pub(crate) fn cast(p: &Platform, items: &[Leftover], home: &[String], game: bool) -> io::Result<Option<Net>> {
+pub(crate) fn cast(p: &Platform, program: &str, items: &[Leftover], home: &[String], game: bool) -> io::Result<Option<Net>> {
     let home: Vec<String> = home.iter().map(|d| winpath::norm(d)).collect();
     let at_home = |path: &str| {
         let n = winpath::norm(path);
         home.iter().any(|h| winpath::within_norm(&n, h))
     };
     let mut found = Vec::new();
-    let mut sheet = Sheet::default();
+    let mut sheet = Sheet { program: program.to_string(), ..Default::default() };
     for it in items.iter().filter(|i| i.personal.is_some()) {
         match &it.target {
             Target::Path { path, .. } => {
@@ -124,8 +128,15 @@ pub(crate) fn cast(p: &Platform, items: &[Leftover], home: &[String], game: bool
     let base = base(p).ok_or(io::ErrorKind::NotFound)?;
     quarantine::secure_store(p)?;
     p.fs.create_dir_all(&base)?;
-    let mut net = Net { dir: winpath::join(&base, &format!("{}-{}", Utc::now().format(STAMP), std::process::id())), sheet };
-    p.fs.create_dir(&net.dir)?;
+    let dir = loop {
+        let dir = winpath::join(&base, &format!("{}-{}", Utc::now().format(STAMP), std::process::id()));
+        match p.fs.create_dir(&dir) {
+            // Dos en el mismo instante: esta, un poco después.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => std::thread::sleep(Duration::from_millis(1)),
+            made => break made.map(|()| dir)?,
+        }
+    };
+    let mut net = Net { dir, sheet };
     match net.fill(p, found) {
         Ok(()) => Ok(Some(net)),
         Err(e) => {
@@ -136,6 +147,11 @@ pub(crate) fn cast(p: &Platform, items: &[Leftover], home: &[String], game: bool
 }
 
 impl Net {
+    /// El programa que se quitaba.
+    pub(crate) fn program(&self) -> &str {
+        &self.sheet.program
+    }
+
     fn fill(&mut self, p: &Platform, found: Vec<(Target, Vec<(FsEntry, bool)>)>) -> io::Result<()> {
         let (mut count, mut room) = (0usize, MAX_COPY);
         for (target, files) in found {
@@ -171,8 +187,13 @@ impl Net {
     /// Devuelve a su sitio lo que falte. Con `last` el desinstalador ya ha acabado y la red se quita.
     /// Da las carpetas y claves que han vuelto, y si ya no hay red.
     pub(crate) fn pull(&self, p: &Platform, last: bool) -> (Vec<Target>, bool) {
+        self.bring(p, last, PAUSES)
+    }
+
+    /// `pauses`: cuántas veces puede esperar a que Windows suelte algo.
+    fn bring(&self, p: &Platform, last: bool, mut pauses: usize) -> (Vec<Target>, bool) {
         let mut back = Vec::new();
-        let (mut all, mut pauses) = (true, PAUSES);
+        let mut all = true;
         for folder in &self.sheet.folders {
             let mut gone: Vec<&File> = folder.files.iter().filter(|f| p.fs.missing(&f.path)).collect();
             if !gone.iter().any(|f| f.yours) {
@@ -267,14 +288,16 @@ fn lost(path: &str, now: Option<&RegTree>, then: &RegTree) -> bool {
 }
 
 /// Recoge las redes de un Raíz que se cerró a la mitad: lo que falte vuelve a su sitio. Da las que
-/// siguen puestas: si son de hace un momento, su desinstalador puede no haber acabado; si no, es que
-/// algo no ha podido volver.
+/// siguen puestas, de la más vieja a la más nueva: si son de hace un momento, su desinstalador puede
+/// no haber acabado; si no, es que algo no ha podido volver.
 pub(crate) fn recover(p: &Platform) -> Vec<Net> {
     let mut left = Vec::new();
-    let nets: Vec<_> = base(p).map(|d| p.fs.list_dir(&d)).unwrap_or_default().into_iter().filter(|e| e.is_dir && !e.is_link && p.fs.is_trusted(&e.path)).collect();
+    let mut nets: Vec<_> = base(p).map(|d| p.fs.list_dir(&d)).unwrap_or_default().into_iter().filter(|e| e.is_dir && !e.is_link && p.fs.is_trusted(&e.path)).collect();
     if nets.is_empty() {
         return left;
     }
+    // La última primero: si hay dos del mismo, tiene lo más nuevo. El nombre empieza por la hora.
+    nets.sort_by(|a, b| b.name.cmp(&a.name));
     // La de otro Raíz que sigue abierto está en uso.
     let me = std::process::id();
     let open: Vec<u32> = p.sys.processes().into_iter().filter(|x| x.pid != me && x.name.to_lowercase().starts_with("raiz")).map(|x| x.pid).collect();
@@ -284,20 +307,25 @@ pub(crate) fn recover(p: &Platform) -> Vec<Net> {
             continue;
         }
         let last = NaiveDateTime::parse_from_str(stamp, STAMP).map_or(true, |t| (Utc::now() - t.and_utc()).num_seconds().abs() > FRESH);
-        let sheet = p.fs.read_file(&winpath::join(&e.path, SHEET), 256 << 20).and_then(|d| serde_json::from_slice(&d).ok());
+        let note = winpath::join(&e.path, SHEET);
+        let sheet = p.fs.read_file(&note, 256 << 20).and_then(|d| serde_json::from_slice(&d).ok());
         let net = Net { dir: e.path, sheet: Sheet::default() };
         match sheet {
             Some(sheet) => {
                 let net = Net { sheet, ..net };
-                let (_, gone) = net.pull(p, last);
+                // Con una de hace horas nadie acaba de borrar nada: no se hace esperar a la ventana.
+                let (_, gone) = net.bring(p, last, if last { 0 } else { PAUSES });
                 if !gone {
                     left.push(net);
                 }
             }
             // Sin apunte no se llegó a abrir ningún desinstalador.
-            None => net.remove(p),
+            None if p.fs.missing(&note) => net.remove(p),
+            // Lo hay y ahora no se puede leer: otra vez será.
+            None => {}
         }
     }
+    left.reverse();
     left
 }
 
@@ -354,9 +382,17 @@ mod tests {
             Engine::new(Platform { reg: self.reg.clone(), fs: self.fs.clone(), sys, env: Arc::new(dirs.env_map()), dirs, demo: false })
         }
 
-        /// Acaba el desinstalador al que ya no se esperaba.
-        fn ends(&self) {
-            self.sys.lock().unwrap().close();
+        /// Acaba un desinstalador al que ya no se esperaba. `i`: cuál de los que siguen, si hay varios.
+        fn ends(&self, i: usize) {
+            let job = self.sys.lock().unwrap().open.lock().unwrap().remove(i);
+            job.0.unwrap()();
+        }
+
+        /// Pasan unos días sin abrir Raíz.
+        fn ages(&self) {
+            for (i, net) in self.fs.list_dir(r"C:\ProgramData\Raiz\red").into_iter().enumerate() {
+                self.fs.rename(&net.path, &format!(r"C:\ProgramData\Raiz\red\20260101-10101{i}-000-7")).unwrap();
+            }
         }
 
         fn text(&self, path: &str) -> Option<String> {
@@ -433,16 +469,30 @@ mod tests {
         pc.fs.add_file(r"C:\Program Files (x86)\WinSCP\unins000.exe", 1, SystemTime::now());
         pc.reg.set_value(Hive::CurrentUser, site, &RegValue::sz("HostName", "example.com")).unwrap();
         pc.reg.set_value(Hive::CurrentUser, r"Software\Martin Prikryl\WinSCP 2\DragExt", &RegValue::dword("DDExtEnabled", 1)).unwrap();
+        let winscp = |e: &Engine| e.programs().into_iter().find(|p| p.name.starts_with("WinSCP")).unwrap();
         let run = |job: fn(&MemRegistry)| {
             let e = pc.raiz(move |_, reg| job(reg));
-            let prog = e.programs().into_iter().find(|p| p.name.starts_with("WinSCP")).unwrap();
-            e.run_uninstaller(&prog, true, false, &AtomicBool::new(false)).unwrap();
+            e.run_uninstaller(&winscp(&e), true, false, &AtomicBool::new(false)).unwrap();
             assert_eq!(nets(&e), 0);
         };
         run(|reg| reg.delete_key_tree(Hive::CurrentUser, r"Software\Martin Prikryl\WinSCP 2\DragExt").unwrap());
         assert!(!pc.reg.key_exists(Hive::CurrentUser, r"Software\Martin Prikryl\WinSCP 2\DragExt"), "eso es del programa");
         run(|reg| reg.delete_key_tree(Hive::CurrentUser, r"Software\Martin Prikryl").unwrap());
         assert_eq!(pc.reg.string(Hive::CurrentUser, site, "HostName").as_deref(), Some("example.com"));
+        // Dos veces el mismo, y entre una y otra ha cambiado: vuelve lo último, acabe quien acabe antes.
+        let e = pc.raiz(|_, _| {});
+        pc.sys.lock().unwrap().left.store(true, Ordering::Relaxed);
+        for host in ["uno.example", "dos.example"] {
+            pc.reg.set_value(Hive::CurrentUser, site, &RegValue::sz("HostName", host)).unwrap();
+            e.run_uninstaller(&winscp(&e), true, false, &AtomicBool::new(false)).unwrap();
+        }
+        for left in [2, 0] {
+            assert_eq!(nets(&e), 2);
+            pc.reg.delete_key_tree(Hive::CurrentUser, r"Software\Martin Prikryl").unwrap();
+            pc.ends(0);
+            assert_eq!(pc.reg.string(Hive::CurrentUser, site, "HostName").as_deref(), Some("dos.example"));
+            assert_eq!(nets(&e), left);
+        }
     }
 
     /// Se abre su desinstalador y se deja de esperarlo («Ya terminó») con él trabajando.
@@ -479,7 +529,7 @@ mod tests {
         let r = e.scan(&prog, &anchors, ScanMode::AfterUninstall, &|_| {});
         assert_eq!(r.put_back().map(|i| i.location()).collect::<Vec<_>>(), [DATA]);
         pc.fs.remove_dir_all(DATA).unwrap();
-        pc.ends();
+        pc.ends(0);
         assert_eq!(pc.text(NOTE).as_deref(), Some("la lista de la compra"), "tenía otro nombre en la red");
         assert!(nets(&e) == 0 && !e.unfinished());
         e.finish(Duration::from_secs(999));
@@ -502,9 +552,11 @@ mod tests {
         // Se cerró: lo que falta vuelve, y la que se quedó sin apuntar se tira. Pero es de hace un
         // momento: su desinstalador puede seguir trabajando.
         pc.fs.create_dir_all(r"C:\ProgramData\Raiz\red\20261226-101010-000-7").unwrap();
+        pc.fs.add_file(r"C:\ProgramData\Raiz\red\20261226-101010-000-9\red.json", 9, SystemTime::now());
         let fresh = recover(&e.p);
         assert_eq!(pc.text(NOTE).as_deref(), Some("la lista de la compra"));
-        assert!(fresh.len() == 1 && nets(&e) == 1);
+        assert!(fresh.len() == 1 && nets(&e) == 2, "la que no se entiende no se tira");
+        pc.fs.remove_dir_all(r"C:\ProgramData\Raiz\red\20261226-101010-000-9").unwrap();
         pc.fs.remove_dir_all(DATA).unwrap();
         fresh[0].pull(&e.p, true);
         assert!(pc.fs.exists(NOTE) && nets(&e) == 0);
@@ -517,8 +569,7 @@ mod tests {
         let e = pc.raiz(takes_all);
         leave(&pc, &e);
         pc.fs.remove_dir_all(DATA).unwrap();
-        let mine = e.p.fs.list_dir(&base(&e.p).unwrap())[0].path.clone();
-        pc.fs.rename(&mine, r"C:\ProgramData\Raiz\red\20260101-101010-000-7").unwrap();
+        pc.ages();
         // Algo ocupa su sitio: la red espera a que se quite.
         let backup = winpath::parent(NOTE).unwrap();
         pc.fs.add_file(&backup, 3, SystemTime::now());
@@ -548,7 +599,7 @@ mod tests {
                 recover(&e.p);
                 assert_eq!(pc.text(DOCS).as_deref(), Some("querida Ana"));
                 pc.fs.remove_file(DOCS).unwrap();
-                pc.ends();
+                pc.ends(0);
                 assert_eq!(pc.text(DOCS).as_deref(), Some("querida Ana"));
             }
             recover(&e.p);
@@ -572,25 +623,59 @@ mod tests {
         assert!(recover(&e.p).is_empty() && nets(&e) == 0 && !pc.fs.exists(DATA));
     }
 
-    /// Se deja de esperar y se vuelve a quitar: cada vez tiene su red, y la primera no se lleva la segunda.
+    /// Se deja de esperar y se vuelve a quitar. Entre una vez y otra la nota ha cambiado: vuelve la
+    /// última, acabe quien acabe antes y también si Raíz se cierra de golpe con las dos redes puestas.
     #[test]
     fn dos_veces_el_mismo() {
+        for first in [Some(0), Some(1), None] {
+            let pc = pc();
+            let e = pc.raiz(|_, _| {});
+            let last = || {
+                assert_eq!(pc.text(NOTE).as_deref(), Some("otra lista"));
+                assert_eq!(pc.text(&format!(r"{DATA}\session.xml")).as_deref(), Some("<nota/>"));
+                pc.fs.remove_dir_all(DATA).unwrap();
+            };
+            leave(&pc, &e);
+            pc.fs.remove_file(NOTE).unwrap();
+            pc.fs.add_file_bytes(NOTE, b"otra lista".to_vec(), SystemTime::now());
+            leave(&pc, &e);
+            last();
+            if let Some(i) = first {
+                pc.ends(i);
+                last();
+                assert!(nets(&e) == 2 && e.unfinished(), "uno sigue trabajando");
+                pc.ends(0);
+            } else {
+                assert_eq!(recover(&e.p).len(), 2, "son de hace un momento");
+                last();
+                pc.ages();
+                assert!(recover(&e.p).is_empty());
+            }
+            last();
+            assert_eq!(nets(&e), 0);
+        }
+    }
+
+    /// Raíz se cerró de golpe, se abre y se vuelve a quitar lo mismo: la red de antes cuenta como otra
+    /// más, pero no se espera a quien no se sabe si sigue trabajando.
+    #[test]
+    fn otra_vez_despues_de_abrir() {
         let pc = pc();
         let e = pc.raiz(|_, _| {});
         leave(&pc, &e);
-        // Entre una vez y otra la nota ha cambiado: vuelve la última.
+        let e = pc.raiz(|_, _| {});
+        let late = e.recover().unwrap();
+        assert!(!e.unfinished());
         pc.fs.remove_file(NOTE).unwrap();
         pc.fs.add_file_bytes(NOTE, b"otra lista".to_vec(), SystemTime::now());
         leave(&pc, &e);
         pc.fs.remove_dir_all(DATA).unwrap();
-        let first = pc.sys.lock().unwrap().open.lock().unwrap().remove(0);
-        first.0.unwrap()();
-        assert_eq!(pc.text(NOTE).as_deref(), Some("otra lista"));
-        assert!(nets(&e) == 1 && e.unfinished());
+        pc.ends(0);
+        assert!(nets(&e) == 2 && !e.unfinished());
         pc.fs.remove_dir_all(DATA).unwrap();
-        pc.ends();
+        late();
         assert_eq!(pc.text(NOTE).as_deref(), Some("otra lista"));
-        assert!(nets(&e) == 0 && !e.unfinished());
+        assert_eq!(nets(&e), 0);
     }
 
     /// El segundo acaba antes que el primero, en silencio o con sus ventanas: la red del primero sigue
@@ -603,9 +688,9 @@ mod tests {
             let (prog, _) = leave(&pc, &e);
             pc.sys.lock().unwrap().left.store(false, Ordering::Relaxed);
             assert!(matches!(e.run_uninstaller(&prog, silent, false, &AtomicBool::new(false)).unwrap(), UninstallOutcome::Finished { .. }));
-            assert!(nets(&e) == 1 && e.unfinished());
+            assert!(nets(&e) == 1 + usize::from(silent) && e.unfinished());
             pc.fs.remove_dir_all(DATA).unwrap();
-            pc.ends();
+            pc.ends(0);
             assert_eq!(pc.text(NOTE).as_deref(), Some("la lista de la compra"));
             assert!(nets(&e) == 0 && !e.unfinished());
         }

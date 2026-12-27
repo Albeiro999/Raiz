@@ -600,7 +600,7 @@ fn la_red_aguanta_cualquier_corte() {
             arm(&w, n, cut);
             // Sin red no se abre el desinstalador. Con ella, se lo lleva todo: antes de que se deje de
             // esperar y después.
-            if let Ok(net) = crate::rescue::cast(&w.p, &items, &[], false) {
+            if let Ok(net) = crate::rescue::cast(&w.p, "", &items, &[], false) {
                 let net = net.expect("hay partidas");
                 for last in [false, true] {
                     let _ = w.fs.remove_dir_all(&foo);

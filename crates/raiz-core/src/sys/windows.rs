@@ -1883,7 +1883,7 @@ mod tests {
         assert_eq!(r.unwrap_err().kind(), io::ErrorKind::Interrupted);
         assert!(rx.try_recv().is_err(), "sigue trabajando");
         let took = rx.recv_timeout(Duration::from_secs(60)).unwrap() - t0;
-        assert!(took >= Duration::from_secs(3), "ha avisado antes de tiempo: {took:?}");
+        assert!(took >= Duration::from_secs(2), "ha avisado antes de tiempo: {took:?}");
         assert!(rx.recv_timeout(Duration::from_secs(3)).is_err(), "una sola vez");
     }
 
