@@ -719,10 +719,12 @@ impl RaizApp {
     fn layer_row(&self, ui: &Ui, rect: Rect, what: Slice, g: &Ground, lit: bool, p: &Palette) -> Response {
         let lang = self.lang;
         let layer = g.strata.iter().find(|s| what == Slice::Layer(s.layer));
+        let alarm = if what == Slice::Free { strata::alarm(g.drive.free as f32 / g.drive.total.max(1) as f32) } else { 0.0 };
         let (name, bytes, hint) = match (what, layer) {
             (Slice::Layer(l), Some(s)) => (layer_label(lang, g, l), s.bytes, self.layer_hint(s)),
             (Slice::Pending, _) => (lang.pick("Por mirar", "Not measured yet"), g.pending, String::new()),
-            _ => (lang.pick("Libre", "Free"), g.drive.free, String::new()),
+            // Desde que queda la décima parte, como en Inicio.
+            _ => (lang.pick("Libre", "Free"), g.drive.free, if alarm >= 0.4 { lang.pick("Casi lleno", "Almost full").into() } else { String::new() }),
         };
         let button = layer.is_some();
         let resp = ui.interact(rect.shrink2(vec2(0.0, 1.0)), ui.scope_id().with(("capa", what)), if button { Sense::click() } else { Sense::hover() });
@@ -735,24 +737,25 @@ impl RaizApp {
         let t = ui.ctx().animate_bool_with_time(resp.id, button && (lit || resp.hovered() || resp.has_focus()), ui.style().animation_time);
         let tone = what.tone(p.dark);
         let color = match what {
-            Slice::Free => p.accent,
+            Slice::Free => p.accent.lerp_to_gamma(p.danger, alarm),
             Slice::Pending => p.faint,
             Slice::Layer(_) => tone.stone,
         };
+        let loud = |c: egui::Color32| c.lerp_to_gamma(p.danger, alarm);
         let body = rect.shrink2(vec2(0.0, 2.0));
         painter.rect_filled(body, 10, p.card_hover.gamma_multiply(t));
         painter.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.top() + 6.0), pos2(rect.left() + 5.0, rect.bottom() - 6.0)), 2, color);
         let two = rect.height() >= TWO_LINES;
         let (x0, x1) = (rect.left() + 18.0, rect.right() - 10.0);
         let y = rect.center().y - if two { 9.5 } else { 0.0 };
-        let big = kit::galley(painter, size, theme::strong(15.0), p.text);
+        let big = kit::galley(painter, size, theme::strong(15.0), loud(p.text));
         let small = kit::galley(painter, share, theme::body(13.0), p.dim);
         let mut right = x1 - big.size().x;
-        painter.galley(pos2(right, y - big.size().y / 2.0), big, p.text);
+        painter.galley(pos2(right, y - big.size().y / 2.0), big, loud(p.text));
         if two {
             let w = small.size().x;
             painter.galley(pos2(x1 - w, y + 19.5 - small.size().y / 2.0), small, p.dim);
-            kit::text_fit(painter, pos2(x0, y + 19.5), Align2::LEFT_CENTER, &hint, theme::body(13.0), p.dim, x1 - w - x0 - 12.0);
+            kit::text_fit(painter, pos2(x0, y + 19.5), Align2::LEFT_CENTER, &hint, theme::body(13.0), loud(p.dim), x1 - w - x0 - 12.0);
         } else if rect.width() > 330.0 {
             right -= 48.0;
             painter.galley(pos2(right + 38.0 - small.size().x, y - small.size().y / 2.0), small, p.dim);
@@ -967,11 +970,21 @@ fn sign(painter: &Painter, r: Rect, name: &str, sizes: &[String], icon: Option<O
     let big = (small * 0.105).clamp(12.5, 19.0);
     let whole = [big, 14.0, 12.5, 11.5].into_iter().find(|f| *f <= big && widest(*f) <= room.x);
     let font = whole.unwrap_or(12.5);
-    let mut job = LayoutJob::simple(kit::truncate_chars(name, 80), theme::strong(font), s.text, room.x);
-    job.wrap.max_rows = if whole.is_some() && room.y > font * 4.6 { 2 } else { 1 };
-    job.wrap.break_anywhere = job.wrap.max_rows == 1;
-    job.halign = Align::Center;
-    let g = painter.layout_job(job);
+    let lay = |rows: usize| {
+        let mut job = LayoutJob::simple(kit::truncate_chars(name, 80), theme::strong(font), s.text, room.x);
+        job.wrap.max_rows = rows;
+        job.wrap.break_anywhere = rows == 1;
+        job.halign = Align::Center;
+        painter.layout_job(job)
+    };
+    let mut g = lay(if whole.is_some() && room.y > font * 4.6 { 2 } else { 1 });
+    // Mejor el nombre entero que cortado y con su tamaño.
+    if g.elided && whole.is_some() {
+        let two = lay(2);
+        if !two.elided && two.size().y <= room.y {
+            g = two;
+        }
+    }
     let quiet = strata::quiet(s);
     let under = sizes.iter().map(|t| kit::galley(painter, t.as_str(), theme::body((font * 0.9).max(11.5)), quiet)).find(|u| u.size().x <= room.x && g.size().y + u.size().y <= room.y);
     let pic = if icon.is_some() && small >= 96.0 { (small * 0.2).clamp(24.0, 44.0) } else { 0.0 };
