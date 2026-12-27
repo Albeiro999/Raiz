@@ -289,7 +289,8 @@ impl RaizApp {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             kit::title(ui, lang.pick("Guardado por si acaso", "Kept just in case"), 18.0);
-            kit::dim(ui, lang.fill("Ocupa {} hasta que lo vacíes. Si algo dejó de funcionar, devuélvelo a su sitio. Lo que quitó el desinstalador de cada programa no está aquí: eso hay que instalarlo otra vez.", "It takes up {} until you empty it. If something stopped working, put it back. What each program's own uninstaller removed is not here: that has to be installed again.", &[&fmt_size(lang, bytes)]));
+            let size = if bytes > 0 { lang.fill("Ocupa {} hasta que lo vacíes.", "It takes up {} until you empty it.", &[&fmt_size(lang, bytes)]) } else { lang.pick("Son solo ajustes: apenas ocupan.", "It's only settings: they take up next to nothing.").into() };
+            kit::dim(ui, format!("{size} {}", lang.pick("Si algo dejó de funcionar, devuélvelo a su sitio. Lo que quitó el desinstalador de cada programa no está aquí: eso hay que instalarlo otra vez.", "If something stopped working, put it back. What each program's own uninstaller removed is not here: that has to be installed again.")));
         });
         ui.add_space(6.0);
         ui.scope(|ui| {

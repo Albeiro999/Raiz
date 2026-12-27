@@ -166,3 +166,5 @@ Además de lo de siempre (motor en Linux con el Windows simulado, Windows estric
 - `e2e/disco.ps1`: el terreno de la máquina de GitHub: suma lo que Windows dice, cada cosa sembrada sale en su capa, se mide cuánto tarda y, con una medida de hace diez días, se dice justo lo que ha crecido.
 - `e2e/steam.ps1`: dos bibliotecas falsas con un juego, una carpeta sin dueño y sombreadores.
 - `e2e/otrodisco.ps1`: un juego de 3 GB en `D:` que se guarda sin gastar `C:` y vuelve con sus permisos; una partida que se lleva su desinstalador y vuelve siendo el mismo archivo; y dos discos de mentira, uno que cambia de letra y se desenchufa y otro en exFAT.
+- `e2e/sitio.ps1`: ocho programas en `D:`, cada uno con una razón para salir marcado, sin marcar o no salir, más algo guardado y algo en la papelera. Se comprueba qué propone `raiz-cli room`, que solo mira, y que al quitar lo marcado `D:` queda con los bytes prometidos. Y una vez el disco de Windows, para leer qué dice de un equipo de verdad.
+- `cargo test -- --ignored vaciar_la_de_un_disco`: se vacía la papelera de `D:` y la de `C:` no cambia. Solo en GitHub.
