@@ -1,4 +1,5 @@
 # Preguntas a un Windows de verdad mientras se programa la 1.1. Se quita cuando estén contestadas.
+# Lo que se devuelve, ¿vuelve con los permisos que tenía?
 $ErrorActionPreference = 'Continue'
 
 Add-Type -TypeDefinition @'
@@ -23,51 +24,79 @@ public static class S {
 
 Write-Host (Get-CimInstance Win32_OperatingSystem | ForEach-Object { "$($_.Caption) $($_.Version)" })
 $privada = "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+$caja = "$env:ProgramData\RaizSonda"
 function Permisos($path) { (Get-Acl -LiteralPath $path).GetSecurityDescriptorSddlForm("Access") }
-function Dice($que, $raiz) {
-  Write-Host "--- $que"
-  foreach ($r in "", "\sub", "\sub\a.txt", "\suya", "\suya\b.txt", "\sola") { if (Test-Path -LiteralPath "$raiz$r") { Write-Host ("   {0,-14} {1}" -f ($r ? $r : "(ella)"), (Permisos "$raiz$r")) } }
+function Foto($raiz) {
+  $f = [ordered]@{}
+  foreach ($r in "", "\sub", "\sub\a.txt", "\suya", "\suya\b.txt", "\sola", "\sola\c.txt") { if (Test-Path -LiteralPath "$raiz$r") { $f[$r ? $r : "(ella)"] = Permisos "$raiz$r" } }
+  $f
+}
+function Dice($f) { foreach ($k in $f.Keys) { Write-Host ("     {0,-14} {1}" -f $k, $f[$k]) } }
+function Compara($que, $antes, $ahora) {
+  $mal = @($antes.Keys | Where-Object { $antes[$_] -cne $ahora[$_] })
+  if ($mal) { Write-Host "   CAMBIA $que"; foreach ($k in $mal) { Write-Host ("     {0,-14} {1}" -f $k, $ahora[$k]) } } else { Write-Host "   IGUAL  $que" }
+}
+function Cierra { [S]::Set($caja, $privada, 0x80000004L) }
+function Propios($path) {
+  $p = "D:" + -join ([regex]::Matches((Permisos $path), '\([^()]*\)').Value | Where-Object { $_ -notmatch '^\(\w+;[A-Z]*ID' })
+  if ($p -eq "D:") { "D:AI" } else { $p }
 }
 
-foreach ($sitio in @(@("$env:ProgramData\RaizSonda", "$env:APPDATA\RaizSondaSuya"), @("D:\RaizSonda", "D:\RaizSondaSuya"))) {
-  $caja, $suya = $sitio
-  Write-Host "`n=================== $suya -> $caja"
-  [S]::Make($caja, $privada)
+[S]::Make($caja, $privada)
+Write-Host "la caja recién creada:      $(Permisos $caja)"
+Cierra
+Write-Host "la caja, puesta otra vez:   $(Permisos $caja)"
+New-Item -ItemType Directory "$caja\quarantine\vieja\files\1", "$caja\red\vieja" -Force | Out-Null
+[S]::Make("$caja\quarantine\nueva", $privada); New-Item -ItemType Directory "$caja\quarantine\nueva\files\1" -Force | Out-Null
+[S]::Make("$caja\red\nueva", $privada)
+Write-Host "una de dentro, de la 1.0:   $(Permisos "$caja\quarantine\vieja")"
+Write-Host "una de dentro, sellada:     $(Permisos "$caja\quarantine\nueva")"
+
+foreach ($suya in "$env:ProgramFiles\RaizSondaSuya", "$env:ProgramData\RaizSondaSuya", "C:\RaizSondaSuya", "$env:APPDATA\RaizSondaSuya") {
+  Write-Host "`n=================== $suya"
   New-Item -ItemType Directory -Force "$suya\sub", "$suya\suya", "$suya\sola" | Out-Null
-  Set-Content "$suya\sub\a.txt" "a"; Set-Content "$suya\suya\b.txt" "b"
-  # Una con un permiso propio y otra que no hereda.
+  Set-Content "$suya\sub\a.txt" "a"; Set-Content "$suya\suya\b.txt" "b"; Set-Content "$suya\sola\c.txt" "c"
   icacls "$suya\suya" /grant "*S-1-5-32-546:(OI)(CI)R" | Out-Null
   icacls "$suya\sola" /inheritance:r /grant "*S-1-5-32-546:(OI)(CI)F" /grant "*S-1-5-32-544:(OI)(CI)F" | Out-Null
-  Dice "como estaba" $suya
-  [S]::Move($suya, "$caja\1")
-  Dice "recién guardada" "$caja\1"
-  [S]::Set($caja, $privada, 0x80000004L)
-  Dice "después de volver a poner los mismos permisos a la caja" "$caja\1"
-  [S]::Move("$caja\1", $suya)
-  Dice "devuelta" $suya
-  [S]::Move($suya, "$caja\1")
-  # Alguien entra con «Continuar» y Raíz los devuelve.
-  icacls $caja /grant "*S-1-5-32-546:(OI)(CI)R" | Out-Null
-  Dice "alguien abrió la caja" "$caja\1"
-  [S]::Set($caja, $privada, 0x80000004L)
-  Dice "y Raíz la cerró" "$caja\1"
-  [S]::Move("$caja\1", $suya)
-  Dice "devuelta" $suya
-  # El arreglo: sus permisos propios y los que hereda del sitio en el que está.
-  $propios = "D:" + -join ([regex]::Matches((Permisos $suya), '\([^()]*\)').Value | Where-Object { $_ -notmatch '^\(\w+;[A-Z]*ID' })
-  Write-Host "   propios de ella: $propios"
-  [S]::Set($suya, $(if ($propios -eq "D:") { "D:AI" } else { $propios }), 0x20000004L)
-  Dice "arreglada" $suya
-  Remove-Item -LiteralPath $suya, $caja -Recurse -Force
+  $antes = Foto $suya
+  Dice $antes
+  # La red: otro nombre del mismo archivo, con el archivo en su sitio.
+  New-Item -ItemType HardLink -Path "$caja\red\nueva\1" -Target "$suya\sub\a.txt" | Out-Null
+  Cierra; Compara "un archivo en su sitio, con la red sellada" $antes (Foto $suya)
+  Remove-Item "$caja\red\nueva\1"
+  # La caja nueva, sellada.
+  $sitio = "$caja\quarantine\nueva\files\1\x"
+  [S]::Move($suya, $sitio); Cierra; [S]::Move($sitio, $suya)
+  Compara "devuelta de una carpeta sellada" $antes (Foto $suya)
+  # Alguien entró en la sellada con «Continuar» y Raíz la vuelve a cerrar.
+  [S]::Move($suya, $sitio)
+  icacls "$caja\quarantine\nueva" /grant "*S-1-5-32-545:(OI)(CI)F" | Out-Null
+  [S]::Set("$caja\quarantine\nueva", $privada, 0x80000004L)
+  [S]::Move($sitio, $suya)
+  Compara "devuelta de una sellada que alguien abrió" $antes (Foto $suya)
+  [S]::Set($suya, (Propios $suya), 0x20000004L)
+  Compara "  y arreglada" $antes (Foto $suya)
+  # La red de la 1.0.
+  New-Item -ItemType HardLink -Path "$caja\red\vieja\1" -Target "$suya\sub\a.txt" | Out-Null
+  Cierra; Compara "un archivo en su sitio, con la red de la 1.0" $antes (Foto $suya)
+  Remove-Item "$caja\red\vieja\1"
+  # La caja de la 1.0.
+  $sitio = "$caja\quarantine\vieja\files\1\x"
+  [S]::Move($suya, $sitio); Compara "recién guardada en la de la 1.0" $antes (Foto $sitio)
+  Cierra; [S]::Move($sitio, $suya)
+  Compara "devuelta de la 1.0" $antes (Foto $suya)
+  [S]::Set($suya, (Propios $suya), 0x20000004L)
+  Compara "  y arreglada" $antes (Foto $suya)
+  Remove-Item -LiteralPath $suya -Recurse -Force
 }
 
-# Lo mismo con un archivo suelto.
-$caja = "$env:ProgramData\RaizSonda"; $f = "$env:APPDATA\raiz-sonda.txt"
-[S]::Make($caja, $privada); Set-Content $f "x"
-Write-Host "`n=================== $f"; Write-Host "   $(Permisos $f)"
-[S]::Move($f, "$caja\1.txt"); [S]::Set($caja, $privada, 0x80000004L); [S]::Move("$caja\1.txt", $f)
-Write-Host "   $(Permisos $f)"
-[S]::Set($f, "D:AI", 0x20000004L)
-Write-Host "   $(Permisos $f)"
+# ¿Y un archivo suelto?
+Write-Host "`n=================== un archivo suelto en Archivos de programa"
+$f = "$env:ProgramFiles\raiz-sonda.txt"; $sitio = "$caja\quarantine\vieja\files\1\x.txt"
+Set-Content $f "x"; Write-Host "   $(Permisos $f)"
+[S]::Move($f, $sitio); Cierra; [S]::Move($sitio, $f)
+Write-Host "   devuelto:  $(Permisos $f)"
+[S]::Set($f, (Propios $f), 0x20000004L)
+Write-Host "   arreglado: $(Permisos $f)"
 Remove-Item -LiteralPath $f, $caja -Recurse -Force
 exit 0
