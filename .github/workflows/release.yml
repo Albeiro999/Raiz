@@ -85,9 +85,11 @@ jobs:
           Compress-Archive -Path $carpeta -DestinationPath dist\Raiz-portable.zip
           $sumas = Get-Item dist\Raiz-instalador.exe, dist\Raiz-portable.zip | ForEach-Object { "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)`n" }
           Set-Content -Path dist\SHA256SUMS.txt -Value ($sumas -join "") -NoNewline -Encoding utf8NoBOM
-      # La firma queda en un registro público: solo para lo que se publica.
+      # La firma queda en un registro público: solo para lo que se publica, así que el ensayo no la prueba.
+      # Si ese servicio falla se publica igual: es una comprobación más, y se puede firmar después.
       - name: Procedencia firmada
         if: github.event_name == 'push' && github.ref_type == 'tag'
+        continue-on-error: true
         uses: actions/attest-build-provenance@v3
         with:
           subject-path: dist/*
