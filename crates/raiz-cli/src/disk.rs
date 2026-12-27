@@ -1,0 +1,261 @@
+//! `raiz-cli disk`: en qué se va un disco.
+
+use std::io::IsTerminal;
+
+use anyhow::{Result, bail};
+use raiz_core::disk::Ground;
+use raiz_core::model::Drive;
+use raiz_core::text::{self, Lang};
+use serde_json::json;
+
+use crate::Ctx;
+use crate::fmt::{pad, truncate};
+
+/// Lo que se enseña de cada capa.
+const BIGGEST: usize = 5;
+const BAR: u64 = 20;
+/// La primera columna: el nombre de cada capa.
+const NAME: usize = 31;
+
+/// `C`, `c:` y `C:\` son la misma.
+fn letter(unit: &str) -> String {
+    unit.trim().trim_end_matches(['\\', '/']).trim_end_matches(':').to_uppercase()
+}
+
+/// La pedida o, sin pedir ninguna, la de Windows.
+fn pick(lang: Lang, mut drives: Vec<Drive>, wanted: Option<&str>) -> Result<Drive> {
+    if drives.is_empty() {
+        bail!("{}", lang.pick("No se ha encontrado ningún disco.", "No drive was found."));
+    }
+    let Some(wanted) = wanted else { return Ok(drives.swap_remove(0)) };
+    match drives.iter().position(|d| letter(&d.root) == letter(wanted)) {
+        Some(i) => Ok(drives.swap_remove(i)),
+        None => {
+            let there = drives.iter().map(|d| d.root.trim_end_matches('\\')).collect::<Vec<_>>().join(", ");
+            bail!("{}", lang.fill("No hay ningún disco «{}». Los que hay: {}.", "There is no drive “{}”. These are the ones there are: {}.", &[&wanted, &there]))
+        }
+    }
+}
+
+pub(crate) fn cmd_disk(cx: &Ctx, unit: Option<&str>, json: bool) -> Result<()> {
+    let e = &cx.engine;
+    let drive = pick(cx.lang, e.drives(), unit)?;
+    let mut programs = e.programs();
+    programs.extend(e.store_programs());
+    cx.watch_ctrlc();
+    // Puede llevar minutos: se ve por dónde va.
+    let (lang, live) = (cx.lang, !json && std::io::stderr().is_terminal());
+    let show = |done: u64| {
+        if live {
+            eprint!("\r{} {done} % ", lang.pick("Midiendo…", "Measuring…"));
+        }
+    };
+    show(0);
+    let ground = e.ground(&drive, &programs, &cx.cancel, &|g| show(measured(&g)));
+    if live {
+        eprint!("\r{:40}\r", "");
+    }
+    let Some(ground) = ground else { return Err(cx.cancelled()) };
+    if json {
+        return cx.json(&json!(ground));
+    }
+    for line in draw(lang, &ground, e.p.sys.is_elevated()) {
+        cx.say(&line);
+    }
+    Ok(())
+}
+
+fn used(d: &Drive) -> u64 {
+    d.total.saturating_sub(d.free)
+}
+
+/// Cuántas partes de `of` son de `bytes`, hacia abajo y sin pasarse.
+fn parts(bytes: u64, of: u64, parts: u64) -> u64 {
+    if of == 0 { 0 } else { (u128::from(bytes.min(of)) * u128::from(parts) / u128::from(of)) as u64 }
+}
+
+/// El tanto por ciento de lo ocupado que ya se ha mirado.
+fn measured(g: &Ground) -> u64 {
+    let used = used(&g.drive);
+    parts(used.saturating_sub(g.pending), used, 100)
+}
+
+fn draw(lang: Lang, g: &Ground, elevated: bool) -> Vec<String> {
+    let size = |b: u64| text::fmt_size(lang, b);
+    let d = &g.drive;
+    let used = used(d);
+    let unit = d.root.trim_end_matches('\\');
+    let name = if d.label.trim().is_empty() { unit.to_string() } else { format!("{unit} «{}»", truncate(&d.label, 40)) };
+    let mut out = vec![lang.fill("Disco {}: {} ocupados de {}, {} libres.", "Drive {}: {} used of {}, {} free.", &[&name, &size(used), &size(d.total), &size(d.free)])];
+    for s in &g.strata {
+        let cells = parts(s.bytes, used, BAR).max(u64::from(s.bytes > 0 && used > 0));
+        let share = match parts(s.bytes, used, 100) {
+            0 if s.bytes > 0 && used > 0 => "<1 %".to_string(),
+            n => format!("{n} %"),
+        };
+        out.push(String::new());
+        out.push(format!("{} {} {} {share:>5}", pad(text::layer_label(lang, s.layer), NAME), pad(&"█".repeat(cells as usize), BAR as usize), pad(&size(s.bytes), 9)));
+        for x in s.stones.iter().take(BIGGEST) {
+            // El nombre llega hasta donde acaba la barra: así los tamaños quedan en la misma columna.
+            let wide = NAME + BAR as usize - 1;
+            let line = format!("  {} {} {}", pad(&truncate(&text::stone_label(lang, x), wide), wide), pad(&size(x.bytes), 9), x.path);
+            out.push(line.trim_end().to_string());
+        }
+        let more = s.stones.len().saturating_sub(BIGGEST);
+        if more > 0 {
+            out.push(format!("  {}", lang.fill("y {} más", "and {} more", &[&lang.number(more as u64)])));
+        }
+    }
+    if g.unseen > 0 {
+        out.push(String::new());
+        out.push(if g.unseen == 1 {
+            lang.pick("1 carpeta no se deja leer: lo que ocupa cuenta en Windows.", "1 folder can't be read: what it takes up counts as Windows.").to_string()
+        } else {
+            lang.fill("{} carpetas no se dejan leer: lo que ocupan cuenta en Windows.", "{} folders can't be read: what they take up counts as Windows.", &[&lang.number(g.unseen as u64)])
+        });
+        if !elevated {
+            out.push(lang.pick("Si abres la consola como administrador, se ven más.", "If you open the console as administrator, you can see more.").to_string());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    use raiz_core::disk::{Layer, Stone, Stratum, What};
+    use raiz_core::engine::Engine;
+    use raiz_core::mem::NullSystem;
+
+    use super::*;
+    use crate::fmt::width;
+    use crate::tests::{cx, exec};
+
+    const GB: u64 = 1 << 30;
+
+    fn drive(root: &str, label: &str, total: u64, free: u64) -> Drive {
+        Drive { root: root.into(), label: label.into(), total, free }
+    }
+
+    /// La demo con los discos que se digan.
+    fn with_drives(drives: Vec<Drive>) -> Engine {
+        let mut p = Engine::demo().p.clone();
+        p.sys = Arc::new(NullSystem { drives, ..Default::default() });
+        Engine::new(p)
+    }
+
+    fn two() -> Engine {
+        with_drives(vec![drive(r"C:\", "Windows", 500 * GB, 200 * GB), drive(r"D:\", "", 100 * GB, 90 * GB)])
+    }
+
+    /// Lo que sale por la salida normal de `disk` en JSON, que no puede ser otra cosa.
+    fn json(e: &Engine, args: &[&str]) -> Ground {
+        let (r, out) = exec(e, Lang::Es, "", args);
+        r.unwrap();
+        serde_json::from_str(&out).unwrap_or_else(|err| panic!("{err}: {out}"))
+    }
+
+    #[test]
+    fn la_unidad_se_puede_escribir_de_cualquier_forma() {
+        let e = two();
+        for unit in ["C", "c", "c:", r"C:\", "C:/"] {
+            assert_eq!(json(&e, &["disk", unit, "--json"]).drive.root, r"C:\", "{unit}");
+        }
+        assert_eq!(json(&e, &["disk", "d:", "--json"]).drive.root, r"D:\");
+        // Sin decir cuál, el primero: el de Windows.
+        assert_eq!(json(&e, &["disk", "--json"]).drive.root, r"C:\");
+    }
+
+    #[test]
+    fn la_que_no_esta_y_la_falta_de_discos_se_dicen() {
+        let e = two();
+        for unit in ["E:", "", "Windows", r"C:\Windows"] {
+            let (r, out) = exec(&e, Lang::Es, "", &["disk", unit, "--json"]);
+            let err = r.unwrap_err().to_string();
+            assert!(err.contains("Los que hay: C:, D:.") && out.is_empty(), "{unit}: {err}{out}");
+        }
+        for (lang, said) in [(Lang::Es, "No se ha encontrado ningún disco."), (Lang::En, "No drive was found.")] {
+            let (r, out) = exec(&with_drives(Vec::new()), lang, "", &["disk"]);
+            assert!(r.unwrap_err().to_string() == said && out.is_empty());
+        }
+    }
+
+    #[test]
+    fn el_texto_empieza_por_el_disco_y_sigue_por_capas() {
+        let (r, out) = exec(&two(), Lang::Es, "", &["disk"]);
+        r.unwrap();
+        assert!(out.starts_with("Disco C: «Windows»: 300 GB ocupados de 500 GB, 200 GB libres."), "{out}");
+        assert!(out.contains("\nWindows ") && out.contains('█'), "{out}");
+        let (_, out) = exec(&two(), Lang::En, "", &["disk", "D"]);
+        assert!(out.starts_with("Drive D:: 10.0 GB used of 100 GB, 90.0 GB free."), "{out}");
+    }
+
+    #[test]
+    fn si_se_para_no_sale_nada() {
+        let e = two();
+        let (c, out) = cx(&e, Lang::Es, "");
+        c.cancel.store(true, Ordering::SeqCst);
+        let err = cmd_disk(&c, None, true).unwrap_err();
+        assert!(err.downcast_ref::<crate::Abort>().is_some() && out.text().is_empty());
+    }
+
+    fn stone(name: &str, path: &str, bytes: u64) -> Stone {
+        Stone { name: name.into(), path: path.into(), bytes, what: What::Folder, inside: Vec::new() }
+    }
+
+    fn ground(used: u64, strata: Vec<Stratum>) -> Ground {
+        Ground { drive: drive(r"C:\", "", used + GB, GB), strata, pending: 0, unseen: 0 }
+    }
+
+    fn layer(layer: Layer, bytes: u64) -> Stratum {
+        Stratum { layer, bytes, stones: Vec::new() }
+    }
+
+    #[test]
+    fn barras_y_tantos_por_ciento() {
+        let out = draw(Lang::Es, &ground(1000 * GB, vec![layer(Layer::Yours, 500 * GB), layer(Layer::Games, 1), layer(Layer::Windows, 1000 * GB)]), true);
+        let line = |name: &str| out.iter().find(|l| l.starts_with(name)).unwrap().clone();
+        let bar = |name: &str| line(name).matches('█').count();
+        assert_eq!((bar("Tus cosas"), bar("Juegos"), bar("Windows")), (10, 1, 20));
+        assert!(line("Tus cosas").ends_with(" 50 %") && line("Juegos").ends_with("<1 %") && line("Windows").ends_with("100 %"), "{out:?}");
+        // Un disco vacío, o cifras que no cuadran, no rompen nada.
+        assert_eq!(draw(Lang::Es, &ground(0, Vec::new()), true).len(), 1);
+        let odd = draw(Lang::Es, &ground(0, vec![layer(Layer::Other, 5)]), true);
+        assert!(!odd[2].contains('█') && odd[2].ends_with(" 0 %"), "{odd:?}");
+        let over = draw(Lang::Es, &ground(10, vec![layer(Layer::Other, u64::MAX)]), true);
+        assert!(over[2].matches('█').count() == 20 && over[2].ends_with("100 %"), "{over:?}");
+        assert_eq!(measured(&Ground { pending: 25, ..ground(100, Vec::new()) }), 75);
+        assert_eq!(measured(&ground(0, Vec::new())), 0);
+    }
+
+    #[test]
+    fn de_cada_capa_las_cinco_mayores_en_columnas() {
+        let names = ["corto".to_string(), "x".repeat(300), "游戏".repeat(60), "🎮 Juego\ncon salto".to_string(), "Ñandú".to_string(), "sexto".to_string(), "séptimo".to_string()];
+        let stones = names.iter().enumerate().map(|(i, n)| stone(n, &format!(r"C:\{i}"), (9 - i as u64) * GB)).collect();
+        let g = ground(100 * GB, vec![Stratum { layer: Layer::Games, bytes: 42 * GB, stones }]);
+        for (lang, more) in [(Lang::Es, "  y 2 más"), (Lang::En, "  and 2 more")] {
+            let out = draw(lang, &g, true);
+            let rows: Vec<&String> = out.iter().filter(|l| l.contains(r"C:\")).collect();
+            assert_eq!(rows.len(), 5);
+            assert!(out.iter().any(|l| l == more) && !out.join("").contains("sexto"), "{out:?}");
+            // Todas las rutas empiezan en la misma columna, y los tamaños de las capas en la suya.
+            let columns: Vec<usize> = rows.iter().map(|l| width(&l[..l.find(r"C:\").unwrap()])).collect();
+            assert!(columns.iter().all(|c| *c == columns[0]), "{columns:?}");
+            let top = &out[2];
+            assert_eq!(width(&top[..top.find("42").unwrap()]), width(&rows[0][..rows[0].find("9").unwrap()]), "{out:?}");
+            assert!(out.iter().all(|l| !l.contains('\n')));
+        }
+    }
+
+    #[test]
+    fn lo_que_no_se_deja_leer_se_dice_y_como_ver_mas() {
+        let g = Ground { unseen: 3, ..ground(GB, Vec::new()) };
+        let out = draw(Lang::Es, &g, false).join("\n");
+        assert!(out.contains("3 carpetas no se dejan leer: lo que ocupan cuenta en Windows.") && out.contains("administrador"), "{out}");
+        assert!(!draw(Lang::Es, &g, true).join("\n").contains("administrador"));
+        assert!(draw(Lang::En, &Ground { unseen: 1, ..g }, true).join("\n").contains("1 folder can't be read"));
+        assert!(!draw(Lang::Es, &ground(GB, Vec::new()), false).join("\n").contains("administrador"));
+    }
+}

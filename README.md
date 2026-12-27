@@ -112,6 +112,7 @@ Y además:
 
 ```text
 raiz-cli list                              programas instalados
+raiz-cli disk                              en qué se va el disco
 raiz-cli scan Firefox                      enseña sus restos, sin quitar nada
 raiz-cli uninstall Firefox --dry-run       lo que haría
 raiz-cli uninstall 7-Zip --silent --yes    desinstala sin preguntar

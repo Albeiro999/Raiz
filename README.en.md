@@ -112,6 +112,7 @@ Rather not install anything? Download **[Raiz-portable.zip](https://github.com/A
 
 ```text
 raiz-cli list                              installed programs
+raiz-cli disk                              what fills the disk
 raiz-cli scan Firefox                      show its leftovers, remove nothing
 raiz-cli uninstall Firefox --dry-run       what it would do
 raiz-cli uninstall 7-Zip --silent --yes    uninstall without asking
