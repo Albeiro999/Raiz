@@ -181,7 +181,8 @@ pub enum BatchMsg {
 pub enum QOp {
     Restored { id: String, name: String, result: Res<RestoreReport> },
     Deleted { id: String, name: String, result: Res<Emptied> },
-    AllDeleted(Res<Emptied>),
+    /// El segundo: lo borrado aunque alguna fallara.
+    AllDeleted(Res<Emptied>, Emptied),
 }
 
 pub enum OrphanMsg {
@@ -680,7 +681,7 @@ pub fn q_delete_all(engine: Engine, tx: Tx, ids: Vec<String>) {
                 }
             }
         }
-        tx.send(Msg::Quarantine(QOp::AllDeleted(err.map_or(Ok(total), Err))));
+        tx.send(Msg::Quarantine(QOp::AllDeleted(err.map_or(Ok(total), Err), total)));
         send_records(&engine, &tx);
         send_disk(&engine, &tx);
     });

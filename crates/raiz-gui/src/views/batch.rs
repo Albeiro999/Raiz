@@ -122,6 +122,8 @@ pub struct BatchState {
     pub finished: bool,
     permanent: bool,
     kept: Kept,
+    /// Lo borrado en los intentos de vaciar que van: si uno falla, lo que sí se borró cuenta.
+    tried: Emptied,
     /// De lo vaciado, lo que sigue en un disco que no está puesto: no se ha liberado.
     absent: u64,
     /// Creando antes el punto de restauración, o por qué no se pudo.
@@ -225,17 +227,19 @@ impl BatchState {
         }
     }
 
-    /// Se vació lo guardado (o no se pudo).
-    pub fn on_emptied(&mut self, done: Option<&Emptied>) {
+    /// Se vació lo guardado (`ok`), o no del todo.
+    pub fn on_emptied(&mut self, done: &Emptied, ok: bool) {
         if self.kept != Kept::Emptying {
             return;
         }
-        let Some(done) = done else {
+        self.tried += *done;
+        if !ok {
             self.kept = Kept::Yes;
             return;
-        };
-        if done.later {
-            self.absent = self.absent.saturating_add(self.sums().kept.saturating_sub(done.bytes));
+        }
+        let tried = std::mem::take(&mut self.tried);
+        if tried.later {
+            self.absent = self.absent.saturating_add(self.sums().kept.saturating_sub(tried.bytes));
         }
         self.kept = Kept::Emptied;
     }
@@ -264,7 +268,7 @@ impl RaizApp {
         let ctl = BatchControl::default();
         let item = |p: &Program| Item { icon: self.inv.icons.get(&p.id).cloned(), vigor: self.inv.vigor(p), bytes: self.inv.size(p).unwrap_or(0), prog: p.clone(), status: BatchStatus::Pending, pulled: None, drawn: None };
         let permanent = self.settings.permanent_delete;
-        self.batch = Some(BatchState { id, items: progs.iter().map(item).collect(), rest: Rest::default(), aside: None, ctl: ctl.clone(), finished: false, permanent, kept: Kept::Yes, absent: 0, point: None, plot: Plot::default(), seen: 0 });
+        self.batch = Some(BatchState { id, items: progs.iter().map(item).collect(), rest: Rest::default(), aside: None, ctl: ctl.clone(), finished: false, permanent, kept: Kept::Yes, tried: Emptied::default(), absent: 0, point: None, plot: Plot::default(), seen: 0 });
         worker::batch_run(self.engine.clone(), self.tx.clone(), id, progs, self.settings.restore_point, permanent, ctl);
     }
 
@@ -730,7 +734,7 @@ mod tests {
 
     fn state(list: Vec<BatchStatus>) -> BatchState {
         let items = list.into_iter().map(|status| Item { prog: Program::default(), icon: None, vigor: Vigor::Stump, bytes: 0, status, pulled: None, drawn: None }).collect();
-        BatchState { id: 1, items, rest: Rest::default(), aside: None, ctl: BatchControl::default(), finished: true, permanent: false, kept: Kept::Yes, absent: 0, point: None, plot: Plot::default(), seen: 0 }
+        BatchState { id: 1, items, rest: Rest::default(), aside: None, ctl: BatchControl::default(), finished: true, permanent: false, kept: Kept::Yes, tried: Emptied::default(), absent: 0, point: None, plot: Plot::default(), seen: 0 }
     }
 
     fn done(count: usize, bad: usize, freed: u64, bytes: u64) -> BatchStatus {
@@ -744,10 +748,10 @@ mod tests {
         assert_eq!(b.sums(), Sums { freed: u64::MAX, kept: 25, mine: 0 });
         // Solo cuenta como liberado cuando de verdad se vació.
         b.kept = Kept::Emptying;
-        b.on_emptied(None);
+        b.on_emptied(&Emptied::default(), false);
         assert_eq!(b.sums().kept, 25);
         b.kept = Kept::Emptying;
-        b.on_emptied(Some(&Emptied::default()));
+        b.on_emptied(&Emptied::default(), true);
         assert_eq!(b.sums().kept, 0);
     }
 
@@ -756,11 +760,24 @@ mod tests {
     fn lo_de_un_disco_que_no_esta_no_se_da_por_liberado() {
         let mut b = state(vec![done(1, 0, 100, 20)]);
         b.kept = Kept::Emptying;
-        b.on_emptied(Some(&Emptied { bytes: 5, later: true }));
+        b.on_emptied(&Emptied { bytes: 5, later: true }, true);
         assert_eq!(b.sums(), Sums { freed: 105, kept: 0, mine: 0 });
         // Y sigue sin contar cuando después se quita y se guarda algo más.
         b.removed(0, &Record { id: "r2".into(), bytes: 7, ..Record::default() });
         assert_eq!(b.sums(), Sums { freed: 105, kept: 7, mine: 0 });
+    }
+
+    /// Una no se deja borrar y a otra le falta su disco. Al volver a intentarlo ya no sale la del
+    /// disco, pero sigue sin estar liberada.
+    #[test]
+    fn un_segundo_intento_no_libera_lo_del_disco_que_falta() {
+        let mut b = state(vec![done(1, 0, 0, 20), done(1, 0, 0, 30)]);
+        b.kept = Kept::Emptying;
+        b.on_emptied(&Emptied { bytes: 5, later: true }, false);
+        assert_eq!(b.sums(), Sums { freed: 0, kept: 50, mine: 0 });
+        b.kept = Kept::Emptying;
+        b.on_emptied(&Emptied { bytes: 30, later: false }, true);
+        assert_eq!(b.sums(), Sums { freed: 35, kept: 0, mine: 0 });
     }
 
     #[test]

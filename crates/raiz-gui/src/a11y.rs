@@ -376,6 +376,17 @@ fn los_interruptores_de_arranque_dicen_de_que_son() {
     assert!(s.len() == 1 && s[0].role() == Role::Switch && s[0].toggled() == Some(Toggled::True));
 }
 
+/// Lo apuntado en el historial guarda los nombres girados de Windows: se ven y se oyen leídos.
+#[test]
+fn el_historial_lee_los_rastros_de_uso() {
+    let mut ui = Ui::open(Page::Home, Some("history"));
+    ui.wait_for("Devolver ");
+    assert!(ui.app.records.iter().flat_map(|r| &r.items).any(|i| i.location.contains(r"UserAssist") && i.location.contains(r"P:\")), "la demo ya no tiene el caso");
+    ui.click("Ver qué hay de Node");
+    let said: Vec<&str> = ui.nodes.iter().map(|(_, n)| Ui::name(n)).filter(|n| n.contains("UserAssist")).collect();
+    assert!(!said.is_empty() && said.iter().all(|n| !n.contains(r"P:\") && n.contains(r"→ C:\")), "{said:?}");
+}
+
 #[test]
 fn devolver_va_antes_que_borrar_y_el_dialogo_no_pierde_el_foco() {
     let mut ui = Ui::open(Page::Home, Some("history"));

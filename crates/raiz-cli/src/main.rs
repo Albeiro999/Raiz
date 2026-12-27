@@ -1276,6 +1276,13 @@ pub(crate) mod tests {
         assert!(h.contains("Leftovers put back") && h.contains("Freed in total: 250 MB.") && !h.contains("right now"), "{h}");
     }
 
+    #[test]
+    fn los_rastros_de_uso_se_leen_en_la_orden() {
+        let out = ok(&demo(), Lang::Es, &["uninstall", "Node", "--force", "--dry-run"]);
+        let traces: Vec<&str> = out.lines().filter(|l| l.contains("UserAssist")).collect();
+        assert!(!traces.is_empty() && traces.iter().all(|l| !l.contains(r"P:\") && l.contains(r"→ C:\")), "{out}");
+    }
+
     /// Su desinstalador falla, o alguien cancela en su ventana.
     #[test]
     fn lo_que_sigue_instalado_no_se_arranca_sin_pedirlo() {

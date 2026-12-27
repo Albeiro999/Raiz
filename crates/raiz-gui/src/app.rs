@@ -525,10 +525,10 @@ impl RaizApp {
         let lang = self.lang;
         match &op {
             QOp::Restored { id, .. } | QOp::Deleted { id, .. } => self.history.working(id, false),
-            QOp::AllDeleted(r) => {
+            QOp::AllDeleted(r, total) => {
                 self.history.all_done();
                 if let Some(b) = &mut self.batch {
-                    b.on_emptied(r.as_ref().ok());
+                    b.on_emptied(total, r.is_ok());
                 }
             }
         }
@@ -548,8 +548,8 @@ impl RaizApp {
                 self.reload_inventory();
             }
             QOp::Deleted { name, result: Ok(e), .. } => self.emptied_notes(ctx, e, lang.fill("Vaciado lo de {}: {} liberados.", "Emptied what was kept from {}: {} freed.", &[&name, &fmt_size(lang, e.bytes)])),
-            QOp::AllDeleted(Ok(e)) => self.emptied_notes(ctx, e, lang.fill("Todo vacío: {} liberados.", "All emptied: {} freed.", &[&fmt_size(lang, e.bytes)])),
-            QOp::Restored { result: Err(e), .. } | QOp::Deleted { result: Err(e), .. } | QOp::AllDeleted(Err(e)) => self.toast(ctx, ToastKind::Error, i18n::fail(lang, &e)),
+            QOp::AllDeleted(Ok(e), _) => self.emptied_notes(ctx, e, lang.fill("Todo vacío: {} liberados.", "All emptied: {} freed.", &[&fmt_size(lang, e.bytes)])),
+            QOp::Restored { result: Err(e), .. } | QOp::Deleted { result: Err(e), .. } | QOp::AllDeleted(Err(e), _) => self.toast(ctx, ToastKind::Error, i18n::fail(lang, &e)),
         }
     }
 
