@@ -5,7 +5,7 @@ use crate::wait;
 use crate::platform::{Platform, RegValue};
 use crate::winpath;
 
-const NSIS_SCAN_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const NSIS_SCAN_BYTES: usize = 4 * 1024 * 1024;
 
 /// ¿Es un archivo? Para [`split_command`]: como Windows, una carpeta (`C:\Acme\Foo`) no corta la
 /// ruta sin comillas de `C:\Acme\Foo Beta\x.exe`.

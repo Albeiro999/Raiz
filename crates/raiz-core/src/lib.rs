@@ -37,6 +37,7 @@ pub mod quarantine;
 pub mod rescue;
 pub mod safety;
 pub mod scan;
+mod setups;
 mod signs;
 pub mod steam;
 pub mod startup;
