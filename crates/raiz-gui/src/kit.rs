@@ -639,6 +639,28 @@ pub fn bar(painter: &Painter, rect: Rect, frac: f32, back: Color32, fill: Color3
     }
 }
 
+/// Como `bar`, con lo lleno en dos tonos: primero su carpeta y después, más apagado, lo que guarda
+/// fuera. El largo total es el de `bar`. `under` es el fondo hacia el que se apaga.
+pub fn split_bar(painter: &Painter, rect: Rect, frac: f32, (own, out): (u64, u64), back: Color32, fill: Color32, under: Color32) {
+    bar(painter, rect, frac, back, fill.lerp_to_gamma(under, 0.5));
+    let w = (rect.width() * frac.clamp(0.0, 1.0)).max(rect.height());
+    let first = first_part(w, own, out);
+    if frac > 0.0 && first > 0.0 {
+        let r = (rect.height() / 2.0) as u8;
+        let end = if out == 0 { r } else { 0 };
+        painter.rect_filled(Rect::from_min_size(rect.min, vec2(first, rect.height())), egui::CornerRadius { nw: r, sw: r, ne: end, se: end }, fill);
+    }
+}
+
+/// Lo que ocupa el primer tono de una barra de `w`. Ninguno de los dos desaparece si tiene algo.
+fn first_part(w: f32, own: u64, out: u64) -> f32 {
+    match (own, out) {
+        (0, _) => 0.0,
+        (_, 0) => w,
+        _ => ((own as f64 / (own as f64 + out as f64)) as f32 * w).clamp(2.0f32.min(w / 2.0), (w - 2.0).max(w / 2.0)),
+    }
+}
+
 // ================================================================== Cadenas
 
 /// Recorta por el final a `max_chars` caracteres (con «…»). Seguro con cualquier Unicode.
@@ -738,6 +760,15 @@ mod tests {
             }
         }
         assert!(middle_truncate(&path, 20).contains('…') && middle_truncate(&path, 20).ends_with(".exe"));
+    }
+
+    #[test]
+    fn la_barra_de_dos_tonos_reparte_sin_cambiar_de_largo() {
+        assert_eq!(first_part(80.0, 1, 3), 20.0);
+        assert_eq!((first_part(80.0, 0, 5), first_part(80.0, 5, 0)), (0.0, 80.0));
+        // Algo muy pequeño se sigue viendo, por los dos lados.
+        assert_eq!((first_part(80.0, 1, 1 << 40), first_part(80.0, 1 << 40, 1)), (2.0, 78.0));
+        assert_eq!(first_part(u64::MAX as f32, u64::MAX, 0), u64::MAX as f32);
     }
 
     #[test]

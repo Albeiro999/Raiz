@@ -2,7 +2,7 @@
 //!
 //! El resto se escribe donde se usa, con sus dos idiomas juntos: `lang.pick("Quitar", "Remove")`.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use raiz_core::model::*;
 use raiz_core::platform::POINT_RECENT;
 pub use raiz_core::text::*;
@@ -81,6 +81,27 @@ pub fn resolve(pref: LangPref) -> Lang {
     }
 }
 
+/// El aviso de un programa que no estaba: `when` es la última vez que se abrió Raíz.
+pub fn not_there(lang: Lang, when: DateTime<Utc>) -> String {
+    let local = |t: DateTime<Utc>| t.with_timezone(&chrono::Local).date_naive();
+    not_there_on(lang, local(when), local(Utc::now()))
+}
+
+fn not_there_on(lang: Lang, day: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+    const ES: [&str; 12] = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+    const EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let when = match (today - day).num_days() {
+        ..=0 => return lang.pick("No estaba antes, cuando miraste hoy.", "It was not there when you looked earlier today.").into(),
+        1 => lang.pick("ayer", "yesterday").to_string(),
+        _ => {
+            let (d, m, y) = (day.day(), day.month0() as usize, day.year());
+            let year = if y == today.year() { String::new() } else { lang.pick(format!(" de {y}"), format!(" {y}")) };
+            lang.pick(format!("el {d} de {}{year}", ES[m]), format!("on {d} {}{year}", EN[m]))
+        }
+    };
+    lang.fill("No estaba {}, la última vez que abriste Raíz.", "It was not there {}, the last time you opened Raíz.", &[&when])
+}
+
 /// Grupo de restos. El orden es el de aparición.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Category {
@@ -154,6 +175,17 @@ impl Category {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desde_cuando_no_estaba() {
+        let d = |y, m, day| chrono::NaiveDate::from_ymd_opt(y, m, day).unwrap();
+        let today = d(2026, 12, 27);
+        let say = |day| [not_there_on(Lang::Es, day, today), not_there_on(Lang::En, day, today)];
+        assert_eq!(say(d(2026, 12, 20)), ["No estaba el 20 de diciembre, la última vez que abriste Raíz.", "It was not there on 20 December, the last time you opened Raíz."]);
+        assert_eq!(say(today), ["No estaba antes, cuando miraste hoy.", "It was not there when you looked earlier today."]);
+        assert_eq!(say(d(2026, 12, 26))[0], "No estaba ayer, la última vez que abriste Raíz.");
+        assert!(say(d(2025, 3, 1))[0].starts_with("No estaba el 1 de marzo de 2025, "));
+    }
 
     #[test]
     fn varios_nombres_en_una_frase() {

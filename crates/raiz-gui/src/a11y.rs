@@ -244,7 +244,7 @@ fn la_lista_de_programas_dice_si_esta_marcado() {
     let ring = |ui: &Ui| ui.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke.color == info && r.rect.width() > 500.0));
     assert!(ring(&ui), "no se ve el foco en la lista");
     ui.key(Key::ArrowDown, Modifiers::NONE);
-    assert!(ui.focused_name().starts_with("Hollow Grove, 6,0 GB, ") && ui.focused_name().contains(", sin marcar, 1 de "), "{}", ui.focused_name());
+    assert!(ui.focused_name().starts_with("Hollow Grove, ocupa 6,0 GB: ") && ui.focused_name().contains(", sin marcar, 1 de "), "{}", ui.focused_name());
     ui.key(Key::Space, Modifiers::NONE);
     assert!(ui.focused_name().contains(", marcado, "), "{}", ui.focused_name());
     let tick = ui.find("Marcar Hollow Grove");
@@ -256,6 +256,60 @@ fn la_lista_de_programas_dice_si_esta_marcado() {
         ui.click("Se desinstalan mal");
         ui.nodes.iter().any(|(_, n)| n.role() == Role::ListItem && Ui::name(n).ends_with(", se desinstala mal"))
     });
+}
+
+#[test]
+fn la_ficha_parte_lo_que_ocupa_y_abre_sus_carpetas() {
+    let mut ui = Ui::new(Page::Programs);
+    let id = ui.app.inv.programs.iter().find(|p| p.name == "Discord").expect("en la demo").id.clone();
+    let dirs: Vec<raiz_core::model::DataDir> = (1..=7u64).rev().map(|n| raiz_core::model::DataDir { path: format!(r"C:\Datos\{n}"), bytes: n << 20 }).collect();
+    ui.app.inv.stats.get_mut(&id).unwrap().size_bytes = Some(480 << 20);
+    ui.app.inv.stats.get_mut(&id).unwrap().data_bytes = Some(28 << 20);
+    ui.app.inv.data.insert(id.clone(), dirs);
+    ui.app.inv.news.insert(id.clone(), chrono::Utc::now() - chrono::Duration::days(1));
+    ui.app.inv.revision += 1;
+    ui.app.list.focus(&id);
+    ui.settle();
+    let row = ui.nodes.iter().map(|(_, n)| n).find(|n| n.role() == Role::ListItem && Ui::name(n).starts_with("Discord, ")).map(|n| Ui::name(n).to_string()).expect("la fila");
+    assert!(row.contains("ocupa 508 MB: 480 MB el programa y 28,0 MB lo que guarda") && row.ends_with(", nuevo"), "{row}");
+    assert!(!ui.find("Ocupa: 508 MB").is_empty() && !ui.find("480 MB el programa · 28,0 MB lo que guarda").is_empty(), "{}", ui.dump());
+    let mut found = ui.find(r"Abrir C:\");
+    found.sort_by(|a, b| a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0));
+    let open: Vec<&str> = found.into_iter().map(Ui::name).collect();
+    assert_eq!(open, [r"Abrir C:\Datos\7: 7,0 MB", r"Abrir C:\Datos\6: 6,0 MB", r"Abrir C:\Datos\5: 5,0 MB", r"Abrir C:\Datos\4: 4,0 MB"]);
+    assert_eq!(ui.find("y 3 más").len(), 1);
+    assert_eq!(ui.find("No estaba ayer, la última vez que abriste Raíz.").len(), 1, "{}", ui.dump());
+    ui.tab_to(r"Abrir C:\Datos\4");
+}
+
+#[test]
+fn un_juego_de_epic_no_habla_de_su_desinstalador() {
+    use crate::worker::{WizMsg, WizNote};
+    let mut ui = Ui::new(Page::Home);
+    let prog = raiz_core::model::Program { id: "epic".into(), name: "Juego".into(), source: raiz_core::model::ProgramSource::Epic, ..Default::default() };
+    ui.app.start_wizard(prog, crate::views::wizard::Mode::Normal);
+    ui.wait_for("1. ");
+    let all = |ui: &Ui| ui.dump();
+    let id = ui.app.wizard.as_ref().unwrap().id;
+    assert!(!ui.find("1. Raíz borra los archivos que puso Epic").is_empty() && ui.find("Sin preguntas").is_empty(), "{}", all(&ui));
+    assert!(!ui.find("Quitar y guardarlo todo").is_empty() && !all(&ui).contains("desinstalador"), "{}", all(&ui));
+    let ctx = ui.ctx.clone();
+    ui.app.on_wiz_msg(&ctx, id, WizMsg::Uninstalling);
+    ui.settle();
+    assert!(!ui.find("Quitando el juego…").is_empty(), "{}", all(&ui));
+    assert!(ui.find("Mostrar su ventana").is_empty() && ui.find("Ya terminó").is_empty(), "{}", all(&ui));
+    assert!(ui.find("Cerrar esta pantalla")[0].is_disabled(), "cerrar lo dejaría a medias");
+
+    // Sin poder leer su lista no se ha quitado nada: no es «se ha desinstalado».
+    ui.app.on_wiz_msg(&ctx, id, WizMsg::Note(WizNote::NoUninstaller));
+    ui.app.on_wiz_msg(&ctx, id, WizMsg::Report(Box::default()));
+    ui.settle();
+    assert!(!ui.find("Juego sigue instalado").is_empty() && !ui.find("Quitar y guardarlo todo").is_empty(), "{}", all(&ui));
+    assert!(!all(&ui).contains("desinstalador"), "{}", all(&ui));
+    ui.app.on_wiz_msg(&ctx, id, WizMsg::Note(WizNote::UninstallFailed("Epic Games o el juego siguen abiertos. Ciérralos y prueba otra vez".into())));
+    ui.settle();
+    assert!(!ui.find("Raíz no ha podido quitarlo.").is_empty() && !ui.find("Epic Games o el juego siguen abiertos").is_empty(), "{}", all(&ui));
+    assert!(!all(&ui).contains("desinstalador"), "{}", all(&ui));
 }
 
 #[test]

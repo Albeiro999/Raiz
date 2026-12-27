@@ -187,6 +187,25 @@ impl Wizard {
     }
 }
 
+/// Cómo se llama la otra salida, la que busca todo lo suyo, y en corto. Un juego de Epic no tiene
+/// desinstalador que saltarse: se dice lo que hace, y con «borrar para siempre» no se guarda nada.
+pub fn force_label(lang: Lang, prog: &Program, permanent: bool) -> (&'static str, &'static str) {
+    match (prog.is_epic(), permanent) {
+        (false, _) => (lang.pick("Quitar sin su desinstalador", "Remove without its uninstaller"), lang.pick("Quitar sin él", "Remove without it")),
+        (true, false) => (lang.pick("Quitar y guardarlo todo", "Remove and keep it all"), lang.pick("Quitar y guardar", "Remove and keep")),
+        (true, true) => (lang.pick("Quitarlo todo para siempre", "Remove it all for good"), lang.pick("Borrarlo todo", "Delete it all")),
+    }
+}
+
+/// Qué hace esa otra salida.
+fn force_hint(lang: Lang, prog: &Program, permanent: bool) -> &'static str {
+    match (prog.is_epic(), permanent) {
+        (false, _) => lang.pick("Para cuando su desinstalador falla: Raíz busca todo lo suyo y lo quita", "For when its uninstaller fails: Raíz finds everything that belongs to it and removes it"),
+        (true, false) => lang.pick("Raíz busca todo lo suyo, tú eliges, y lo que quites se guarda por si acaso", "Raíz finds everything that belongs to it, you choose, and what you remove is kept just in case"),
+        (true, true) => lang.pick("Raíz busca todo lo suyo, tú eliges, y lo que quites se borra para siempre", "Raíz finds everything that belongs to it, you choose, and what you remove is deleted permanently"),
+    }
+}
+
 /// Lo que pide el usuario.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Act {
@@ -269,7 +288,9 @@ impl RaizApp {
                     wz.sprout(Category::of(it), &it.location(), now);
                 }
                 let empty = r.items.is_empty();
-                if r.still_installed && wz.mode == Mode::Normal {
+                // Sin la lista de Epic no se ha quitado nada: no es «ha dejado restos».
+                let unread = wz.prog.is_epic() && matches!(wz.note, Some(WizNote::NoUninstaller));
+                if (r.still_installed || unread) && wz.mode == Mode::Normal {
                     wz.go(Step::StillThere, now);
                 } else {
                     wz.go(Step::Review, now);
@@ -525,7 +546,9 @@ impl RaizApp {
                 stepper(ui, names, at);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let free = !wz.executing && !matches!(wz.done, DoneState::Working);
+                // Cerrar mientras Raíz borra un juego de Epic lo dejaría a medias.
+                let erasing = wz.prog.is_epic() && wz.step == Step::Uninstall;
+                let free = !erasing && !wz.executing && !matches!(wz.done, DoneState::Working);
                 if kit::icon_btn(ui, icons::X, lang.pick("Cerrar esta pantalla", "Close this screen"), free).clicked() {
                     *act = Some(Act::Close);
                 }
@@ -548,8 +571,10 @@ impl RaizApp {
                 put(kit::btn(lang.pick("Cancelar", "Cancel")).ghost().show(ui), Act::Close);
                 if !wz.prog.is_store() {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let r = kit::btn(lang.pick("Quitar sin su desinstalador", "Remove without its uninstaller")).short(lang.pick("Quitar sin él", "Remove without it")).ghost().small().enabled(ready).show(ui);
-                        put(r.on_hover_text(lang.pick("Para cuando su desinstalador falla: Raíz busca todo lo suyo y lo quita", "For when its uninstaller fails: Raíz finds everything that belongs to it and removes it")), Act::Force);
+                        let permanent = self.settings.permanent_delete;
+                        let (full, short) = force_label(lang, &wz.prog, permanent);
+                        let r = kit::btn(full).short(short).ghost().small().enabled(ready).show(ui);
+                        put(r.on_hover_text(force_hint(lang, &wz.prog, permanent)), Act::Force);
                     });
                 }
             }
@@ -583,7 +608,8 @@ impl RaizApp {
             Step::StillThere => {
                 put(kit::btn(lang.pick("Volver a intentarlo", "Try again")).icon(icons::ARROWS_CLOCKWISE).primary().show(ui), Act::Run);
                 if !wz.prog.is_store() {
-                    put(kit::btn(lang.pick("Quitar sin su desinstalador", "Remove without its uninstaller")).short(lang.pick("Quitar sin él", "Remove without it")).icon(icons::SHOVEL).show(ui), Act::Force);
+                    let (full, short) = force_label(lang, &wz.prog, self.settings.permanent_delete);
+                    put(kit::btn(full).short(short).icon(icons::SHOVEL).show(ui), Act::Force);
                 }
                 put(kit::btn(lang.pick("Dejarlo", "Leave it")).ghost().show(ui), Act::Close);
             }
@@ -636,7 +662,12 @@ impl RaizApp {
                 if more > 0 {
                     list += &lang.fill(" y {} más", " and {} more", &[&more]);
                 }
-                kit::notice(ui, icons::WARNING, p.warn, &lang.fill("Dentro de su carpeta viven otros programas: {}. Su desinstalador puede llevárselos también.", "Other programs live inside its folder: {}. Its uninstaller may take them too.", &[&list]));
+                let text = if wz.prog.is_epic() {
+                    lang.fill("Dentro de su carpeta viven otros programas: {}. Raíz solo borra lo que puso Epic para este juego.", "Other programs live inside its folder: {}. Raíz only deletes what Epic put there for this game.", &[&list])
+                } else {
+                    lang.fill("Dentro de su carpeta viven otros programas: {}. Su desinstalador puede llevárselos también.", "Other programs live inside its folder: {}. Its uninstaller may take them too.", &[&list])
+                };
+                kit::notice(ui, icons::WARNING, p.warn, &text);
             }
             if let Some((_, kind)) = wz.anchors.as_ref().and_then(|a| a.yours.as_ref())
                 && kit::offer(ui, icons::WARNING, p.warn, &i18n::yours_warning(lang, *kind), lang.pick("Abrir carpeta", "Open folder"))
@@ -653,6 +684,7 @@ impl RaizApp {
             // ---- Qué va a pasar
             ui.add_space(4.0);
             let first = match (&wz.launcher, wz.prog.is_store(), wz.silent && wz.can_silent) {
+                _ if wz.prog.is_epic() => lang.pick("Raíz borra los archivos que puso Epic, sin abrir su lanzador. Lo que hayas añadido tú, como mods o partidas, se queda, y lo revisas después.", "Raíz deletes the files Epic put there, without opening its launcher. What you added yourself, such as mods or saved games, stays, and you review it afterwards.").into(),
                 (Some(l), ..) => lang.fill("{} lo desinstala: se abrirá su ventana y tendrás que confirmar ahí.", "{} uninstalls it: its window will open and you will have to confirm there.", &[l]),
                 (_, true, _) => lang.pick("Windows quita la aplicación y borra lo que guardaba. Si hay cosas tuyas, como notas o partidas, Raíz las pone antes a salvo.", "Windows removes the app and deletes what it kept. If there are things of yours, such as notes or saved games, Raíz saves them first.").into(),
                 (.., true) => lang.pick("Su propio desinstalador trabaja sin hacer preguntas.", "Its own uninstaller works without asking anything.").into(),
@@ -676,7 +708,7 @@ impl RaizApp {
 
             // ---- Opciones
             ui.add_space(12.0);
-            if wz.can_silent && wz.launcher.is_none() && !wz.prog.is_store() {
+            if wz.can_silent && wz.launcher.is_none() && !wz.prog.is_store() && !wz.prog.is_epic() {
                 kit::check_row(ui, &mut wz.silent, lang.pick("Sin preguntas", "No questions"), lang.pick("Su desinstalador trabaja solo, sin enseñar ventanas. Algunos borran también sus ajustes. Si se lleva cosas tuyas, como partidas o notas, Raíz las devuelve.", "Its uninstaller works on its own, without showing windows. Some also delete their settings. If it takes things of yours, such as saved games or notes, Raíz puts them back."));
             }
             match self.engine.no_restore_points() {
@@ -730,11 +762,12 @@ impl RaizApp {
 
     fn running(&self, ui: &mut Ui, wz: &Wizard, now: f64, act: &mut Option<Act>) {
         let lang = self.lang;
-        let store = wz.prog.is_store();
+        let (store, epic) = (wz.prog.is_store(), wz.prog.is_epic());
         let silent = wz.silent && wz.can_silent;
         let (title, text) = match (wz.step, &wz.launcher) {
             (Step::RestorePoint, _) => (lang.pick("Creando un punto de restauración…", "Creating a restore point…").to_string(), lang.pick("Lo hace Windows y puede tardar un minuto. Después empieza la desinstalación.", "Windows does it and it may take a minute. Then the uninstall starts.").to_string()),
             (_, Some(l)) => (lang.fill("Confirma en {}", "Confirm in {}", &[l]), lang.fill("{} pide que confirmes en su ventana. Raíz espera a que el programa desaparezca y sigue solo.", "{} asks you to confirm in its window. Raíz waits for the program to go away and carries on by itself.", &[l])),
+            _ if epic => (lang.pick("Quitando el juego…", "Removing the game…").to_string(), lang.pick("No hace falta que hagas nada. Puede tardar un par de minutos.", "You don't need to do anything. It may take a couple of minutes.").to_string()),
             _ if store || silent => (lang.pick("Desinstalando…", "Uninstalling…").to_string(), lang.pick("No hace falta que hagas nada. Puede tardar unos minutos.", "You don't need to do anything. It may take a few minutes.").to_string()),
             _ => (lang.pick("Sigue los pasos de su desinstalador", "Follow the steps of its uninstaller").to_string(), lang.pick("Se ha abierto en su propia ventana. Cuando termine, Raíz lo nota y busca lo que haya dejado.", "It opened in its own window. When it finishes, Raíz notices and looks for what it left behind.").to_string()),
         };
@@ -749,7 +782,7 @@ impl RaizApp {
             kit::glyph(ui, icons::TIMER, theme::icon(20.0), p.accent);
             ui.label(RichText::new(format!("{}:{:02}", secs / 60, secs % 60)).font(theme::display(20.0)).color(p.text));
         });
-        if wz.step == Step::Uninstall && !store {
+        if wz.step == Step::Uninstall && !store && !epic {
             ui.add_space(14.0);
             ui.horizontal_wrapped(|ui| {
                 if !silent && kit::btn(lang.pick("Mostrar su ventana", "Show its window")).icon(icons::APP_WINDOW).show(ui).on_hover_text(lang.pick("Por si se ha quedado detrás de otra", "In case it is behind another one")).clicked() {
@@ -792,6 +825,8 @@ impl RaizApp {
         let (p, lang) = (Palette::of(ui), self.lang);
         let text = match &wz.note {
             None => return,
+            Some(WizNote::NoUninstaller) if wz.prog.is_epic() => lang.pick("No se puede leer la lista de archivos que puso Epic.", "The list of files Epic put there cannot be read.").to_string(),
+            Some(WizNote::UninstallFailed(e)) if wz.prog.is_epic() => lang.fill("No se ha podido quitar: {}", "It could not be removed: {}", &[&i18n::reason(lang, e)]),
             Some(WizNote::NoUninstaller) => lang.pick("No tiene desinstalador: Raíz busca y quita lo suyo.", "It has no uninstaller: Raíz finds and removes what belongs to it.").to_string(),
             Some(WizNote::UninstallFailed(e)) => lang.fill("Su desinstalador no se pudo abrir: {}", "Its uninstaller could not be opened: {}", &[&i18n::reason(lang, e)]),
             Some(WizNote::ScanFailed(e)) => lang.fill("La búsqueda se cortó: {}", "The search stopped: {}", &[&i18n::reason(lang, e)]),
@@ -863,6 +898,9 @@ impl RaizApp {
     fn still_there(&self, ui: &mut Ui, wz: &Wizard) {
         let (p, lang) = (Palette::of(ui), self.lang);
         kit::title(ui, &lang.fill("{} sigue instalado", "{} is still installed", &[&kit::truncate_chars(&wz.prog.name, 60)]), 27.0);
+        if wz.prog.is_epic() {
+            return self.game_still_there(ui, wz);
+        }
         if let Some(WizNote::UninstallFailed(e)) = &wz.note {
             kit::dim(ui, lang.pick("Su desinstalador no se ha abierto. Raíz no ha tocado nada.", "Its uninstaller did not open. Raíz has not touched anything."));
             ui.add_space(8.0);
@@ -876,6 +914,30 @@ impl RaizApp {
             ui.add_space(12.0);
             kit::dim(ui, lang.pick("Si su desinstalador falla siempre, Raíz puede quitarlo sin él.", "If its uninstaller always fails, Raíz can remove it without it."));
         }
+    }
+
+    /// Sin desinstalador del que hablar: lo que ha fallado es Raíz, y puede haber borrado una parte.
+    fn game_still_there(&self, ui: &mut Ui, wz: &Wizard) {
+        let (p, lang) = (Palette::of(ui), self.lang);
+        match &wz.note {
+            Some(WizNote::UninstallFailed(e)) => {
+                kit::dim(ui, lang.pick("Raíz no ha podido quitarlo.", "Raíz could not remove it."));
+                ui.add_space(8.0);
+                kit::notice(ui, icons::WARNING_CIRCLE, p.danger, &i18n::fail(lang, e));
+            }
+            Some(WizNote::NoUninstaller) => {
+                kit::dim(ui, lang.pick("Raíz no puede leer la lista de archivos que puso Epic, y sin ella no adivina. No ha tocado nada.", "Raíz cannot read the list of files Epic put there, and it does not guess without it. It has not touched anything."));
+            }
+            _ => {
+                kit::dim(ui, lang.pick("Raíz no ha podido quitarlo del todo.", "Raíz could not remove all of it."));
+            }
+        }
+        ui.add_space(12.0);
+        kit::dim(ui, if self.settings.permanent_delete {
+            lang.pick("Si no se puede así, Raíz puede buscar todo lo suyo y borrarlo para siempre.", "If it cannot be done this way, Raíz can find everything that belongs to it and delete it permanently.")
+        } else {
+            lang.pick("Si no se puede así, Raíz puede buscar todo lo suyo, quitarlo y guardarlo por si acaso.", "If it cannot be done this way, Raíz can find everything that belongs to it, remove it and keep it just in case.")
+        });
     }
 
     fn finished(&self, ui: &mut Ui, wz: &Wizard) {
@@ -898,6 +960,8 @@ impl RaizApp {
             }
             let sub = if !stays.is_empty() && left == 0 {
                 String::new()
+            } else if rec.items.is_empty() && left == 0 && wz.prog.is_epic() {
+                lang.pick("No ha quedado nada suyo. Limpio de raíz.", "Nothing of it is left. Clean down to the root.").to_string()
             } else if rec.items.is_empty() && left == 0 {
                 lang.pick("Su desinstalador no ha dejado nada. Limpio de raíz.", "Its uninstaller left nothing behind. Clean down to the root.").to_string()
             } else if left > 0 {
@@ -1219,6 +1283,18 @@ mod tests {
         wz.mode = Mode::Forced;
         wz.step = Step::Review;
         assert!(wz.outcome().is_none());
+    }
+
+    #[test]
+    fn con_borrar_para_siempre_no_se_promete_guardar() {
+        let epic = Program { source: ProgramSource::Epic, ..Default::default() };
+        let say = |permanent| [force_label(Lang::Es, &epic, permanent).0, force_label(Lang::Es, &epic, permanent).1, force_hint(Lang::Es, &epic, permanent)].join(" | ");
+        assert!(say(false).contains("guardarlo todo") && say(false).contains("por si acaso"), "{}", say(false));
+        assert!(!say(true).contains("guard") && say(true).contains("para siempre"), "{}", say(true));
+        for text in [say(false), say(true)] {
+            assert!(!text.contains("desinstalador"), "{text}");
+        }
+        assert_eq!(force_label(Lang::Es, &Program::default(), true).0, "Quitar sin su desinstalador");
     }
 
     #[test]

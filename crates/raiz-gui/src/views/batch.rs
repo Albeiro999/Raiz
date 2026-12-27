@@ -352,7 +352,13 @@ impl RaizApp {
             }
             let stopping = b.ctl.stopping();
             let waiting = b.items.iter().any(|i| matches!(i.status, BatchStatus::Uninstalling | BatchStatus::Launcher(_)));
-            if kit::btn(lang.pick("Saltar este", "Skip this one")).icon(icons::SKIP_FORWARD).enabled(waiting && !stopping).show(ui).on_hover_text(lang.pick("Deja este como esté y pasa al siguiente. Si su desinstalador sigue abierto, puedes terminarlo a mano.", "Leaves this one as it is and goes on to the next. If its uninstaller is still open, you can finish it by hand.")).clicked() {
+            let game = b.items.get(b.current()).is_some_and(|i| i.prog.is_epic());
+            let skip = if game {
+                lang.pick("Deja de borrar este juego y pasa al siguiente. Epic puede reparar lo que quede a medias.", "Stops deleting this game and goes on to the next. Epic can repair what is left halfway.")
+            } else {
+                lang.pick("Deja este como esté y pasa al siguiente. Si su desinstalador sigue abierto, puedes terminarlo a mano.", "Leaves this one as it is and goes on to the next. If its uninstaller is still open, you can finish it by hand.")
+            };
+            if kit::btn(lang.pick("Saltar este", "Skip this one")).icon(icons::SKIP_FORWARD).enabled(waiting && !stopping).show(ui).on_hover_text(skip).clicked() {
                 *act = Some(Act::Skip);
             }
             if kit::btn(if stopping { lang.pick("Parando…", "Stopping…") } else { lang.pick("Parar", "Stop") }).icon(icons::STOP).ghost().enabled(!stopping).show(ui).on_hover_text(lang.pick("Termina lo que está haciendo y no sigue con los demás.", "Finishes what it is doing and does not go on with the rest.")).clicked() {
@@ -575,9 +581,12 @@ fn failed(s: &BatchStatus) -> bool {
 }
 
 /// `left`: cuánto se ha quedado de él.
-fn status_text(lang: Lang, s: &BatchStatus, left: usize) -> String {
+fn status_text(lang: Lang, prog: &Program, s: &BatchStatus, left: usize) -> String {
     match s {
         BatchStatus::Pending => lang.pick("Espera su turno", "Waiting its turn").into(),
+        // Ni Epic ni la Store abren ninguna ventana.
+        BatchStatus::Uninstalling if prog.is_epic() => lang.pick("Quitando el juego…", "Removing the game…").into(),
+        BatchStatus::Uninstalling if prog.is_store() => lang.pick("Desinstalando…", "Uninstalling…").into(),
         BatchStatus::Uninstalling => lang.pick("Desinstalando. Si abre una ventana, sigue sus pasos.", "Uninstalling. If it opens a window, follow its steps.").into(),
         BatchStatus::Launcher(who) => lang.fill("Confirma en la ventana de {}", "Confirm in the {} window", &[who]),
         BatchStatus::Scanning => lang.pick("Buscando lo que ha dejado…", "Looking for what it left…").into(),
@@ -607,6 +616,8 @@ fn status_text(lang: Lang, s: &BatchStatus, left: usize) -> String {
             }
             t
         }
+        BatchStatus::StillInstalled if prog.is_epic() => lang.pick("Sigue instalado: Raíz no ha podido quitarlo del todo.", "Still installed: Raíz could not remove all of it.").into(),
+        BatchStatus::NoUninstaller if prog.is_epic() => lang.pick("No se puede leer la lista de Epic. Hazlo aparte.", "The list from Epic cannot be read. Do it separately.").into(),
         BatchStatus::StillInstalled => lang.pick("Sigue instalado: su desinstalador no llegó al final.", "Still installed: its uninstaller did not finish.").into(),
         BatchStatus::NoUninstaller => lang.pick("No tiene desinstalador. Raíz puede quitarlo sin él.", "It has no uninstaller. Raíz can remove it without one.").into(),
         BatchStatus::NeedsAdmin => lang.pick("Su desinstalador pide permisos de administrador: hazlo aparte.", "Its uninstaller asks for administrator permissions: do it separately.").into(),
@@ -620,7 +631,7 @@ fn status_text(lang: Lang, s: &BatchStatus, left: usize) -> String {
 /// Sin `act`, sus botones no se pueden pulsar.
 fn batch_row(ui: &mut Ui, lang: Lang, it: &Item, left: usize, i: usize, finished: bool, act: Option<&mut Option<Act>>) -> Rect {
     let p = Palette::of(ui);
-    let status = status_text(lang, &it.status, left);
+    let status = status_text(lang, &it.prog, &it.status, left);
     // Lo que ocupan la semilla y, a la derecha, la marca, la cifra o el botón.
     let taken = 60.0 + if failed(&it.status) && finished { 190.0 } else { 100.0 };
     let two = kit::galley(ui.painter(), status.as_str(), theme::body(13.0), p.dim).size().x > ui.available_width() - taken;
@@ -746,11 +757,28 @@ mod tests {
     }
 
     #[test]
+    fn un_juego_de_epic_no_abre_ventanas() {
+        use raiz_core::model::ProgramSource;
+        for source in [ProgramSource::Epic, ProgramSource::Store] {
+            let prog = Program { source, ..Default::default() };
+            for lang in [Lang::Es, Lang::En] {
+                let t = status_text(lang, &prog, &BatchStatus::Uninstalling, 0);
+                assert!(!t.contains("ventana") && !t.contains("window"), "{t}");
+            }
+        }
+        let epic = Program { source: ProgramSource::Epic, ..Default::default() };
+        for s in [BatchStatus::StillInstalled, BatchStatus::NoUninstaller] {
+            let t = status_text(Lang::Es, &epic, &s, 0);
+            assert!(!t.contains("desinstalador"), "{t}");
+        }
+    }
+
+    #[test]
     fn todos_los_estados_tienen_texto() {
         use BatchStatus::*;
         for s in [Pending, Uninstalling, Launcher("Steam".into()), Scanning, Removing, StillInstalled, NoUninstaller, NeedsAdmin, Yours(Personal::SavedGames), Error("x".into()), Skipped, Cancelled, done(0, 0, 0, 0)] {
             for lang in [Lang::Es, Lang::En] {
-                assert!(!status_text(lang, &s, 1).is_empty());
+                assert!(!status_text(lang, &Program::default(), &s, 1).is_empty());
             }
             assert!(!(s.running() && failed(&s)));
         }
@@ -759,7 +787,7 @@ mod tests {
             if let Done { stays, .. } = &mut s {
                 *stays = to;
             }
-            status_text(Lang::Es, &s, left)
+            status_text(Lang::Es, &Program::default(), &s, left)
         };
         assert_eq!(say(0, 0, Stays::Nothing), "Ya no está. No dejó nada.");
         // Lo que no se quita porque no es seguro, o es del usuario, no se calla.
@@ -770,8 +798,8 @@ mod tests {
         assert_eq!(say(0, 0, Stays::Common), "Ya no está. Se queda lo que puede usar otra cuenta.");
         assert_eq!(say(1, 0, Stays::OtherAccount), "Ya no está en tu cuenta. Otra la usa: sus archivos siguen en el disco. 1 resto quitado.");
         // Lo que no se pudo quitar no se cuenta como quitado, ni se calla.
-        assert_eq!(status_text(Lang::Es, &done(9, 2, 0, 0), 0), "Ya no está. 9 restos quitados. 2 no se pudieron quitar.");
-        assert_eq!(status_text(Lang::Es, &done(0, 1, 0, 0), 0), "Ya no está. 1 no se pudo quitar.");
+        assert_eq!(status_text(Lang::Es, &Program::default(), &done(9, 2, 0, 0), 0), "Ya no está. 9 restos quitados. 2 no se pudieron quitar.");
+        assert_eq!(status_text(Lang::Es, &Program::default(), &done(0, 1, 0, 0), 0), "Ya no está. 1 no se pudo quitar.");
     }
 
     /// Lo que se queda de cada programa se junta en una lista, y al quitarlo se va de ella y suma.
@@ -793,7 +821,7 @@ mod tests {
         let rec = |path: &str, status| Record { id: "r2".into(), items: vec![RecordItem { kind: LeftoverKind::File, location: path.into(), size: 7, status }], bytes: 7, ..Record::default() };
         b.removed(0, &rec(r"C:\a", ItemStatus::Done));
         assert_eq!((b.rest.of(0), b.sums()), (1, Sums { freed: 100, kept: 27, mine: 0 }));
-        assert_eq!(status_text(Lang::Es, &b.items[0].status, b.rest.of(0)), "Ya no está. 2 restos quitados. Se ha quedado 1 cosa.");
+        assert_eq!(status_text(Lang::Es, &Program::default(), &b.items[0].status, b.rest.of(0)), "Ya no está. 2 restos quitados. Se ha quedado 1 cosa.");
         // Lo que falla sigue en la lista para volver a intentarlo, y no se repite entre los fallos.
         for _ in 0..2 {
             b.removed(2, &Record { bytes: 0, ..rec(r"C:\b", ItemStatus::Failed("en uso".into())) });
