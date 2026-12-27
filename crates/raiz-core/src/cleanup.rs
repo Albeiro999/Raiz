@@ -691,6 +691,8 @@ impl<'a> Ctx<'a> {
         if self.p.sys.files_in_use(&t.files) != Some(false) {
             return None;
         }
+        // Antes y después con la misma vara: lo que ocupa en el disco.
+        let before = fs.dir_size(&path);
         let (mut removed, mut skipped) = (0, 0);
         let mut tally = |r: io::Result<()>| if r.is_ok() { removed += 1 } else { skipped += 1 };
         if site.take == Take::This {
@@ -702,7 +704,7 @@ impl<'a> Ctx<'a> {
         } else {
             tally(fs.remove_file(&path));
         }
-        Some((t.size.saturating_sub(fs.dir_size(&path)), removed, skipped))
+        Some((before.saturating_sub(fs.dir_size(&path)), removed, skipped))
     }
 }
 
@@ -1483,4 +1485,64 @@ mod tests {
         assert!(p.fs.exists(r"C:\Users\Ana\AppData\Local\Google\Chrome\User Data\Default\Bookmarks"));
         assert!(p.fs.exists(r"C:\Users\Ana\AppData\Local\Google\Chrome\User Data\Default\Service Worker\CacheStorage\a"));
     }
+
+    /// Un disco en el que todo está comprimido: ocupa la décima parte de lo que mide.
+    struct Packed(Arc<MemFs>);
+
+    impl FileSystem for Packed {
+        fn dir_size(&self, p: &str) -> u64 {
+            self.0.dir_size(p) / 10
+        }
+        fn stat(&self, p: &str) -> Option<FsEntry> {
+            self.0.stat(p)
+        }
+        fn list_dir(&self, p: &str) -> Vec<FsEntry> {
+            self.0.list_dir(p)
+        }
+        fn read_file(&self, p: &str, max: usize) -> Option<Vec<u8>> {
+            self.0.read_file(p, max)
+        }
+        fn create_dir_all(&self, p: &str) -> io::Result<()> {
+            self.0.create_dir_all(p)
+        }
+        fn create_dir(&self, p: &str) -> io::Result<()> {
+            self.0.create_dir(p)
+        }
+        fn write_file(&self, p: &str, data: &[u8]) -> io::Result<()> {
+            self.0.write_file(p, data)
+        }
+        fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+            self.0.rename(from, to)
+        }
+        fn copy_file(&self, from: &str, to: &str) -> io::Result<()> {
+            self.0.copy_file(from, to)
+        }
+        fn remove_file(&self, p: &str) -> io::Result<()> {
+            self.0.remove_file(p)
+        }
+        fn remove_dir(&self, p: &str) -> io::Result<()> {
+            self.0.remove_dir(p)
+        }
+        fn remove_dir_all(&self, p: &str) -> io::Result<()> {
+            self.0.remove_dir_all(p)
+        }
+        fn delete_on_reboot(&self, p: &str) -> io::Result<()> {
+            self.0.delete_on_reboot(p)
+        }
+    }
+
+    #[test]
+    fn lo_liberado_es_lo_que_ocupaba_en_el_disco() {
+        let w = world();
+        w.fs.add_file(&format!(r"{T}\cosas\a.bin"), 1000, ago(30));
+        w.fs.add_file(&format!(r"{T}\cosas\b.bin"), 100, ago(30));
+        let p = Platform { fs: Arc::new(Packed(w.fs.clone())), ..w.p.clone() };
+        let g = found(&p, JunkKind::UserTemp);
+        // Si no se va nada no se ha liberado nada, aunque mida más de lo que ocupa.
+        w.fs.locked.lock().unwrap().push(format!(r"{T}\cosas\a.bin"));
+        assert_eq!(clean_all(&p, &g).freed, 0);
+        w.fs.locked.lock().unwrap().clear();
+        assert_eq!(clean_all(&p, &g).freed, 110);
+    }
+
 }
