@@ -58,7 +58,7 @@ pub(crate) fn cmd_room(cx: &Ctx, unit: Option<&str>, free: Option<u64>, json: bo
     if json {
         let list: Vec<_> = list.iter().map(|(o, (now, later))| {
             let id = if let Thing::Idle(id) | Thing::Used(id) = &o.thing { Some(id) } else { None };
-            json!({ "what": key(&o.thing), "id": id, "name": text(o).0, "now": now, "later": later, "days": o.days, "ticked": o.ticked })
+            json!({ "what": key(&o.thing), "id": id, "name": text(o).0, "now": now, "later": later, "days": o.days, "here": o.here, "ticked": o.ticked })
         }).collect();
         // El disco, como estaba al medirlo: es de donde salen las demás cifras.
         return cx.json(&json!({ "drive": room.ground().drive, "goal": goal, "enough": enough, "free_after": after, "later": later, "kept": room.kept(), "offers": list }));
@@ -153,6 +153,10 @@ mod tests {
         let v = json(&["room", "C:", "--json"]);
         assert_eq!((v["goal"].clone(), v["enough"].clone(), ticked(&v)), (Value::Null, true.into(), ["temp", "caches", "idle"].map(String::from).to_vec()));
         assert_eq!(v["free_after"].as_u64().unwrap(), v["drive"]["free"].as_u64().unwrap() + sum(&v, "now"));
+        // De los programas dice también de hace cuántos días es lo que hay en el disco.
+        for o in v["offers"].as_array().unwrap() {
+            assert_eq!(o["here"].is_i64(), ["idle", "used"].contains(&o["what"].as_str().unwrap()), "{o}");
+        }
     }
 
     #[test]

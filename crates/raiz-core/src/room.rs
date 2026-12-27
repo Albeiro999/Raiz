@@ -57,7 +57,7 @@ pub struct Offer {
     pub later: u64,
     /// Los días que lleva sin abrirse.
     pub days: Option<i64>,
-    /// Los días que lleva en el disco.
+    /// De hace cuántos días es lo que hay en el disco.
     pub here: Option<i64>,
     pub ticked: bool,
 }

@@ -183,7 +183,7 @@ class U { static void Main(string[] a) {
   $siF = SitioEspera $siR "Raiz Sitio Nunca" "used" $false 100MB
   if ($siF) { Comprueba ($null -eq $siF.days) "de Nunca no se sabe cuándo se abrió (days=$($siF.days))" }
   $siF = SitioEspera $siR "Raiz Sitio Reinstalado" "used" $false 100MB
-  if ($siF) { Comprueba ($siF.days -ge 499 -and $siF.days -le 501) "Reinstalado se abrió hace unos 500 días ($($siF.days)), y no se da por olvidado" }
+  if ($siF) { Comprueba ($siF.days -ge 499 -and $siF.days -le 501 -and $siF.here -eq 0) "Reinstalado se abrió hace unos 500 días ($($siF.days)), pero es de hoy ($($siF.here)), y no se da por olvidado" }
   $null = SitioEspera $siR "Raiz Sitio Abierto" "used" $false 130MB
   $null = SitioEspera $siR "Raiz Sitio Inquilino" "used" $false 60MB
   foreach ($siN in "Raiz Sitio Mudo", "Raiz Sitio Anfitrion", "Raiz Sitio Mio", "Raiz Sitio Guardado") {
@@ -230,7 +230,7 @@ class U { static void Main(string[] a) {
   Write-Host $siT.out
   $siBien = $siT.code -eq 0 -and $siT.out.Contains("[x]") -and $siT.out.Contains("Esta orden no quita nada") -and $siT.out.Contains("tendrá")
   Comprueba $siBien "room D: en texto: código $($siT.code), con [x], «Esta orden no quita nada» y «tendrá» $($siT.err)"
-  Comprueba ($siT.out -match "Raiz Sitio Reinstalado .*Se abrió hace 1 año, pero está en el disco desde hoy\.") "y dice que Reinstalado acaba de llegar"
+  Comprueba ($siT.out -match "Raiz Sitio Reinstalado .*Se abrió hace 1 año, pero lo que hay en el disco es de hoy\.") "y dice que Reinstalado acaba de llegar"
 
   # ---- 6. Solo mira
   $siAhora = SitioFoto

@@ -301,7 +301,7 @@ fn lo_que_acaba_de_llegar_no_esta_olvidado() {
         pc.stats.get_mut("olvidado").unwrap().here_since = Some(Utc::now() - Duration::days(days));
         said_of(&pc, "olvidado")
     };
-    assert_eq!(since(3), (false, id("Se abrió hace 1 año, pero está en el disco desde hace 3 días.")));
+    assert_eq!(since(3), (false, id("Se abrió hace 1 año, pero lo que hay en el disco es de hace 3 días.")));
     assert_eq!((since(179).0, since(180)), (false, (true, id("Se abrió por última vez hace 1 año."))));
 }
 

@@ -504,9 +504,11 @@ impl Engine {
         if stats.running_processes > 0 {
             stats.last_used = Some(chrono::Utc::now());
         }
-        // La de una app de la Store es nueva con cada versión; la de sus datos, no.
+        // La carpeta de una app de la Store es nueva con cada versión; la de sus datos, no. De varias, vale la más nueva: si una
+        // acaba de llegar, no se sabe. Y un juego de Steam que se instala encima de lo que dejó no estrena carpeta.
         let home = prog.store.as_ref().map_or_else(|| dirs.clone(), |s| scan::package_dir(&self.p, &s.family_name).into_iter().collect());
-        stats.here_since = home.iter().filter_map(|d| self.p.fs.stat(d)?.created).min().map(Into::into);
+        let born = home.iter().filter_map(|d| self.p.fs.stat(d)?.created).max().map(Into::into);
+        stats.here_since = born.max(crate::usage::latest(usage.fetched.iter().filter(|(d, _)| is_mine(d))));
         let texts = self.autostart_texts();
         stats.autostart = (!dirs.is_empty() && scan::references_any(&texts, &dirs))
             || hosts.iter().any(|h| {
@@ -1457,7 +1459,9 @@ mod tests {
         }
         fs.add_file(r"C:\Program Files\Google\Chrome\Application\chrome.exe", 1, now);
         fs.add_file(r"C:\Users\Ana\AppData\Local\Google\Chrome\User Data\Default\Web Applications\_crx_abc\app.ico", 1, now);
-        fs.add_file(r"C:\Program Files\Foo Setup\quitar.exe", 1, day(900));
+        for f in [r"Foo Setup\quitar.exe", r"Foo Setup\bin\foo.exe", r"Steam\steamapps\common\Viejo\mods\uno.pak"] {
+            fs.add_file(&format!(r"C:\Program Files\{f}"), 1, day(900));
+        }
         for (f, d) in [("FOO.EXE", 40), ("TOOL.EXE", 1), ("SETUP.EXE", 0), ("BAR.EXE", 400)] {
             fs.add_file(&format!(r"C:\Windows\Prefetch\{f}-1A2B3C4D.pf"), 1, day(d));
         }
@@ -1538,18 +1542,43 @@ mod tests {
     #[test]
     fn el_que_se_acaba_de_instalar_otra_vez_no_esta_olvidado() {
         let (e, mut progs) = usage_machine(true);
-        // Al actualizarse estrena carpeta, pero la de su desinstalador es la de siempre.
-        progs.push(Program { id: "dos".into(), name: "Foo Setup".into(), install_location: Some(r"C:\Program Files\Foo".into()), uninstall_string: Some(r"C:\Program Files\Foo Setup\quitar.exe".into()), ..Default::default() });
+        // Uno que sigue donde siempre, y otro que ha estrenado carpeta aunque la de su desinstalador sea la de antes.
+        for (id, dir) in [("de siempre", r"C:\Program Files\Foo Setup"), ("a medias", r"C:\Program Files\Foo")] {
+            progs.push(Program { id: id.into(), name: "Foo Setup".into(), install_location: Some(dir.into()), uninstall_string: Some(r"C:\Program Files\Foo Setup\quitar.exe".into()), ..Default::default() });
+        }
         let (day, usage) = (|n: i64| Utc::now() - chrono::Duration::days(n), e.usage_index());
-        let stats = |name: &str| {
-            let p = progs.iter().find(|p| p.name == name).unwrap();
-            let s = e.activity(p, &progs, &[], &usage);
+        let stats = |who: &str| {
+            let p = progs.iter().find(|p| p.name == who || p.id == who).unwrap();
+            let s = e.activity(p, std::slice::from_ref(p), &[], &usage);
             (age(s.here_since), room::is_forgotten(p, &ProgramStats { last_used: Some(day(700)), ..s }))
         };
-        assert_eq!((stats("Bar"), stats("Tienda"), stats("Foo Setup")), ((Some(0), false), (None, true), (Some(900), true)));
+        assert_eq!((stats("Bar"), stats("Tienda"), stats("de siempre"), stats("a medias")), ((Some(0), false), (None, true), (Some(900), true), (Some(0), false)));
         // La carpeta de una app de la Store es otra con cada versión: cuenta la de sus datos.
         e.p.fs.create_dir_all(r"C:\Users\Ana\AppData\Local\Packages\FAM_abc").unwrap();
         assert_eq!(stats("Tienda"), (Some(0), false));
+    }
+
+    /// Al quitar un juego, Steam deja en su carpeta lo que no puso él, como los mods. Si se instala otra vez encima, la carpeta
+    /// sigue teniendo la fecha de antes, pero Steam dice que lo acaba de bajar entero.
+    #[test]
+    fn el_juego_que_vuelve_a_su_carpeta_de_antes_no_esta_olvidado() {
+        let (e, _) = usage_machine(true);
+        let steam = r"C:\Program Files\Steam";
+        e.p.reg.set_value(Hive::LocalMachine, r"SOFTWARE\WOW6432Node\Valve\Steam", &RegValue::sz("InstallPath", steam)).unwrap();
+        let game = Program { id: "v".into(), name: "Viejo".into(), install_location: Some(format!(r"{steam}\steamapps\common\Viejo")), uninstall_string: Some(format!(r#""{steam}\steam.exe" steam://uninstall/1"#)), ..Default::default() };
+        let other = Program { id: "o".into(), name: "Foo Setup".into(), install_location: Some(r"C:\Program Files\Foo Setup".into()), ..Default::default() };
+        let at = |days: i64| (Utc::now() - chrono::Duration::days(days)).timestamp();
+        let stats = |got: u32| {
+            let note = format!(r#""AppState" {{ "appid" "1" "installdir" "Viejo" "LastPlayed" "{}" "LastUpdated" "{}" "SizeOnDisk" "1000" "BytesDownloaded" "{got}" }}"#, at(700), at(2));
+            e.p.fs.write_file(&format!(r"{steam}\steamapps\appmanifest_1.acf"), note.as_bytes()).unwrap();
+            e.invalidate();
+            let s = |p: &Program| e.activity(p, &[game.clone(), other.clone()], &[], &e.usage_index());
+            assert_eq!(age(s(&other).here_since), Some(900), "lo que dice Steam es del juego");
+            let s = s(&game);
+            (age(s.last_used), age(s.here_since), room::is_forgotten(&game, &s))
+        };
+        assert_eq!(stats(20), (Some(700), Some(900), true), "solo se ha actualizado");
+        assert_eq!(stats(600), (Some(700), Some(2), false), "se ha bajado entero");
     }
 
     #[test]

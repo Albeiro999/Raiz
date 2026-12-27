@@ -138,7 +138,8 @@ pub struct ProgramStats {
     pub data_bytes: Option<u64>,
     /// Última vez que se usó (aproximado: UserAssist, BAM o procesos activos).
     pub last_used: Option<DateTime<Utc>>,
-    /// Desde cuándo está en el disco: cuándo se creó su carpeta. La última vez que se usó puede ser de una instalación de antes.
+    /// De cuándo es lo que hay en el disco: cuándo se creó su carpeta o, si fue después, cuándo lo bajó Steam. La última vez
+    /// que se usó puede ser de una instalación de antes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub here_since: Option<DateTime<Utc>>,
     /// Procesos del programa abiertos ahora mismo.

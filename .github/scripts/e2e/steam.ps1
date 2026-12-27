@@ -10,9 +10,9 @@ function SteamEnvejece($path, [int]$dias) {
   [Edad]::Pon($path, $dias)
 }
 function SteamHace([int]$dias) { [DateTimeOffset]::UtcNow.AddDays(-$dias).ToUnixTimeSeconds() }
-# $jugado: días desde la última partida.
-function SteamApunte($lib, $id, $nombre, $carpeta, [int]$jugado) {
-  Archivo "$lib\steamapps\appmanifest_$id.acf" "`"AppState`"`n{`n`t`"appid`"`t`t`"$id`"`n`t`"name`"`t`t`"$nombre`"`n`t`"StateFlags`"`t`t`"4`"`n`t`"installdir`"`t`t`"$carpeta`"`n`t`"LastPlayed`"`t`t`"$(SteamHace $jugado)`"`n}`n"
+# $jugado y $bajado: días desde la última partida y desde lo último que bajó Steam, que fueron $bytes de los $ocupa que ocupa.
+function SteamApunte($lib, $id, $nombre, $carpeta, [int]$jugado, [int]$bajado, [long]$ocupa, [long]$bytes) {
+  Archivo "$lib\steamapps\appmanifest_$id.acf" "`"AppState`"`n{`n`t`"appid`"`t`t`"$id`"`n`t`"name`"`t`t`"$nombre`"`n`t`"StateFlags`"`t`t`"4`"`n`t`"installdir`"`t`t`"$carpeta`"`n`t`"LastPlayed`"`t`t`"$(SteamHace $jugado)`"`n`t`"LastUpdated`"`t`t`"$(SteamHace $bajado)`"`n`t`"SizeOnDisk`"`t`t`"$ocupa`"`n`t`"BytesToDownload`"`t`t`"$bytes`"`n`t`"BytesDownloaded`"`t`t`"$bytes`"`n}`n"
 }
 function SteamEntrada($clave, [hashtable]$valores) {
   New-Item -Force $clave | Out-Null
@@ -58,8 +58,9 @@ if ((Test-Path -LiteralPath $stHome) -or (Test-Path -LiteralPath $stLib) -or (Te
     Programa "$stHome\steam.exe"; Programa "$stHome\uninstall.exe"
     Bulto "$stHome\package\steam-suyo.bin" 40MB
     SteamCarpeta $juego1 300MB; SteamCarpeta $juego2 200MB
-    SteamApunte $stHome 9900001 "Raiz Juego Steam Uno" "RaizSteamUno" 300
-    SteamApunte $stLib 9900002 "Raiz Juego Steam Dos" "RaizSteamDos" 100
+    # El primero se ha vuelto a bajar entero, encima de su carpeta de antes; el segundo, solo se ha actualizado.
+    SteamApunte $stHome 9900001 "Raiz Juego Steam Uno" "RaizSteamUno" 300 5 300MB 160MB
+    SteamApunte $stLib 9900002 "Raiz Juego Steam Dos" "RaizSteamDos" 100 5 200MB 3MB
     Archivo "$stHome\userdata\9900\config\localconfig.vdf" @"
 "UserLocalConfigStore"
 {
@@ -144,10 +145,13 @@ if ((Test-Path -LiteralPath $stHome) -or (Test-Path -LiteralPath $stLib) -or (Te
         if ($n -eq "Steam") { Comprueba ($null -ne $s.data_bytes -and $s.data_bytes -le 2MB) "Steam no vuelve a contar lo suyo ni los juegos como datos: $($s.data_bytes)" }
       }
       # Windows no los ha visto abrirse: la fecha la dice Steam, en el apunte del juego o en el archivo de la cuenta.
-      foreach ($c in @(@("Raiz Juego Steam Uno", 300), @("Raiz Juego Steam Dos", 12))) {
-        $u = @($lista | Where-Object { $_.program.name -eq $c[0] })[0].stats.last_used
-        $dias = if ($u) { ([DateTime]::UtcNow - ([DateTime]$u).ToUniversalTime()).TotalDays } else { -1 }
-        Comprueba ([math]::Abs($dias - $c[1]) -lt 0.5) "«$($c[0])»: última partida hace $([math]::Round($dias, 2)) días (esperado $($c[1]))"
+      # Y de cuándo es lo que hay en el disco: de cuando Steam lo bajó entero o, si solo lo ha actualizado, de cuando se creó su carpeta.
+      foreach ($c in @(@("Raiz Juego Steam Uno", 300, 5), @("Raiz Juego Steam Dos", 12, 90))) {
+        $s = @($lista | Where-Object { $_.program.name -eq $c[0] })[0].stats
+        foreach ($f in @(@("última partida", $s.last_used, $c[1]), @("lo que hay en el disco", $s.here_since, $c[2]))) {
+          $dias = if ($f[1]) { ([DateTime]::UtcNow - ([DateTime]$f[1]).ToUniversalTime()).TotalDays } else { -1 }
+          Comprueba ([math]::Abs($dias - $f[2]) -lt 0.5) "«$($c[0])»: $($f[0]), de hace $([math]::Round($dias, 2)) días (esperado $($f[2]))"
+        }
       }
     }
 

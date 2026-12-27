@@ -25,6 +25,8 @@ pub struct UsageIndex {
     pub prefetch: Vec<(String, DateTime<Utc>)>,
     /// (carpeta normalizada de un juego, última partida según Steam)
     pub games: Vec<(String, DateTime<Utc>)>,
+    /// (carpeta normalizada de un juego, cuándo lo bajó Steam entero)
+    pub fetched: Vec<(String, DateTime<Utc>)>,
     /// ¿Windows apunta lo que se abre? Si no, «sin datos» no significa «sin usar».
     pub tracking: bool,
 }
@@ -58,7 +60,7 @@ impl UsageIndex {
 }
 
 /// La fecha más reciente de las que no son del futuro.
-fn latest<'a>(notes: impl Iterator<Item = &'a (String, DateTime<Utc>)>) -> Option<DateTime<Utc>> {
+pub(crate) fn latest<'a>(notes: impl Iterator<Item = &'a (String, DateTime<Utc>)>) -> Option<DateTime<Utc>> {
     let now = Utc::now();
     notes.map(|(_, t)| *t).filter(|t| *t - now <= Duration::days(FUTURE_SLACK_DAYS)).max().map(|t| t.min(now))
 }
@@ -268,7 +270,7 @@ pub fn build(p: &Platform) -> UsageIndex {
     let newest = scan_userassist(p, &mut idx, now);
     scan_bam(p, &mut idx.entries);
     scan_prefetch(p, &mut idx.prefetch);
-    idx.games = crate::steam::played(p);
+    (idx.games, idx.fetched) = crate::steam::dates(p);
     let off = p.reg.value(Hive::CurrentUser, ADVANCED, "Start_TrackProgs").and_then(|v| v.as_u32()) == Some(0);
     idx.tracking = !off && newest.is_some_and(|t| now - t <= Duration::days(FRESH_DAYS));
     idx

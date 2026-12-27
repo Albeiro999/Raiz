@@ -451,7 +451,7 @@ impl RaizApp {
                     });
                 }
                 (_, true) if st.filter == Filter::Idle => {
-                    let text = if !self.inv.usage_known() { lang.pick("Aún se está mirando cuándo se abrió cada uno.", "Still checking when each one was opened.") } else { lang.pick("Windows no recuerda ninguno que lleve meses sin abrirse.", "Windows does not remember any that has not been opened for months.") };
+                    let text = if !self.inv.usage_known() { lang.pick("Aún se está mirando cuándo se abrió cada uno.", "Still checking when each one was opened.") } else { lang.pick("Aquí salen los que llevan meses sin abrirse, menos los que trabajan solos o llegaron hace poco.", "Programs you have not opened for months show up here, except those that work on their own or arrived recently.") };
                     kit::empty(ui, "hoja", lang.pick("Nada olvidado", "Nothing forgotten"), text)
                 }
                 _ => kit::empty(ui, "vacio", lang.pick("Aquí no hay nada", "Nothing here"), lang.pick("Prueba con otro filtro.", "Try another filter.")),

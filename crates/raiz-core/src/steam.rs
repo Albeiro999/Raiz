@@ -28,6 +28,8 @@ pub struct Game {
     pub ready: bool,
     /// Cuándo se jugó por última vez. Los Steam de hace unos años no lo ponen aquí.
     pub played: Option<DateTime<Utc>>,
+    /// Cuándo lo bajó Steam, si lo último que bajó de él fue el juego y no una actualización.
+    pub fetched: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,31 +99,36 @@ pub(crate) fn away(p: &Platform) -> bool {
     find(p).is_none() && said(p).any(|d| !p.fs.missing(&winpath::join(&d, "steam.exe")))
 }
 
-/// La carpeta (normalizada) de cada juego y cuándo se jugó por última vez, según Steam: lo más reciente de lo
-/// que dice su apunte y de lo que dice cada cuenta que haya entrado en este equipo.
-pub(crate) fn played(p: &Platform) -> Vec<(String, DateTime<Utc>)> {
-    let Some(steam) = find(p) else { return Vec::new() };
+/// La carpeta (normalizada) de cada juego y una fecha.
+type Dates = Vec<(String, DateTime<Utc>)>;
+
+/// Lo que dice Steam de sus juegos: cuándo se jugó por última vez (lo más reciente de lo que dice el apunte de cada uno y de
+/// lo que dice cada cuenta que haya entrado en este equipo) y cuándo se bajó.
+pub(crate) fn dates(p: &Platform) -> (Dates, Dates) {
+    let Some(steam) = find(p) else { return Default::default() };
     let users = p.fs.list_dir(&winpath::join(&steam.home, "userdata"));
     let accounts: Vec<_> = users.iter().filter(|e| e.is_dir).filter_map(|e| account(p, &winpath::join(&e.path, r"config\localconfig.vdf"))).collect();
-    let mut out = Vec::new();
+    let (mut played, mut fetched) = (Vec::new(), Vec::new());
     for l in &steam.libraries {
         for g in &l.games {
+            let dir = winpath::norm(&winpath::join(&l.common(), &g.folder));
             let said = accounts.iter().flatten().filter(|(id, _)| *id == g.id).map(|(_, at)| *at);
-            out.extend(said.chain(g.played).max().map(|at| (winpath::norm(&winpath::join(&l.common(), &g.folder)), at)));
+            played.extend(said.chain(g.played).max().map(|at| (dir.clone(), at)));
+            fetched.extend(g.fetched.map(|at| (dir, at)));
         }
     }
-    out
+    (played, fetched)
 }
 
 /// Los juegos de una cuenta, con la fecha de la última partida.
 fn account(p: &Platform, file: &str) -> Option<Vec<(String, DateTime<Utc>)>> {
     let root = read(p, file)?;
     let apps = ["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"].iter().try_fold(root.as_slice(), |g, key| group(g, key))?;
-    Some(apps.iter().filter_map(|(id, app)| Some((id.clone(), last_played(app.group()?)?))).collect())
+    Some(apps.iter().filter_map(|(id, app)| Some((id.clone(), date(app.group()?, "LastPlayed")?))).collect())
 }
 
-fn last_played(app: &[(String, Vdf)]) -> Option<DateTime<Utc>> {
-    text(app, "LastPlayed")?.parse().ok().filter(|t| *t > BORN).and_then(|t| DateTime::from_timestamp(t, 0))
+fn date(app: &[(String, Vdf)], key: &str) -> Option<DateTime<Utc>> {
+    text(app, key)?.parse().ok().filter(|t| *t > BORN).and_then(|t| DateTime::from_timestamp(t, 0))
 }
 
 /// Donde dice Windows que está.
@@ -173,7 +180,10 @@ fn game(p: &Platform, file: &str) -> Option<Game> {
     // Es una carpeta de `common`, no una ruta.
     let folder = text(app, "installdir").map(str::trim).filter(|f| !f.is_empty() && !f.contains(['\\', '/', ':']) && !f.chars().all(|c| c == '.'))?.to_string();
     let name = text(app, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&folder).to_string();
-    Some(Game { ready: text(app, "StateFlags") == Some(READY), played: last_played(app), id, name, folder })
+    // Apunta cuánto bajó la última vez. El juego va comprimido, pero es buena parte de lo que ocupa; una actualización, no.
+    let bytes = |key| text(app, key).and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
+    let fetched = date(app, "LastUpdated").filter(|_| bytes("BytesDownloaded") > bytes("SizeOnDisk") / 4);
+    Some(Game { ready: text(app, "StateFlags") == Some(READY), played: date(app, "LastPlayed"), fetched, id, name, folder })
 }
 
 // ---------------------------------------------------------------- KeyValues, el formato de Valve
@@ -327,7 +337,7 @@ mod tests {
         let s = find(&p).unwrap();
         assert!(s.whole && s.libraries.len() == 2, "la de su carpeta no sale dos veces: {s:?}");
         assert_eq!(s.libraries[1].common(), r"D:\SteamLibrary\steamapps\common");
-        assert_eq!(s.libraries[0].games, [Game { id: "730".into(), name: "Counter-Strike 2".into(), folder: "Counter-Strike Global Offensive".into(), ready: true, played: None }]);
+        assert_eq!(s.libraries[0].games, [Game { id: "730".into(), name: "Counter-Strike 2".into(), folder: "Counter-Strike Global Offensive".into(), ready: true, played: None, fetched: None }]);
         assert!(!s.libraries[1].games[0].ready, "le falta una actualización");
         assert!(s.has_folder("hollow KNIGHT") && !s.has_folder("Hollow") && s.has_game("730") && !s.has_game("73"));
     }
@@ -372,7 +382,7 @@ mod tests {
             (r"C:\Program Files (x86)\Steam\userdata\22\config\localconfig.vdf", &leo),
             (r"C:\Program Files (x86)\Steam\userdata\33\config\localconfig.vdf", &user(&said("3", "1720000000"))[..90]),
         ]);
-        let dates = || played(&p).into_iter().map(|(dir, at)| (dir, at.timestamp())).collect::<Vec<_>>();
+        let dates = || dates(&p).0.into_iter().map(|(dir, at)| (dir, at.timestamp())).collect::<Vec<_>>();
         let all = [
             (r"c:\program files (x86)\steam\steamapps\common\uno".to_string(), 1_705_000_000),
             (r"c:\program files (x86)\steam\steamapps\common\dos".to_string(), 1_710_000_000),
@@ -381,6 +391,21 @@ mod tests {
         assert_eq!(dates(), all, "nunca jugados, sin fecha y un archivo cortado no dicen nada");
         fs.remove_dir_all(&format!(r"{STEAM}\userdata")).unwrap();
         assert_eq!(dates(), [(all[0].0.clone(), 1_690_000_000), all[2].clone()]);
+    }
+
+    /// Una actualización baja un trozo; al instalar se baja casi todo. Las cifras son de apuntes de verdad.
+    #[test]
+    fn cuando_se_bajo_entero() {
+        let fetched = |size: u64, got: u64| {
+            let text = acf("1", "X", "Uno", "4").replace("\"appid\"", &format!("\"LastUpdated\" \"1574268433\" \"SizeOnDisk\" \"{size}\" \"BytesDownloaded\" \"{got}\" \"appid\""));
+            let (p, _) = pc(&[(r"C:\Program Files (x86)\Steam\steamapps\appmanifest_1.acf", &text)]);
+            dates(&p).1
+        };
+        let whole = [(r"c:\program files (x86)\steam\steamapps\common\uno".to_string(), DateTime::from_timestamp(1_574_268_433, 0).unwrap())];
+        assert_eq!([fetched(30_058_681_256, 15_815_493_616), fetched(400, 101)], [&whole, &whole], "recién bajado");
+        for (size, got) in [(37_321_355_248, 48_029_296), (1_643_043_886, 784), (54_861_122_182, 0), (400, 100), (0, 0)] {
+            assert_eq!(fetched(size, got), [], "{got} de {size}");
+        }
     }
 
     #[test]
