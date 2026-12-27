@@ -424,6 +424,7 @@ fn protect_personal(report: &mut ScanReport) {
     for it in report.items.iter_mut().filter(|i| i.personal.is_some()) {
         it.selected = false;
     }
+    raiz_core::scan::settle(&mut report.items);
 }
 
 fn print_report(cx: &Ctx, report: &ScanReport) {

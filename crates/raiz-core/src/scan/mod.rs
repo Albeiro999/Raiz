@@ -1551,7 +1551,9 @@ impl<'a> Ctx<'a> {
             !snapshot.iter().any(|p| p.target != it.target && p.confidence >= it.confidence && covers(&p.target, &it.target))
         });
 
-        complete(self.p, &mut kept, &|n| self.dir_norms.iter().any(|a| winpath::within_norm(n, a)), wait::is_game(self.prog));
+        // Lo que puso su tienda ya no está: de Epic se sabe qué era, con su lista.
+        let after = (mode == ScanMode::AfterUninstall && (prog.is_epic() || wait::is_game(prog))).then_some(prog.is_epic());
+        complete(self.p, &mut kept, &|n| self.dir_norms.iter().any(|a| winpath::within_norm(n, a)), wait::is_game(prog), after);
         // Mientras se quede la carpeta de un juego (guarda partidas, por ejemplo), que siga en la lista.
         if kept.iter().any(|i| !i.selected && matches!(&i.target, Target::Path { path, .. } if self.dir_norms.contains(&winpath::norm(path)))) {
             kept.iter_mut().filter(|i| i.is_note()).for_each(|i| i.selected = false);
@@ -1560,10 +1562,14 @@ impl<'a> Ctx<'a> {
         let still_installed = mode == ScanMode::AfterUninstall && self.still_installed();
         // Lo que ya se llevó el desinstalador: lo que había (`Engine::prepare`) menos lo que queda.
         let (uninstaller_bytes, left_bytes) = if mode == ScanMode::AfterUninstall && !still_installed {
-            let left: u64 = self.anchors.measured.iter().map(|d| self.p.fs.dir_size(d)).sum();
+            let size = |d: &String| self.p.fs.dir_size(d);
+            let left: u64 = self.anchors.measured.iter().map(size).sum();
+            // Lo que queda de una de la Store en su paquete lo ha devuelto Raíz: no son sus archivos.
+            let data = prog.store.as_ref().and_then(|s| package_dir(p, &s.family_name)).filter(|d| self.anchors.measured.contains(d));
+            let files = if prog.is_store() { left - data.as_ref().map_or(0, size).min(left) } else { 0 };
             // Sin carpeta que medir, lo que ha crecido el sitio libre (y no más de lo que decía ocupar).
             let gained = self.anchors.unseen.and_then(|(free, size)| Some(self.p.sys.disk_space(&self.p.dirs.system_drive)?.free.saturating_sub(free).min(size)));
-            (self.anchors.size_before.saturating_sub(left).max(gained.unwrap_or(0)), if prog.is_store() { left } else { 0 })
+            (self.anchors.size_before.saturating_sub(left).max(gained.unwrap_or(0)), files)
         } else {
             (0, 0)
         };
@@ -1649,8 +1655,9 @@ fn is_common(p: &Platform, target: &Target) -> bool {
 
 /// Lo que se enseña de cada resto: cuánto ocupa, si son ajustes o cosas del usuario, si va
 /// marcado de serie, el orden y el número. `in_program`: ¿está (ruta normalizada) en la
-/// carpeta del programa? `game`: lo dejó un juego.
-pub(crate) fn complete(p: &Platform, items: &mut Vec<Leftover>, in_program: &dyn Fn(&str) -> bool, game: bool) {
+/// carpeta del programa? `game`: lo dejó un juego. `after`: y su tienda ya se ha llevado lo suyo; dentro, si
+/// se sabe todo lo que puso.
+pub(crate) fn complete(p: &Platform, items: &mut Vec<Leftover>, in_program: &dyn Fn(&str) -> bool, game: bool, after: Option<bool>) {
     let d = &p.dirs;
     let user_roots: Vec<String> = [&d.app_data, &d.local_low, &d.documents].iter().filter(|s| !s.is_empty()).map(|s| winpath::norm(s)).collect();
     let profile = winpath::norm(&d.user_profile);
@@ -1664,6 +1671,9 @@ pub(crate) fn complete(p: &Platform, items: &mut Vec<Leftover>, in_program: &dyn
             // En las carpetas del usuario, un juego guarda sobre todo las partidas.
             let played = game && winpath::within_norm(&n, &profile) && !in_program(&n);
             it.personal = if played { personal::inspect_game(p, path) } else { personal::inspect(p, path) };
+            if it.personal.is_none() && after.is_some_and(|listed| in_program(&n) && personal::added(p, path, listed)) {
+                it.personal = Some(Personal::Added);
+            }
         } else if let Target::RegKey { hive, path } = &it.target {
             it.personal = personal::inspect_key(p, *hive, path);
         }
@@ -1671,9 +1681,24 @@ pub(crate) fn complete(p: &Platform, items: &mut Vec<Leftover>, in_program: &dyn
         apart.extend(set_apart(p, it));
     }
     items.append(&mut apart);
+    settle(items);
     items.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.location().to_lowercase().cmp(&b.location().to_lowercase())));
     for (i, it) in items.iter_mut().enumerate() {
         it.id = i as u32 + 1;
+    }
+}
+
+/// Lo que quedará vacío se marca si se va todo lo de dentro, y si no, no: no se vaciaría. Hay que volver a
+/// mirarlo cuando se cambia lo demás.
+pub fn settle(items: &mut [Leftover]) {
+    let stays: Vec<Target> = items.iter().filter(|i| !i.selected && !i.is_emptied()).map(|i| i.target.clone()).collect();
+    for it in items.iter_mut().filter(|i| i.is_emptied()) {
+        let whole = match &it.target {
+            Target::DirIfEmpty { path } => Target::Path { path: path.clone(), is_dir: true },
+            Target::KeyIfEmpty { hive, path } => Target::RegKey { hive: *hive, path: path.clone() },
+            t => t.clone(),
+        };
+        it.selected = !stays.iter().any(|t| covers(&whole, t));
     }
 }
 
@@ -1699,7 +1724,7 @@ fn set_apart(p: &Platform, it: &mut Leftover) -> Vec<Leftover> {
 }
 
 /// La carpeta en la que una aplicación de la Store guarda sus cosas, si la hay.
-fn package_dir(p: &Platform, family: &str) -> Option<String> {
+pub(crate) fn package_dir(p: &Platform, family: &str) -> Option<String> {
     let dir = winpath::join(&winpath::join(&p.dirs.local_app_data, "Packages"), family);
     (!p.dirs.local_app_data.is_empty() && p.fs.exists(&dir)).then_some(dir)
 }

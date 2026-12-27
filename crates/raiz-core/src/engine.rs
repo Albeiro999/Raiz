@@ -499,6 +499,8 @@ impl Engine {
         let mut a = scan::prepare(&self.p, prog);
         let all = self.programs();
         a.measured = crate::store::home(&self.p, prog).map_or_else(|| self.program_dirs(prog, &all), |d| vec![d]);
+        // Windows borra también lo que guardaba una de la Store.
+        a.measured.extend(prog.store.as_ref().and_then(|s| scan::package_dir(&self.p, &s.family_name)));
         a.size_before = a.measured.iter().map(|d| self.p.fs.dir_size(d)).sum();
         if let (false, true, Some(size)) = (prog.is_store(), only_setup(&a.measured), prog.estimated_size) {
             a.unseen = self.disk().map(|d| (d.free, size));
@@ -1204,6 +1206,7 @@ mod tests {
         let fs = MemFs::new();
         fs.add_file(r"C:\Program Files\WindowsApps\Chat\chat.exe", 700, t)
             .add_file(&format!(r"{REAL}\juego.exe"), 9000, t)
+            .add_file(r"C:\Users\Ana\AppData\Local\Packages\Carreras_abc\LocalCache\pistas.bin", 5000, t)
             .add_link_to(r"C:\Program Files\WindowsApps\Carreras", REAL, t)
             .add_link(r"C:\Program Files\WindowsApps\Rota", t);
         let e = Engine::new(Platform { reg: Arc::new(MemRegistry::new()), fs: Arc::new(fs), sys: Arc::new(NullSystem::default()), env: Arc::new(dirs.env_map()), dirs, demo: false });
@@ -1223,13 +1226,21 @@ mod tests {
         // Son de Windows: se miden, pero nunca se ofrece quitar nada de ahí.
         assert!(e.program_dirs(&all[1], &all).is_empty());
         let anchors = e.prepare(&all[1]);
-        assert_eq!(anchors.size_before, 9000);
-        let freed = || e.scan(&all[1], &anchors, ScanMode::AfterUninstall, &|_| {}).uninstaller_bytes;
-        assert_eq!(freed(), 0, "sigue ahí: no se ha liberado nada");
-        for dir in [REAL, r"C:\Program Files\WindowsApps\Carreras"] {
+        assert_eq!(anchors.size_before, 14_000, "con lo que guarda, que Windows borra también");
+        let after = || {
+            let r = e.scan(&all[1], &anchors, ScanMode::AfterUninstall, &|_| {});
+            (r.uninstaller_bytes, r.left_bytes)
+        };
+        assert_eq!(after(), (0, 9000), "sigue ahí: no se ha liberado nada");
+        for dir in [REAL, r"C:\Program Files\WindowsApps\Carreras", r"C:\Users\Ana\AppData\Local\Packages\Carreras_abc"] {
             e.p.fs.remove_dir_all(dir).unwrap();
         }
-        assert_eq!(freed(), 9000);
+        assert_eq!(after(), (14_000, 0));
+        // Lo del usuario, que Raíz devuelve: ocupa, y no son los archivos de la app.
+        let kept = r"C:\Users\Ana\AppData\Local\Packages\Carreras_abc\LocalState";
+        e.p.fs.create_dir_all(kept).unwrap();
+        e.p.fs.write_file(&format!(r"{kept}\mis-pistas.txt"), &[b'x'; 40]).unwrap();
+        assert_eq!(after(), (13_960, 0));
     }
 
     /// Una app de la Store se reconoce por su ejecutable y por su icono del escritorio, que no lleva

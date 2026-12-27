@@ -312,6 +312,8 @@ pub enum Evidence {
 /// Qué hay del usuario dentro de un resto.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Personal {
+    /// Lo que hay en la carpeta de un juego y no puso su tienda: mods, sobre todo.
+    Added,
     /// Escenas, perfiles, listas, pinceles, plantillas.
     Creations,
     /// Servidores y conexiones apuntados a mano, con o sin contraseña.
@@ -361,6 +363,11 @@ impl Leftover {
     /// ¿Es el instalador de un programa? No lo dejó nadie, y el programa puede seguir ahí.
     pub fn is_setup(&self) -> bool {
         self.evidence.iter().any(|e| matches!(e, Evidence::Setup { .. }))
+    }
+
+    /// ¿Es lo que quedará vacío al quitar lo demás?
+    pub fn is_emptied(&self) -> bool {
+        self.evidence.first() == Some(&Evidence::EmptyAfterCleanup)
     }
 
     /// ¿Es con lo que un lanzador sabe que el juego está?

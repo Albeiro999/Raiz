@@ -176,6 +176,42 @@ fn quita_lo_que_puso_epic_y_nada_mas() {
     assert_eq!(left.uninstaller_bytes, anchors.size_before - 45 - 64 - 10);
 }
 
+/// Lo que no puso Epic puede ser un mod: se queda sin marcar. Lo que el juego escribe solo se va con él.
+#[test]
+fn lo_anadido_despues_no_se_marca_solo() {
+    let (added, saved) = (Some(Personal::Added), Some(Personal::SavedGames));
+    // Sin partidas, mods ni ajustes cambiados.
+    let plain = || {
+        let pc = Pc::game();
+        pc.fs.remove_file(&format!(r"{DIR}\options.ini")).unwrap();
+        ["Saves", r"Data\mods"].iter().for_each(|d| pc.fs.remove_dir_all(&format!(r"{DIR}\{d}")).unwrap());
+        pc
+    };
+    let cases = [
+        (r"mods\gordo.pak", added), (r"Data\Paks\sonidos.pak", added), (r"Data\dialog.txt", added), (r"Data\catalog.json", added), (r"Screenshots\1.png", added), (r"Mods\Uno\config.ini", added), (r"Saves\slot0.sav", saved),
+        ("options.ini", None), (r"Saved\Logs\hoy.bin", None), (r"Data\GameUserSettings.json", None), ("output_log.txt", None), (r"Crashes\1\mini.dmp", None), (r"Data\ShaderCache\x.bin", None), ("Desktop.ini", None),
+    ];
+    for (file, kind) in cases {
+        let pc = plain();
+        pc.file(&format!(r"{DIR}\{file}"), 20);
+        let prog = pc.prog();
+        let anchors = pc.e.prepare(&prog);
+        assert_eq!(pc.quit().unwrap(), DONE);
+        let left = pc.e.scan(&prog, &anchors, ScanMode::AfterUninstall, &|_| {});
+        let folder = left.items.iter().find(|i| i.location() == DIR).expect("sale su carpeta");
+        assert_eq!((folder.confidence, folder.personal, folder.selected), (Confidence::High, kind, kind.is_none()), "{file}");
+        pc.e.execute(&prog, &left, &ExecuteOptions { permanent: true, ..Default::default() }).unwrap();
+        assert_eq!(pc.has(&format!(r"{DIR}\{file}")), kind.is_some(), "{file}");
+    }
+    // Un enlace tampoco lo puso Epic.
+    let pc = plain();
+    pc.fs.add_link_to(&format!(r"{DIR}\Data\extra"), r"E:\Mods", pc.now);
+    let prog = pc.prog();
+    let anchors = pc.e.prepare(&prog);
+    assert_eq!(pc.quit().unwrap(), DONE);
+    assert!(pc.e.scan(&prog, &anchors, ScanMode::AfterUninstall, &|_| {}).items.iter().any(|i| i.location() == DIR && i.personal == added && !i.selected));
+}
+
 #[test]
 fn lo_que_epic_reparo_despues_sigue_siendo_suyo() {
     let pc = Pc::game();

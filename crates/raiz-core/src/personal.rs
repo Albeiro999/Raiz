@@ -332,6 +332,12 @@ const GAME_NOISE_NAMES: &[&str] = &[
     "crash", "cache", "boot", "resolution", "display", "window", "unity", "eula", "cookie", "readme", "licen", "changelog", "credits",
 ];
 
+/// Lo que un juego escribe solo en su propia carpeta: ahí los vídeos y las capturas pueden ser de quien juega.
+const LEFT_DIRS: &[&str] = &["cache", "caches", "code cache", "gpucache", "shadercache", "shader_cache", "dawncache", "webcache", "logs", "log", "crashes", "crash", "crashdumps", "crashpad", "crashreportclient", "temp", "tmp", "persistentdownloaddir"];
+const LEFT_EXTENSIONS: &[&str] = &["ini", "cfg", "config", "conf", "toml", "yaml", "yml", "vdf", "log", "dmp", "mdmp", "wer", "tmp", "lock", "pma", "upipelinecache", "ushaderprecache", "ushadercache", "cache", "pdb"];
+/// Donde los juegos buscan los mods, y donde los dejan los cargadores más usados.
+const MOD_DIRS: &[&str] = &["mods", "mod", "~mods", "bepinex"];
+
 /// Aquí dentro nunca hay nada del usuario.
 const SKIP_DIRS: &[&str] = &["node_modules", "cache", "cache2", "code cache", "gpucache", "logs", "crashpad"];
 /// Lo que un programa vuelve a hacer o a descargar solo. «Logs» no: algunos guardan ahí las conversaciones.
@@ -508,6 +514,39 @@ fn scan(p: &Platform, path: &str, game: bool) -> Option<Personal> {
         }
     }
     best
+}
+
+/// ¿Queda en la carpeta de un juego algo que no puso su tienda, que ya se ha llevado lo suyo? `listed`: se sabe
+/// todo lo que puso, así que cuenta cualquier cosa que el juego no escriba solo. Si no se sabe, solo sus mods.
+pub(crate) fn added(p: &Platform, root: &str, listed: bool) -> bool {
+    let mut seen = 0usize;
+    let mut stack = vec![(root.to_string(), false)];
+    while let Some((dir, mods)) = stack.pop() {
+        let list = p.fs.list_dir(&dir);
+        seen += list.len();
+        if seen > MAX_ENTRIES {
+            return listed;
+        }
+        for e in list.into_iter().filter(|e| !crate::scan::ignorable(&e.name)) {
+            let name = e.name.to_lowercase();
+            if e.is_dir && !e.is_link {
+                let mods = mods || MOD_DIRS.contains(&name.as_str());
+                if mods || !LEFT_DIRS.contains(&name.as_str()) {
+                    stack.push((e.path, mods));
+                }
+            } else if mods || listed && (e.is_link || (e.size > 0 || e.remote) && !left_alone(&name)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// ¿Es de lo que un juego escribe solo en su carpeta: ajustes, registros, cachés y cuelgues?
+fn left_alone(name: &str) -> bool {
+    let ext = winpath::extension(name).unwrap_or_default();
+    let said = |w: &&str| matches!(*w, "log" | "logs") || ["settings", "config", "options", "prefs", "crash"].iter().any(|s| w.ends_with(s));
+    LEFT_EXTENSIONS.contains(&ext.as_str()) || (matches!(ext.as_str(), "txt" | "json" | "xml" | "dat") && words(name).iter().any(said))
 }
 
 /// Las cachés de una carpeta con cosas del usuario: lo suyo se queda, pero esto se vuelve a hacer

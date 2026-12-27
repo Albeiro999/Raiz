@@ -194,6 +194,10 @@ pub fn installer_label(lang: Lang, p: &Program) -> &'static str {
     if p.is_epic() {
         return "Epic Games";
     }
+    // Un juego de Steam no tiene desinstalador propio: lo quita Steam.
+    if p.uninstall_string.as_deref().is_some_and(|u| u.to_lowercase().contains("steam://uninstall/")) {
+        return "Steam";
+    }
     match p.installer {
         InstallerKind::Msi => "Windows Installer (MSI)",
         InstallerKind::Inno => "Inno Setup",
@@ -296,6 +300,7 @@ pub fn kind_label(lang: Lang, k: LeftoverKind) -> &'static str {
 /// Lo que hay del usuario en un resto.
 pub fn personal_label(lang: Lang, k: Personal) -> &'static str {
     match k {
+        Personal::Added => lang.pick("Añadido después", "Added later"),
         Personal::Creations => lang.pick("Cosas hechas por ti", "Things you made"),
         Personal::Servers => lang.pick("Servidores guardados", "Saved servers"),
         Personal::Documents => lang.pick("Documentos tuyos", "Your documents"),
@@ -311,6 +316,7 @@ pub fn personal_label(lang: Lang, k: Personal) -> &'static str {
 /// Lo mismo, dentro de una frase.
 pub fn personal_things(lang: Lang, k: Personal) -> &'static str {
     match k {
+        Personal::Added => lang.pick("cosas añadidas después, como mods", "things added later, such as mods"),
         Personal::Creations => lang.pick("perfiles, listas o plantillas que hiciste", "profiles, lists or templates you made"),
         Personal::Servers => lang.pick("servidores guardados", "saved servers"),
         Personal::Documents => lang.pick("documentos o notas", "documents or notes"),

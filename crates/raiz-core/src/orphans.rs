@@ -72,7 +72,7 @@ pub fn find(p: &Platform, installed: &[Program], progress: &dyn Fn(ScanEvent)) -
     f.items.retain(|i| !games(i));
     let snapshot = f.items.clone();
     f.items.retain(|i| !scan::is_target_protected(p, &i.target) && !snapshot.iter().any(|o| scan::covers(&o.target, &i.target)));
-    scan::complete(p, &mut f.items, &|_| false, false);
+    scan::complete(p, &mut f.items, &|_| false, false, None);
     for i in &mut f.items {
         match i.evidence.first() {
             // Un instalador se vuelve a descargar: que esté en tu carpeta no lo hace un documento.

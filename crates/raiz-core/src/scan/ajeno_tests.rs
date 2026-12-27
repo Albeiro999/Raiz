@@ -222,6 +222,49 @@ fn lo_que_se_queda_no_cuenta_como_liberado() {
     assert_eq!(freed(), 10);
 }
 
+/// Steam se lleva lo que descargó. Lo que quede de sus mods lo trajo quien juega: se queda sin marcar.
+#[test]
+fn los_mods_de_un_juego_no_se_van_solos() {
+    let dir = r"D:\SteamLibrary\steamapps\common\Granja Feliz";
+    for (file, mine) in [(r"Mods\Vacas\vacas.dll", true), (r"BepInEx\plugins\x.dll", true), (r"Data\descargado.pak", false), (r"Mods\Desktop.ini", false), ("registro.txt", false)] {
+        let pc = Pc::new();
+        pc.programa("Steam App 7", &[("DisplayName", "Granja Feliz"), ("InstallLocation", dir), ("UninstallString", r#""C:\Program Files (x86)\Steam\steam.exe" steam://uninstall/7"#)])
+            .archivos(&[r"C:\Program Files (x86)\Steam\steam.exe", &format!(r"{dir}\granja.exe"), &format!(r"{dir}\{file}")]);
+        let e = pc.motor();
+        let prog = e.programs().into_iter().find(|p| p.name == "Granja Feliz").unwrap();
+        let folder = |mode| {
+            let r = e.scan(&prog, &e.prepare(&prog), mode, &|_| {});
+            r.items.into_iter().find(|i| i.location() == dir).map(|i| (i.personal, i.selected)).unwrap()
+        };
+        // Sin su desinstalador no se sabe qué trajo quién: con los del juego hay de todo.
+        assert_eq!(folder(ScanMode::Forced), (None, true), "{file}");
+        pc.fs.remove_file(&format!(r"{dir}\granja.exe")).unwrap();
+        pc.reg.delete_key_tree(HKLM, &format!(r"{UNINSTALL}\Steam App 7")).unwrap();
+        assert_eq!(folder(ScanMode::AfterUninstall), (mine.then_some(Personal::Added), !mine), "{file}");
+    }
+}
+
+/// La carpeta del fabricante queda vacía si se va todo lo de dentro: va marcada si va todo, y si no, no.
+#[test]
+fn lo_que_quedara_vacio_va_con_lo_de_dentro() {
+    let (pc, low) = (Pc::new(), r"C:\Users\Ana\AppData\LocalLow\Nieve Studio");
+    pc.programa("Nevada", &[("DisplayName", "Nevada"), ("Publisher", "Nieve Studio"), ("InstallLocation", r"C:\Juegos\Nevada")])
+        .archivos(&[r"C:\Juegos\Nevada\nevada.exe", &format!(r"{low}\Nevada\saves\1.sav")])
+        .valor(HKCU, r"Software\Nieve Studio\Nevada", "Idioma", "es");
+    let mut r = pc.informe("Nevada");
+    let at = |r: &ScanReport, t: &Target| r.items.iter().find(|i| i.target == *t).unwrap_or_else(|| panic!("falta {t:?}: {:?}", r.items)).selected;
+    let (folder, key) = (Target::DirIfEmpty { path: low.into() }, Target::KeyIfEmpty { hive: HKCU, path: r"Software\Nieve Studio".into() });
+    assert_eq!((at(&r, &folder), at(&r, &key)), (false, true), "dentro hay partidas, y se quedan");
+    let mark = |r: &mut ScanReport, what: &str, on: bool| {
+        r.items.iter_mut().filter(|i| i.location().ends_with(what) && !i.is_emptied()).for_each(|i| i.selected = on);
+        super::settle(&mut r.items);
+    };
+    mark(&mut r, r"\Nevada", true);
+    assert_eq!((at(&r, &folder), at(&r, &key)), (true, true));
+    mark(&mut r, r"Nieve Studio\Nevada", false);
+    assert_eq!((at(&r, &folder), at(&r, &key)), (false, false));
+}
+
 /// La consola de sonido de la Store no es dueña de la carpeta del controlador, que viene de fábrica
 /// y no sale en la lista de programas.
 #[test]
