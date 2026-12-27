@@ -747,6 +747,9 @@ fn al_acabar_se_mide_otra_vez() {
     ui.key(Key::Tab, Modifiers::NONE);
     ui.key(Key::Enter, Modifiers::NONE);
     ui.wait_for("Has hecho sitio: tenías 61,4 GB libres y ahora 63,4 GB.");
+    ui.click("Disco: D:");
+    assert!(ui.find("Has hecho sitio").is_empty(), "ha sido en el otro");
+    ui.click("Disco: C:");
     ui.wait_to_click("Hacer sitio");
     ui.wait_for("Archivos que ya no sirven, ");
     assert!(ui.find("Cachés, ").is_empty() && ui.find("73,5 GB libres. 10,1 GB más que ahora").len() == 1, "{}", ui.dump());
@@ -946,6 +949,52 @@ fn siempre_se_dice_como_ha_acabado() {
     ui.key(Key::Tab, Modifiers::NONE);
     ui.key(Key::Enter, Modifiers::NONE);
     ui.wait_for("86,0 MB se guardan por si acaso: ese sitio se gana al vaciarlos en Historial.");
+}
+
+/// Lo que no tiene vuelta atrás se pregunta como tal: vaciar lo guardado o la papelera, y todo si el borrado es definitivo.
+/// Y si apenas se gana nada, no se dice que se ha hecho sitio.
+#[test]
+fn lo_que_no_vuelve_se_pregunta_como_tal() {
+    let mut ui = Ui::new(Page::Disk);
+    keep(&mut ui, "Free PDF");
+    ui.open_room();
+    ui.wait_for("Guardado por si acaso, ");
+    let danger = |ui: &Ui| ui.app.room_text().2;
+    assert!(danger(&ui), "vacía lo guardado");
+    ui.click("Guardado por si acaso, ");
+    assert!(!danger(&ui), "temporales, cachés y programas");
+    ui.click("Papelera, ");
+    assert!(danger(&ui), "vacía la papelera");
+    for n in ["Papelera, ", "Archivos que ya no sirven, ", "Cachés, ", "Hollow Grove, ", "Zoom Workplace, ", "Node.js, ", "VLC media player, ", "Instaladores en Descargas, "] {
+        ui.click(n);
+    }
+    assert!(!danger(&ui), "se guarda por si acaso");
+    (ui.app.settings.permanent_delete, ui.app.settings.language) = (true, crate::settings::LangPref::Es);
+    ui.settle();
+    ui.wait_to_click("Hacer sitio");
+    assert!(danger(&ui) && asked(&ui).as_deref() == Some("Borra para siempre 57,0 MB de sobras."), "{:?}", asked(&ui));
+    ui.key(Key::Tab, Modifiers::NONE);
+    ui.key(Key::Enter, Modifiers::NONE);
+    ui.wait_for("Hecho: 57,0 MB liberados.");
+    ui.wait_for("¿En qué se va tu disco?");
+    assert!(ui.find("Has hecho sitio").is_empty(), "{}", ui.dump());
+}
+
+/// Un aviso largo se queda lo que se tarda en leerlo.
+#[test]
+fn un_aviso_dura_lo_que_se_tarda_en_leerlo() {
+    let mut ui = Ui::new(Page::Home);
+    let ctx = ui.ctx.clone();
+    let lasts = |ui: &mut Ui, letters: usize| {
+        ui.app.toast(&ctx, crate::app::ToastKind::Info, "a".repeat(letters));
+        let from = ui.time;
+        ui.wait_for("Cerrar el aviso: aaa");
+        while !ui.find("Cerrar el aviso: aaa").is_empty() {
+            ui.run(Vec::new());
+        }
+        (ui.time - from).round() as i64
+    };
+    assert_eq!((lasts(&mut ui, 20), lasts(&mut ui, 180)), (5, 13));
 }
 
 /// Pedir otra cosa en Programas mientras se hace sitio no mezcla las dos listas.

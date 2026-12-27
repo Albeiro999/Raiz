@@ -596,10 +596,11 @@ pub fn offer_text(lang: Lang, o: &Offer, programs: &[Program]) -> (String, Strin
         Thing::Idle(id) | Thing::Used(id) => {
             let prog = programs.iter().find(|p| p.id == *id);
             let ago = |days| fmt_ago(lang, Utc::now() - chrono::Duration::days(days));
-            let note = match o.days {
-                Some(days) if days >= IDLE_DAYS && prog.is_some_and(works_unseen) => lang.fill("Se abrió {}, pero trabaja sin que lo abras: puede hacer falta.", "Last opened {}, but it works without you opening it: it may be needed.", &[&ago(days)]),
-                Some(days) => lang.fill("Se abrió por última vez {}.", "Last opened {}.", &[&ago(days)]),
-                None => lang.pick("No se sabe cuándo se abrió.", "It is not known when it was opened.").into(),
+            let note = match (o.days, prog.is_some_and(works_unseen)) {
+                (Some(days), true) if days >= IDLE_DAYS => lang.fill("Se abrió {}, pero trabaja sin que lo abras: puede hacer falta.", "Last opened {}, but it works without you opening it: it may be needed.", &[&ago(days)]),
+                (None, true) => lang.pick("Trabaja sin que lo abras: puede hacer falta.", "It works without you opening it: it may be needed.").into(),
+                (Some(days), _) => lang.fill("Se abrió por última vez {}.", "Last opened {}.", &[&ago(days)]),
+                (None, _) => lang.pick("No se sabe cuándo se abrió.", "It is not known when it was opened.").into(),
             };
             return (prog.map(|p| p.name.clone()).unwrap_or_default(), note);
         }

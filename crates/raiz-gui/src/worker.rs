@@ -989,6 +989,26 @@ mod tests {
         }
     }
 
+    /// Haciendo sitio, lo que no ha empezado al parar no se hace.
+    #[test]
+    fn al_parar_no_se_empieza_otra_cosa() {
+        for stop in [true, false] {
+            let engine = Engine::demo();
+            let bin = raiz_core::room::junk(&Thing::Bin, &[], r"C:\", true);
+            let (tx, rx) = channel();
+            make_room(engine, Tx::new(tx, egui::Context::default()), 1, r"C:\".into(), vec![(vec![Thing::Bin], RoomStep::Clean(bin))], Vec::new(), false, Arc::new(AtomicBool::new(stop)));
+            let mut did = 0;
+            loop {
+                match rx.recv_timeout(Duration::from_secs(60)).expect("no termina") {
+                    Msg::Room(1, RoomMsg::Did(_, Did::Cleaned(Ok(o)))) => did += o.freed,
+                    Msg::Room(1, RoomMsg::Finished { .. }) => break,
+                    _ => {}
+                }
+            }
+            assert_eq!(did == 0, stop, "{did}");
+        }
+    }
+
     /// «Parar» termina con el que está; al cerrar la ventana ya no se empieza a quitar nada.
     #[test]
     fn al_cerrar_no_se_quita_nada_mas() {
