@@ -21,6 +21,7 @@ public static class S {
 }
 '@
 
+Write-Host (Get-CimInstance Win32_OperatingSystem | ForEach-Object { "$($_.Caption) $($_.Version)" })
 $privada = "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
 function Permisos($path) { (Get-Acl -LiteralPath $path).GetSecurityDescriptorSddlForm("Access") }
 function Dice($que, $raiz) {
