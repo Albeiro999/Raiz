@@ -1,14 +1,14 @@
 # Pruebas del motor con programas de verdad en un Windows de verdad. Instala, quita con raiz-cli
 # y comprueba. Cambia mucho el equipo: solo para máquinas de usar y tirar (CI).
 # Cada comprobación dice OK o ERROR y no para.
-param([string]$Cli = "target\release\raiz-cli.exe")
+param([string]$Cli = "target\release\raiz-cli.exe", [string]$Partes = "reales,inventado,resto,parecidos,epic,store,steam,disco")
 $ErrorActionPreference = "Continue"
 if (-not $env:CI) { Write-Host "ERROR: solo se ejecuta en CI (cambia el equipo)"; exit 1 }
 $Cli = (Resolve-Path $Cli).Path
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
 . "$PSScriptRoot\e2e\comun.ps1"
-foreach ($parte in "reales", "inventado", "resto", "parecidos") {
+foreach ($parte in $Partes -split ',') {
   try { . "$PSScriptRoot\e2e\$parte.ps1" }
   catch { Fallo "la parte '$parte' se cortó: $_ ($($_.InvocationInfo.PositionMessage))" }
 }

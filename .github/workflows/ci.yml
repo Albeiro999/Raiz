@@ -84,9 +84,17 @@ jobs:
           path: dist/Raiz-instalador.exe
           if-no-files-found: error
 
+  # En dos equipos a la vez: cada uno tarda un cuarto de hora.
   e2e:
     needs: windows
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { nombre: programas, partes: "reales,inventado,resto,parecidos" }
+          - { nombre: tiendas y disco, partes: "epic,store,steam,disco" }
+    name: e2e (${{ matrix.nombre }})
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
@@ -95,8 +103,8 @@ jobs:
           path: target/release
       - name: Pruebas con programas reales
         shell: pwsh
-        run: ./.github/scripts/e2e.ps1 -Cli target\release\raiz-cli.exe
+        run: ./.github/scripts/e2e.ps1 -Cli target\release\raiz-cli.exe -Partes "${{ matrix.partes }}"
       - name: Lo que guardó la 0.1.2 se puede devolver
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.nombre == 'programas' }}
         shell: pwsh
         run: ./.github/scripts/de-la-0.1.ps1 -Cli target\release\raiz-cli.exe
