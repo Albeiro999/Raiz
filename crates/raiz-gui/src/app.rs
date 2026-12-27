@@ -709,6 +709,8 @@ impl RaizApp {
         let mut go = None;
         Panel::left("sidebar").exact_size(width).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.panel).inner_margin(Margin { left: 12, right: 12, top: 16, bottom: 14 })).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
+            let notes = usize::from(self.engine.is_demo() || !self.is_admin) + usize::from(self.update.is_some());
+            let tall = nav_height(ui.available_height(), notes);
             brand(ui, narrow);
             ui.add_space(14.0);
             for (i, page) in Page::ALL.into_iter().enumerate() {
@@ -717,7 +719,7 @@ impl RaizApp {
                     Page::History => Some(self.kept().0).filter(|n| *n > 0).map(|n| lang.number(n as u64)),
                     _ => None,
                 };
-                if nav_item(ui, page.icon(), page.label(lang), badge.as_deref(), i + 1, self.page == page, narrow).clicked() {
+                if nav_item(ui, page.icon(), page.label(lang), badge.as_deref(), i + 1, self.page == page, narrow, tall).clicked() {
                     go = Some(page);
                 }
             }
@@ -1177,6 +1179,17 @@ fn scaled_icon(ctx: &Context, img: &IconImage) -> Option<egui::ColorImage> {
     Some(egui::ColorImage::from_rgba_unmultiplied([buf.width() as usize, buf.height() as usize], buf.as_raw()))
 }
 
+/// Lo que ocupan la marca, las páginas a ese alto cada una y los avisos del pie.
+fn nav_tall(item: f32, notes: usize) -> f32 {
+    let pages = Page::ALL.len() as f32;
+    46.0 + 4.0 + 14.0 + pages * item + (pages - 1.0) * 4.0 + notes as f32 * 44.0
+}
+
+/// Alto de cada página en la barra: si no caben con los avisos, se aprietan.
+fn nav_height(room: f32, notes: usize) -> f32 {
+    ((room - nav_tall(0.0, notes)) / Page::ALL.len() as f32).floor().clamp(28.0, 40.0)
+}
+
 /// La planta de Raíz, su línea de tierra y el nombre.
 fn brand(ui: &mut Ui, narrow: bool) {
     let (p, s) = (Palette::of(ui), Soil::of(ui));
@@ -1216,9 +1229,10 @@ pub fn logo(m: &mut Mesh, foot: Pos2, scale: f32, s: &Soil, f: f32) {
     leaf(m, v(0.0, -6.0), vec2(-0.78, -0.63), blade(12.5, 6.6, -0.22, s.leaf, s.leaf_light), f);
 }
 
-fn nav_item(ui: &mut Ui, icon: &'static str, label: &str, badge: Option<&str>, n: usize, selected: bool, narrow: bool) -> egui::Response {
+#[allow(clippy::too_many_arguments)]
+fn nav_item(ui: &mut Ui, icon: &'static str, label: &str, badge: Option<&str>, n: usize, selected: bool, narrow: bool, tall: f32) -> egui::Response {
     let p = Palette::of(ui);
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, selected, badge.map_or_else(|| label.to_string(), |b| format!("{label}, {b}"))));
     let t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() || resp.has_focus(), ui.style().animation_time);
     let on = ui.ctx().animate_bool_with_time(resp.id.with("on"), selected, ui.style().animation_time);
@@ -1260,4 +1274,19 @@ fn side_note(ui: &mut Ui, icon: &'static str, color: Color32, label: &str, tip: 
         ui.painter().rect_stroke(rect, 11, Stroke::new(2.0, p.info), StrokeKind::Inside);
     }
     resp.on_hover_text(tip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn la_barra_lateral_no_monta_los_avisos_sobre_las_paginas() {
+        // 383: lo que queda de alto en la ventana mínima (900x620) con la letra al 150 %.
+        for (room, notes) in [(383.0, 0), (383.0, 1), (413.0, 2), (590.0, 2)] {
+            let h = nav_height(room, notes);
+            assert!(nav_tall(h, notes) <= room, "{room} {notes}: {h}");
+        }
+        assert_eq!(nav_height(590.0, 2), 40.0);
+    }
 }

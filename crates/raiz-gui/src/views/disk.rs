@@ -967,6 +967,8 @@ fn sky_sign(painter: &Painter, canvas: Rect, lang: Lang, g: &Ground, color: egui
         let of = lang.fill("{} de {}", "{} of {}", &[&percent(lang, g.drive.free, g.drive.total), &fmt_size(lang, g.drive.total)]);
         kit::galley_fit(painter, &of, theme::body(14.0), color, w)
     });
+    // En un cielo estrecho (letra muy grande, ventana mínima) la cifra se achica antes que cortarse.
+    let size = [size, 17.0].into_iter().find(|s| kit::galley(painter, free.as_str(), theme::display(*s), color).size().x <= w).unwrap_or(14.0);
     (kit::galley_fit(painter, &free, theme::display(size), color, w), of)
 }
 
@@ -1206,6 +1208,19 @@ mod tests {
 
     fn names(s: &Spot, g: &Ground) -> Vec<String> {
         s.walk(g).unwrap().1.iter().map(|x| x.name.clone()).collect()
+    }
+
+    /// Con la letra muy grande en la ventana mínima el cielo es estrecho: la cifra se achica, no se corta.
+    #[test]
+    fn lo_libre_se_lee_entero_en_un_cielo_estrecho() {
+        let g = Ground::unknown(&Drive { root: ROOT.into(), label: String::new(), total: 476 << 30, free: 61 << 30 });
+        for lang in [Lang::Es, Lang::En] {
+            kit::measure(600.0, |ui| {
+                let canvas = Rect::from_min_size(egui::Pos2::ZERO, vec2(165.0, 280.0));
+                let (free, _) = sky_sign(ui.painter(), canvas, lang, &g, egui::Color32::WHITE);
+                assert!(!free.elided, "{}", free.text());
+            });
+        }
     }
 
     /// Una carpeta que solo tiene otra es un pasillo: se pasa de largo al entrar y también al salir.
