@@ -244,14 +244,15 @@ fn la_lista_de_programas_dice_si_esta_marcado() {
     let ring = |ui: &Ui| ui.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke.color == info && r.rect.width() > 500.0));
     assert!(ring(&ui), "no se ve el foco en la lista");
     ui.key(Key::ArrowDown, Modifiers::NONE);
-    assert!(ui.focused_name().starts_with("Hollow Grove, 6,0 GB, ") && ui.focused_name().contains(", sin marcar, 1 de "), "{}", ui.focused_name());
+    // La primera de la lista es el juego que más ocupa.
+    assert!(ui.focused_name().starts_with("Vastlands of Oru, 94,3 GB, ") && ui.focused_name().contains(", sin marcar, 1 de "), "{}", ui.focused_name());
     ui.key(Key::Space, Modifiers::NONE);
     assert!(ui.focused_name().contains(", marcado, "), "{}", ui.focused_name());
-    let tick = ui.find("Marcar Hollow Grove");
+    let tick = ui.find("Marcar Vastlands of Oru");
     assert!(tick.len() == 1 && tick[0].role() == Role::CheckBox && tick[0].toggled() == Some(Toggled::True));
-    assert_eq!(ui.find("Desinstalar: Hollow Grove")[0].role(), Role::Button);
+    assert_eq!(ui.find("Desinstalar: Vastlands of Oru")[0].role(), Role::Button);
     // Los datos de la ficha y lo que no está bien.
-    assert!(!ui.find("Ocupa: 6,0 GB").is_empty() && !ui.find("Instalador: ").is_empty());
+    assert!(!ui.find("Ocupa: 94,3 GB").is_empty() && !ui.find("Instalador: ").is_empty());
     assert!(ui.nodes.iter().any(|(_, n)| n.role() == Role::ListItem && Ui::name(n).ends_with(", se desinstala mal")) || {
         ui.click("Se desinstalan mal");
         ui.nodes.iter().any(|(_, n)| n.role() == Role::ListItem && Ui::name(n).ends_with(", se desinstala mal"))

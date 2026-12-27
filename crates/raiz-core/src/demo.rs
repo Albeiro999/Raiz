@@ -4,7 +4,8 @@
 //! extremo a extremo del buscador de restos. Contiene:
 //!
 //! * ruido del sistema que nunca se debe tocar (Windows, Microsoft, documentos del usuario...),
-//! * 18 programas instalados con sus restos típicos (carpetas, registro, servicios, tareas,
+//! * dos discos, con lo que ocupa cada cosa,
+//! * 21 programas instalados y dos juegos que solo apunta Epic, con sus restos típicos (carpetas, registro, servicios, tareas,
 //!   accesos directos, extensiones de shell, PATH...),
 //! * rastros de uso (UserAssist), procesos en ejecución y aplicaciones de Microsoft Store.
 //!
@@ -20,10 +21,13 @@ use std::time::{Duration, SystemTime};
 use chrono::{DateTime, TimeZone, Utc};
 
 use crate::mem::{MemFs, MemRegistry};
-use crate::model::{DiskSpace, FileInfo, Hive, IconImage, ProcessInfo, RecycleBin, StoreApp};
+use crate::model::{DiskSpace, Drive, FileInfo, Hive, IconImage, ProcessInfo, RecycleBin, StoreApp};
 use crate::platform::{FileSystem, KnownDirs, Platform, REG_NONE, RegValue, Registry, System};
 use crate::winpath;
 
+pub(crate) mod epic;
+mod files;
+mod games;
 mod history;
 mod junk;
 mod orphans;
@@ -817,7 +821,8 @@ fn hollow_grove(c: &Ctx, out: &mut Vec<Official>) {
         size_kb: 0,
         msi: false,
     });
-    let mut o = off("Hollow Grove", &[], &[&dir], vec![un]);
+    let note = games::manifest(c, &steam, 1_234_560, "Hollow Grove");
+    let mut o = off("Hollow Grove", &[], &[&dir, &note], vec![un]);
     o.markers.push("steam://uninstall/1234560".into());
     out.push(o);
 }
@@ -935,7 +940,7 @@ fn spotify(c: &Ctx, out: &mut Vec<Official>) {
     let storage = format!(r"{}\Spotify\Storage", d.local_app_data);
     let files: Vec<(String, u32)> = (0..12).map(|i| (format!("{:02x}\\spotify-{i:02}.file", i * 7), 1)).collect();
     let refs: Vec<(&str, u32)> = files.iter().map(|(n, w)| (n.as_str(), *w)).collect();
-    c.bulk(&storage, &refs, 1200 * MB, t2);
+    c.bulk(&storage, &refs, 4_900 * MB, t2);
     c.text(&format!(r"{}\Spotify\Data\prefs", d.local_app_data), "audio.volume=0.8\r\n", t2);
     c.sz(CU, r"Software\Microsoft\Windows\CurrentVersion\Run", "Spotify", &format!(r#""{exe}" --autostart --minimized"#));
     let sp = r"Software\Classes\spotify";
@@ -977,7 +982,7 @@ fn discord(c: &Ctx, out: &mut Vec<Official>) {
     );
     c.file(&format!(r"{dir}\packages\discord-1.0.9163-full.nupkg"), 100 * MB, t);
     c.text(&format!(r"{dir}\packages\RELEASES"), "ABCDEF0123456789 discord-1.0.9163-full.nupkg 104857600\r\n", t);
-    c.bulk(&format!(r"{}\discord\Cache\Cache_Data", d.app_data), &[("data_0", 1), ("data_1", 5), ("data_2", 20), ("data_3", 40)], 500 * MB, t2);
+    c.bulk(&format!(r"{}\discord\Cache\Cache_Data", d.app_data), &[("data_0", 1), ("data_1", 5), ("data_2", 20), ("data_3", 40)], 1_900 * MB, t2);
     c.text(&format!(r"{}\discord\settings.json", d.app_data), "{\"IS_MAXIMIZED\":false,\"SKIP_HOST_UPDATE\":true}", t2);
     c.dir(&format!(r"{}\discord\Local Storage\leveldb", d.app_data), t2);
     let cmd = format!(r"{update} --processStart Discord.exe");
@@ -1382,6 +1387,8 @@ pub struct DemoSystem {
     bin: Mutex<RecycleBin>,
     /// Lo que ocupaba todo al empezar: lo que falte después es espacio que se ha liberado.
     used: u64,
+    /// Lo que quedan de actualizaciones para otros equipos.
+    delivery: Mutex<u64>,
 }
 
 impl DemoSystem {
@@ -1553,9 +1560,34 @@ impl System for DemoSystem {
         startup::file_info(path)
     }
 
-    fn disk_space(&self, _path: &str) -> Option<DiskSpace> {
-        let freed = self.used.saturating_sub(self.fs.dir_size(&self.dirs.system_drive));
+    fn disk_space(&self, path: &str) -> Option<DiskSpace> {
+        if path.get(..2).is_some_and(|d| d.eq_ignore_ascii_case("D:")) {
+            // En el de los juegos, Windows casi no tiene nada.
+            let total = 931 * GB;
+            return Some(DiskSpace { total, free: total.saturating_sub(self.fs.dir_size(r"D:\") + 180 * MB) });
+        }
+        let freed = self.used.saturating_sub(self.fs.dir_size(&self.dirs.system_drive)) + files::DELIVERY.saturating_sub(*self.delivery.lock().unwrap());
         Some(DiskSpace { total: 476 * GB, free: 61 * GB + 400 * MB + freed })
+    }
+
+    fn drives(&self) -> Vec<Drive> {
+        [(self.dirs.system_drive.as_str(), ""), (r"D:\", "Juegos")]
+            .into_iter()
+            .filter_map(|(root, label)| self.disk_space(root).map(|d| Drive { root: root.into(), label: label.into(), total: d.total, free: d.free }))
+            .collect()
+    }
+
+    fn restore_points_size(&self, drive: &str) -> Option<u64> {
+        winpath::eq(drive, &self.dirs.system_drive).then_some(files::RESTORE_POINTS)
+    }
+
+    fn delivery_cache(&self) -> Option<u64> {
+        Some(*self.delivery.lock().unwrap())
+    }
+
+    fn clear_delivery_cache(&self) -> io::Result<()> {
+        *self.delivery.lock().unwrap() = 0;
+        Ok(())
     }
 
     fn open_web(&self, _url: &str) -> io::Result<()> {
@@ -1575,6 +1607,7 @@ impl System for DemoSystem {
     }
 
     fn empty_recycle_bin(&self) -> io::Result<()> {
+        let _ = self.fs.remove_dir_all(&format!(r"{}$Recycle.Bin", self.dirs.system_drive));
         *self.bin.lock().unwrap() = RecycleBin::default();
         Ok(())
     }
@@ -1616,6 +1649,8 @@ pub fn demo_platform() -> Platform {
     junk::add(&c);
     orphans::add(&c);
     history::add(&c);
+    files::add(&c);
+    games::add(&c, &mut officials);
 
     let d = &dirs;
     user_assist(
@@ -1637,6 +1672,11 @@ pub fn demo_platform() -> Platform {
             (format!(r"{}\NVIDIA Corporation\NVIDIA GeForce Experience\NVIDIA GeForce Experience.exe", d.program_files), 8, 220),
             (format!(r"{}\nodejs\node.exe", d.program_files), 17, 190),
             (r"C:\Windows\System32\notepad.exe".to_string(), 33, 4),
+            (format!(r"{}\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe", d.program_files_x86), 40, 6),
+            (r"D:\SteamLibrary\steamapps\common\Vastlands of Oru\Vastlands.exe".to_string(), 52, 215),
+            (r"D:\SteamLibrary\steamapps\common\Cumbres de Ferralón\Ferralon.exe".to_string(), 96, 1),
+            (format!(r"{}\Epic Games\MareaDeCobre\Marea.exe", d.program_files), 18, 47),
+            (r"D:\Epic Games\JardinesEnOrbita\Jardines.exe".to_string(), 25, 12),
         ],
     );
 
@@ -1651,6 +1691,7 @@ pub fn demo_platform() -> Platform {
         officials,
         bin: Mutex::new(RecycleBin { items: 23, bytes: 1_640 * MB }),
         used: fs.dir_size(&dirs.system_drive),
+        delivery: Mutex::new(files::DELIVERY),
     };
 
     Platform {
@@ -1679,10 +1720,11 @@ mod tests {
     fn creates_all_uninstall_keys() {
         let p = demo_platform();
         assert!(p.demo);
-        // 17 elementos de la lista; el 11 son dos entradas (GeForce Experience y el controlador).
-        assert_eq!(uninstall_count(&p), 18);
+        // 17 elementos de la lista (el 11 son dos entradas: GeForce Experience y el controlador), el
+        // lanzador de Epic y los dos juegos de Steam de `D:`.
+        assert_eq!(uninstall_count(&p), 21);
         assert_eq!(p.reg.subkeys(CU, &format!(r"Software\{UNINSTALL}")).len(), 4);
-        assert_eq!(p.reg.subkeys(LM, &format!(r"SOFTWARE\WOW6432Node\{UNINSTALL}")).len(), 5);
+        assert_eq!(p.reg.subkeys(LM, &format!(r"SOFTWARE\WOW6432Node\{UNINSTALL}")).len(), 6);
     }
 
     #[test]
@@ -1747,7 +1789,7 @@ mod tests {
         assert!(p.fs.exists(r"C:\Users\Ana\AppData\Roaming\Mozilla\Firefox"));
         assert!(p.reg.key_exists(LM, r"SOFTWARE\Mozilla\Mozilla Firefox\128.0 (x64 es-ES)\Main"));
         assert!(p.fs.exists(r"C:\Program Files (x86)\Mozilla Maintenance Service\maintenanceservice.exe"));
-        assert_eq!(uninstall_count(&p), 17);
+        assert_eq!(uninstall_count(&p), 20);
     }
 
     #[test]
@@ -1854,6 +1896,111 @@ mod tests {
         for part in ["UserGpuPreferences", "NotifyIconSettings", "AppCrash_vlc.exe"] {
             assert!(found.iter().any(|l| l.contains(part)), "{part}: {found:?}");
         }
+    }
+
+    use crate::disk::{Ground, Layer, Part, What};
+    use crate::engine::Engine;
+
+    fn ground(e: &Engine, i: usize) -> Ground {
+        e.ground(&e.drives()[i], &e.programs(), &AtomicBool::new(false), &|_| {}).unwrap()
+    }
+
+    /// Lo mayor de una capa: su nombre.
+    fn top(g: &Ground, layer: Layer) -> &str {
+        &g.strata.iter().find(|s| s.layer == layer).unwrap().stones[0].name
+    }
+
+    #[test]
+    fn el_mapa_de_cada_disco_cuadra() {
+        let e = Engine::demo();
+        let drives = e.drives();
+        assert_eq!(drives.iter().map(|d| (d.root.as_str(), d.label.as_str(), d.total / GB)).collect::<Vec<_>>(), [(r"C:\", "", 476), (r"D:\", "Juegos", 931)]);
+        for (i, layers) in [(0, &[Layer::Yours, Layer::Programs, Layer::Games, Layer::Data, Layer::Trash, Layer::Other, Layer::Windows][..]), (1, &[Layer::Games, Layer::Other, Layer::Windows][..])] {
+            let g = ground(&e, i);
+            // De Raíz solo está el historial: casi nada.
+            assert_eq!(g.strata.iter().filter(|s| s.layer != Layer::Kept || s.bytes > MB).map(|s| s.layer).collect::<Vec<_>>(), layers, "{i}");
+            assert_eq!(g.strata.iter().map(|s| s.bytes).sum::<u64>(), g.drive.total - g.drive.free, "{i}");
+            assert_eq!((g.pending, g.unseen), (0, 0));
+        }
+        let c = ground(&e, 0);
+        assert_eq!(top(&c, Layer::Games), "Marea de Cobre");
+        assert_eq!(top(&c, Layer::Other), "Proyectos");
+        for (layer, first) in [(Layer::Programs, "Common Files"), (Layer::Data, ".ollama"), (Layer::Trash, "$Recycle.Bin")] {
+            assert_eq!(top(&c, layer), first);
+        }
+        let yours = &c.strata.iter().find(|s| s.layer == Layer::Yours).unwrap().stones[0];
+        assert_eq!(yours.what, What::Place(crate::disk::Place::Videos));
+        assert!((68 * GB..72 * GB).contains(&yours.bytes) && yours.inside.len() >= 5);
+        // Windows: lo que queda, con la hibernación y la memoria de reserva, tiene que ser creíble.
+        let windows = c.strata.iter().find(|s| s.layer == Layer::Windows).unwrap();
+        let part = |p: Part| windows.stones.iter().find(|s| s.what == What::Windows(p)).map_or(0, |s| s.bytes);
+        let core = part(Part::System) + part(Part::Hibernation) + part(Part::PageFile);
+        assert!((30 * GB..60 * GB).contains(&core), "{}", core / GB);
+        assert_eq!(part(Part::RestorePoints), files::RESTORE_POINTS);
+        assert!(part(Part::OldWindows) > 20 * GB && part(Part::Updates) > 0 && part(Part::Installers) > 0);
+        let d = ground(&e, 1);
+        assert_eq!(top(&d, Layer::Games), "Vastlands of Oru");
+        assert_eq!(top(&d, Layer::Other), "Copias");
+        assert!(d.strata.last().unwrap().bytes < GB);
+    }
+
+    #[test]
+    fn lo_que_guardan_fuera_es_suyo() {
+        let e = Engine::demo();
+        let all = e.programs();
+        let data = |name: &str| e.data(all.iter().find(|p| p.name.contains(name)).unwrap(), &all);
+        for (name, min, dir) in [
+            ("Discord", 1_900 * MB, r"AppData\Roaming\discord"),
+            ("Spotify", 4_900 * MB, r"AppData\Local\Spotify"),
+            ("Visual Studio Code", 500 * MB, r".vscode"),
+            ("Acrobat", 600 * MB, r"AppData\Local\Adobe"),
+        ] {
+            let found = data(name);
+            assert!(found.iter().map(|d| d.bytes).sum::<u64>() >= min && found.iter().any(|d| d.path.contains(dir)), "{name}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn el_juego_de_epic_se_quita_y_el_mod_se_queda() {
+        let e = Engine::demo();
+        let all = e.programs();
+        let game = all.iter().find(|p| p.name == "Jardines en órbita").unwrap();
+        assert!(game.epic.is_some() && all.iter().any(|p| p.name == "Marea de Cobre" && p.epic.is_some()));
+        let free = e.drives()[1].free;
+        let done = e.run_uninstaller(game, false, false, &AtomicBool::new(false)).unwrap();
+        assert_eq!(done, crate::model::UninstallOutcome::Finished { exit_code: Some(0) });
+        let dir = r"D:\Epic Games\JardinesEnOrbita";
+        assert!(!e.p.fs.exists(&format!(r"{dir}\Jardines.exe")) && !e.p.fs.exists(&format!(r"{dir}\Content")));
+        assert!(e.p.fs.exists(&format!(r"{dir}\Mods\mas-semillas.pak")));
+        assert!(e.programs().iter().all(|p| p.name != "Jardines en órbita"));
+        assert!(e.drives()[1].free - free > 38 * GB);
+    }
+
+    #[test]
+    fn la_limpieza_y_las_sobras_nuevas() {
+        use crate::cleanup::JunkKind;
+        use crate::model::{Evidence, Target};
+        let e = Engine::demo();
+        let junk = e.junk(&|_| {});
+        let paths: Vec<&str> = junk.iter().flat_map(|g| g.items.iter().map(|i| i.path.as_str())).collect();
+        for part in [r"shadercache\2210480", r"shadercache\1875630", r"NVIDIA Corporation\Downloader\4f8c2a1e9d", "webcache_4430"] {
+            assert!(paths.iter().any(|p| p.contains(part)), "{part}: {paths:?}");
+        }
+        assert!(junk.iter().any(|g| g.kind == JunkKind::DeliveryCache && g.bytes == files::DELIVERY));
+        let found = e.orphans(&|_| {}).items;
+        for (name, why) in [("Neon Caravan", "NoGame"), ("FaroHundido", "NoGame"), ("vlc-3.0.20-win64.exe", "AlreadyInstalled"), ("audacity-win", "Setup")] {
+            let item = found.iter().find(|i| matches!(&i.target, Target::Path { path, .. } if path.contains(name))).unwrap_or_else(|| panic!("{name}: {found:?}"));
+            assert!(!item.selected && item.evidence.iter().any(|x| format!("{x:?}").starts_with(why)), "{name}: {:?}", item.evidence);
+        }
+        assert!(found.iter().all(|i| !i.evidence.iter().any(|x| matches!(x, Evidence::LostLibrary { .. }))));
+        // El juego que más ocupa lleva meses sin abrirse y otro se usó ayer.
+        let (all, usage, procs) = (e.programs(), e.usage_index(), e.processes());
+        let days = |name: &str| {
+            let p = all.iter().find(|p| p.name == name).unwrap();
+            (Utc::now() - e.stats(p, &all, &procs, &usage).last_used.unwrap()).num_days()
+        };
+        assert!(days("Vastlands of Oru") > 180);
+        assert_eq!(days("Cumbres de Ferralón"), 1);
     }
 
     #[test]
