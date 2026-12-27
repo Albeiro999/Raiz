@@ -30,6 +30,7 @@ mod files;
 mod games;
 mod history;
 mod junk;
+mod news;
 mod orphans;
 mod startup;
 
@@ -1694,14 +1695,14 @@ pub fn demo_platform() -> Platform {
         delivery: Mutex::new(files::DELIVERY),
     };
 
-    Platform {
+    news::add(Platform {
         reg,
         fs,
         sys: Arc::new(sys),
         env: Arc::new(dirs.env_map().into_iter().collect::<HashMap<_, _>>()),
         dirs,
         demo: true,
-    }
+    })
 }
 
 #[cfg(test)]

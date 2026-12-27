@@ -11,7 +11,7 @@
 //! 5. [`quarantine`] los mueve a una cuarentena recuperable en vez de borrarlos.
 //!
 //! Además: [`orphans`] busca lo que dejaron programas que ya no están, [`cleanup`] vacía
-//! archivos temporales, [`disk`] mide en qué se va un disco, [`startup`] enseña lo que arranca con Windows y [`history`] recuerda
+//! archivos temporales, [`disk`] mide en qué se va un disco, [`startup`] enseña lo que arranca con Windows, `news` dice qué programas han aparecido y [`history`] recuerda
 //! lo que se quitó. [`menu`] pone «Desinstalar con Raíz» en el botón derecho. [`text`] tiene los textos que comparten la interfaz y la CLI.
 //!
 //! Todo el acceso al sistema pasa por [`platform::Platform`], así el motor se prueba
@@ -31,6 +31,7 @@ pub mod menu;
 pub mod model;
 pub mod msi;
 pub mod names;
+mod news;
 pub mod orphans;
 pub mod personal;
 pub mod platform;

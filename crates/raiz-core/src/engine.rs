@@ -351,8 +351,8 @@ impl Engine {
     }
 
     /// Los programas que no estaban la última vez que se abrió Raíz, y qué día fue esa vez.
-    pub fn news(&self, _programs: &[Program]) -> HashMap<String, chrono::DateTime<Utc>> {
-        HashMap::new()
+    pub fn news(&self, programs: &[Program]) -> HashMap<String, chrono::DateTime<Utc>> {
+        crate::news::check(&self.p, programs, Utc::now())
     }
 
     /// Los discos fijos del equipo, con el de Windows el primero.

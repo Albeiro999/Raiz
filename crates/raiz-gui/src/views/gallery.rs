@@ -28,7 +28,11 @@ pub fn ui(ui: &mut Ui) {
     }
     for (i, n) in names.iter().enumerate() {
         let foot = pos2(x(i), ground.top(x(i)) + 2.0);
-        let v = if i == 11 { Vigor::Stump } else { Vigor::Days(vigor[5 - i % 2]) };
+        let v = match i {
+            11 => Vigor::Stump,
+            1 | 4 | 7 => Vigor::Sprout,
+            _ => Vigor::Days(vigor[5 - i % 2]),
+        };
         Plant { seed: i as u64 * 1000 + 17 + find(i as u64), vigor: v, height: 70.0 }.paint(&mut m, foot, 0.0, 1.0, &s, f);
         let depth = 60.0 + 20.0 * i as f32;
         Roots::new(theme::hash(n), depth, col * 0.42).paint(&mut m, foot + vec2(0.0, 34.0), 1.0, s.root, s.tip, 1.0, f);
