@@ -433,8 +433,8 @@ impl RaizApp {
             Msg::Wiz(wid, m) => self.on_wiz_msg(ctx, wid, m),
             Msg::Batch(bid, m) => self.on_batch_msg(ctx, bid, m),
             Msg::Quarantine(op) => self.on_quarantine_op(ctx, op),
-            Msg::Startup(changes, list) => {
-                if !self.startup.take(changes, list) {
+            Msg::Startup(asked, list) => {
+                if !self.startup.take(asked, list) {
                     self.load_startup();
                 }
             }
@@ -477,7 +477,8 @@ impl RaizApp {
                 } else {
                     let id = self.next_id();
                     self.cleanup.start(id);
-                    worker::survey(self.engine.clone(), self.tx.clone(), id, self.startup.changes(), self.inv.programs.clone());
+                    let asked = self.startup.ask();
+                    worker::survey(self.engine.clone(), self.tx.clone(), id, asked, self.inv.programs.clone());
                 }
             }
             InvMsg::Stats(id, st) => {

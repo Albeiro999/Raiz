@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use egui::{Align2, CursorIcon, Id, Rect, Role, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use raiz_core::model::*;
-use raiz_core::winpath;
+use raiz_core::{scan, winpath};
 
 use crate::i18n::{self, Category, Lang, evidence_text, exclude_reason, fmt_size, kind_label, personal_label};
 use crate::kit::{self, Tick};
@@ -53,7 +53,7 @@ struct Group {
 pub struct Outcome {
     /// Ubicaciones señaladas: una cosa, o todas las de un grupo.
     pub hovered: Vec<String>,
-    pub changed: bool,
+    changed: bool,
 }
 
 fn groups(lang: Lang, report: &ScanReport, by: By) -> Vec<Group> {
@@ -165,6 +165,9 @@ pub fn list(ui: &mut Ui, lang: Lang, report: &mut ScanReport, st: &mut ReviewSta
     }
     if edit {
         out.changed |= more(ui, lang, report, by);
+    }
+    if out.changed {
+        scan::settle(&mut report.items);
     }
     if !report.excluded.is_empty() {
         excluded(ui, lang, &report.excluded, st);
@@ -392,7 +395,8 @@ fn row(ui: &mut Ui, lang: Lang, it: &mut Leftover, st: &mut ReviewState, edit: b
             let r = Rect::from_center_size(pos2(rect.left() + 23.0, mid), vec2(34.0, ROW - 6.0));
             if tick(ui, r, Id::unique("resto").with(it.id), if it.selected { Tick::On } else { Tick::Off }, &spoken(lang, it)) {
                 it.selected = !it.selected;
-                out.changed = true;
+                // Lo que quedará vacío va con lo de dentro, y no al revés.
+                out.changed |= !it.is_emptied();
             }
         } else {
             kit::read(ui, rect.with_max_x(rect.right() - 110.0), ("fila", it.id), spoken(lang, it));

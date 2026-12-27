@@ -66,8 +66,8 @@ pub enum Msg {
     Wiz(u64, WizMsg),
     Batch(u64, BatchMsg),
     Quarantine(QOp),
-    /// El número es cuántos cambios había hecho el usuario al empezar a leer.
-    Startup(u64, Vec<StartupEntry>),
+    /// Con el número de la petición y cuántos cambios había hecho el usuario al pedirla.
+    Startup((u64, u64), Vec<StartupEntry>),
     StartupChanged { id: String, enabled: bool, result: Res<()> },
     Orphans(u64, OrphanMsg),
     Junk(u64, JunkMsg),
@@ -155,6 +155,9 @@ pub enum BatchStatus {
     Yours(Personal),
     Error(String),
     Skipped,
+    /// Se empezó y se dijo que no: su desinstalador puede seguir abierto, o faltar archivos del juego.
+    Unfinished,
+    /// No se llegó a empezar.
     Cancelled,
 }
 
@@ -532,6 +535,9 @@ pub fn wiz_empty(engine: Engine, tx: Tx, wid: u64, record_id: String) {
 #[derive(Clone, Default)]
 pub struct BatchControl {
     stop: Arc<AtomicBool>,
+    /// No esperar más al desinstalador de ahora: puede ser él quien espera, a que le contesten.
+    quit: Arc<AtomicBool>,
+    /// Dejar el de ahora como esté, también si lo está borrando Raíz.
     skip: Arc<AtomicBool>,
     left: Arc<AtomicBool>,
 }
@@ -539,9 +545,10 @@ pub struct BatchControl {
 impl BatchControl {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
-        self.skip.store(true, Ordering::SeqCst);
+        self.quit.store(true, Ordering::SeqCst);
     }
     pub fn skip(&self) {
+        self.quit.store(true, Ordering::SeqCst);
         self.skip.store(true, Ordering::SeqCst);
     }
     pub fn stopping(&self) -> bool {
@@ -551,6 +558,7 @@ impl BatchControl {
     pub fn leave(&self) {
         self.left.store(true, Ordering::SeqCst);
         self.stop();
+        self.skip();
     }
 }
 
@@ -566,9 +574,11 @@ fn batch_one(engine: &Engine, prog: &Program, ctl: &BatchControl, permanent: boo
     if let Some((_, kind)) = anchors.yours {
         return set(BatchStatus::Yours(kind));
     }
-    match run_uninstaller(engine, prog, silent, false, &ctl.skip) {
+    // Un juego de Epic lo borra Raíz: al parar se termina, que a medias no sirve para nada.
+    let cut = if prog.is_epic() { &ctl.skip } else { &ctl.quit };
+    match run_uninstaller(engine, prog, silent, false, cut) {
         Err(e) => return set(e.downcast_ref::<Unsafe>().map_or_else(|| BatchStatus::Error(format!("{e:#}")), |u| BatchStatus::Yours(u.kind))),
-        Ok(UninstallOutcome::Cancelled) => return set(if ctl.stopping() { BatchStatus::Cancelled } else { BatchStatus::Skipped }),
+        Ok(UninstallOutcome::Cancelled) => return set(if ctl.stopping() || prog.is_epic() { BatchStatus::Unfinished } else { BatchStatus::Skipped }),
         Ok(UninstallOutcome::NoUninstaller) => return set(BatchStatus::NoUninstaller),
         Ok(UninstallOutcome::NeedsAdmin { .. }) => return set(BatchStatus::NeedsAdmin),
         Ok(UninstallOutcome::Finished { .. }) => {}
@@ -579,7 +589,7 @@ fn batch_one(engine: &Engine, prog: &Program, ctl: &BatchControl, permanent: boo
         return set(BatchStatus::StillInstalled);
     }
     if ctl.left.load(Ordering::SeqCst) {
-        return set(BatchStatus::Cancelled);
+        return set(BatchStatus::Unfinished);
     }
     set(BatchStatus::Removing);
     let stays = report.stays();
@@ -603,6 +613,7 @@ pub fn batch_run(engine: Engine, tx: Tx, bid: u64, progs: Vec<Program>, restore_
         }
         for (i, prog) in progs.iter().enumerate() {
             let set = |s: BatchStatus| tx.send(Msg::Batch(bid, BatchMsg::Item(i, s)));
+            ctl.quit.store(false, Ordering::SeqCst);
             ctl.skip.store(false, Ordering::SeqCst);
             if ctl.stopping() {
                 set(BatchStatus::Cancelled);
@@ -678,9 +689,9 @@ pub fn q_delete_all(engine: Engine, tx: Tx, ids: Vec<String>) {
 // ---------------------------------------------------------------- limpieza, arranque y avisos
 
 /// Repaso en segundo plano al abrir: arranque, temporales y sobras, uno detrás de otro.
-pub fn survey(engine: Engine, tx: Tx, id: u64, changes: u64, programs: Vec<Program>) {
+pub fn survey(engine: Engine, tx: Tx, id: u64, asked: (u64, u64), programs: Vec<Program>) {
     thread::spawn(move || {
-        tx.send(Msg::Startup(changes, catch(|| engine.startup_entries(&programs)).unwrap_or_default()));
+        tx.send(Msg::Startup(asked, catch(|| engine.startup_entries(&programs)).unwrap_or_default()));
         junk_inner(&engine, &tx, id);
         orphans_inner(&engine, &tx, id);
     });
@@ -729,8 +740,8 @@ pub fn remove_orphans(engine: Engine, tx: Tx, id: u64, name: String, report: Sca
     });
 }
 
-pub fn load_startup(engine: Engine, tx: Tx, changes: u64, programs: Vec<Program>) {
-    thread::spawn(move || tx.send(Msg::Startup(changes, catch(|| engine.startup_entries(&programs)).unwrap_or_default())));
+pub fn load_startup(engine: Engine, tx: Tx, asked: (u64, u64), programs: Vec<Program>) {
+    thread::spawn(move || tx.send(Msg::Startup(asked, catch(|| engine.startup_entries(&programs)).unwrap_or_default())));
 }
 
 pub fn set_startup(engine: Engine, tx: Tx, entry: StartupEntry, enabled: bool) {
@@ -881,7 +892,37 @@ mod tests {
         }
         assert_eq!(last[0], BatchStatus::Skipped);
         assert!(matches!(last[1], BatchStatus::Done { freed, .. } if freed > 0), "{:?}", last[1]);
-        assert_eq!(last[2], BatchStatus::Cancelled);
+        assert_eq!(last[2], BatchStatus::Unfinished, "su desinstalador ya estaba abierto");
+    }
+
+    /// Lo que ya se ha borrado de un juego de Epic no vuelve: «Parar» lo termina, «Saltar este» lo deja a medias y
+    /// se dice.
+    #[test]
+    fn parar_no_deja_a_medias_un_juego_de_epic() {
+        for (stop, end) in [(true, true), (false, false)] {
+            let engine = Engine::demo();
+            let game = engine.programs().into_iter().find(Program::is_epic).unwrap();
+            let next = engine.programs().into_iter().find(|p| p.name.contains("VLC")).unwrap();
+            let (tx, rx) = channel();
+            let ctl = BatchControl::default();
+            batch_run(engine.clone(), Tx::new(tx, egui::Context::default()), 1, vec![game.clone(), next], false, false, ctl.clone());
+            let mut last = [BatchStatus::Pending, BatchStatus::Pending];
+            loop {
+                match rx.recv_timeout(Duration::from_secs(60)).expect("no termina") {
+                    Msg::Batch(1, BatchMsg::Item(i, s)) => {
+                        if i == 0 && s == BatchStatus::Uninstalling {
+                            if stop { ctl.stop() } else { ctl.skip() }
+                        }
+                        last[i] = s;
+                    }
+                    Msg::Batch(1, BatchMsg::Finished) => break,
+                    _ => {}
+                }
+            }
+            assert_eq!((matches!(last[0], BatchStatus::Done { .. }), last[0] == BatchStatus::Unfinished), (end, !end), "{last:?}");
+            assert_eq!((last[1] == BatchStatus::Cancelled, matches!(last[1], BatchStatus::Done { .. })), (stop, !stop), "{last:?}");
+            assert_eq!(engine.programs().iter().any(|p| p.id == game.id), !end);
+        }
     }
 
     /// «Parar» termina con el que está; al cerrar la ventana ya no se empieza a quitar nada.
@@ -898,7 +939,7 @@ mod tests {
                 }
                 *last.borrow_mut() = s;
             });
-            assert_eq!(*last.borrow() == BatchStatus::Cancelled, close, "{last:?}");
+            assert_eq!(*last.borrow() == BatchStatus::Unfinished, close, "{last:?}");
             assert_eq!(engine.history().len() == before, close);
         }
     }

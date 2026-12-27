@@ -661,6 +661,11 @@ impl RaizApp {
         let long = i18n::free_since(lang, g, now).filter(|_| past.free > g.drive.free).map(|t| format!("{t} {}", lang.pick("Lo que más ha crecido:", "What has grown the most:")));
         let lead = long.filter(|t| wide(ui, t) + links.iter().sum::<f32>() <= room).unwrap_or(short);
         room -= wide(ui, &lead);
+        // Sin sitio para el primero entero, lo que sobra es cuándo se midió.
+        let tight = links.first().is_some_and(|w| *w > room);
+        if tight {
+            room += wide(ui, tail);
+        }
         kit::dim(ui, lead);
         for (i, ((spot, hop), w)) in list.into_iter().zip(links).enumerate() {
             // El primero siempre, aunque su nombre no quepa entero.
@@ -672,7 +677,9 @@ impl RaizApp {
             }
             room -= w;
         }
-        kit::dim(ui, tail);
+        if !tight {
+            kit::dim(ui, tail);
+        }
     }
 
     /// «‹ Volver   C: › Juegos › Cyberpunk 2077». Se puede pulsar cada uno.
@@ -800,14 +807,14 @@ impl RaizApp {
                 kit::paint_path(ui.painter(), r.left_center(), Align2::LEFT_CENTER, &s.path, 12.0, p.dim, r.width());
             }
             let about = match stone {
-                Some(s) => about(lang, layer.layer, s),
+                Some(_) => about(lang, layer.layer, path),
                 None => about_layer(lang, g, layer.layer, self.settings.quarantine_days),
             };
             if !about.is_empty() {
                 ui.add_space(4.0);
                 kit::dim(ui, about);
             }
-            let deeds = self.deeds(layer.layer, stone);
+            let deeds = self.deeds(layer.layer, path);
             if !deeds.is_empty() {
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
@@ -897,8 +904,8 @@ impl RaizApp {
     }
 
     /// Lo que se puede hacer con lo que se está mirando, lo más útil primero.
-    fn deeds(&self, layer: Layer, stone: Option<&Stone>) -> Vec<(&'static str, &'static str, Deed)> {
-        let lang = self.lang;
+    fn deeds(&self, layer: Layer, path: &[&Stone]) -> Vec<(&'static str, &'static str, Deed)> {
+        let (lang, stone) = (self.lang, path.last().copied());
         let mut out = Vec::new();
         let clean = (lang.pick("Ir a Limpieza", "Go to Clean-up"), icons::BROOM, Deed::Cleanup);
         match (layer, stone.map(|s| &s.what)) {
@@ -909,6 +916,13 @@ impl RaizApp {
                     if !q.is_runtime && !raiz_core::engine::is_self(q) {
                         out.push((lang.pick("Desinstalar", "Uninstall"), icons::TRASH, Deed::Uninstall(id.clone())));
                     }
+                    out.push((lang.pick("Ver en Programas", "See in Programs"), icons::APP_WINDOW, Deed::Program(id.clone())));
+                }
+            }
+            // Dentro de lo de un programa: quitarlo no es quitar solo esta carpeta, así que se va a su ficha.
+            (_, Some(What::Folder | What::File)) => {
+                if let Some(What::Program(id)) = whose(path).map(|s| &s.what)
+                    && self.inv.get(id).is_some() {
                     out.push((lang.pick("Ver en Programas", "See in Programs"), icons::APP_WINDOW, Deed::Program(id.clone())));
                 }
             }
@@ -1112,7 +1126,7 @@ fn about_layer(lang: Lang, g: &Ground, l: Layer, days: u32) -> String {
         Layer::Yours => lang.pick("Tus documentos, fotos y descargas. Raíz nunca marca nada de aquí por su cuenta: lo que te sobre, bórralo tú desde el Explorador.", "Your documents, photos and downloads. Raíz never ticks anything here on its own: delete what you no longer need from Explorer.").into(),
         Layer::Programs => lang.pick("Los programas que tienes instalados.", "The programs you have installed.").into(),
         Layer::Games => lang.pick("Suelen ser lo que más ocupa. Si quitas alguno y luego lo echas de menos, siempre se puede volver a descargar.", "They usually take up the most. If you remove one and miss it later, you can always download it again.").into(),
-        Layer::Data => lang.pick("Lo que los programas van dejando fuera de su carpeta, casi siempre en carpetas escondidas. Al quitar el programa con Raíz se va también, menos lo que sea tuyo.", "What programs leave outside their own folder, almost always in hidden folders. When you remove the program with Raíz it goes too, except what is yours.").into(),
+        Layer::Data => lang.pick("Lo que los programas van dejando fuera de su carpeta, casi siempre en carpetas escondidas. Lo de un programa de tu lista se va con él, menos lo que sea tuyo.", "What programs leave outside their own folder, almost always in hidden folders. What belongs to a program in your list goes with it, except what is yours.").into(),
         Layer::Trash => lang.pick("Lo que ya tiraste y los archivos de paso. Se quita en Limpieza.", "What you already threw away and temporary files. You can remove it in Clean-up.").into(),
         Layer::Kept => lang.fill("Lo que ha quitado Raíz y aún se puede devolver. Se borra a los {} días, al abrir Raíz. Lo tuyo se queda hasta que tú lo borres.", "What Raíz has removed and can still be put back. It is deleted after {} days, when you open Raíz. What is yours stays until you delete it.", &[&days]),
         Layer::Other => lang.pick("Lo que hay en el disco y no es de Windows, ni de un programa, ni está en tus carpetas de siempre.", "What is on the drive and belongs neither to Windows, nor to a program, nor to your usual folders.").into(),
@@ -1131,8 +1145,22 @@ fn about_layer(lang: Lang, g: &Ground, l: Layer, days: u32) -> String {
     }
 }
 
-/// Qué es una cosa, si no se explica sola.
-fn about(lang: Lang, layer: Layer, s: &Stone) -> String {
+/// De quién es una carpeta corriente: de la primera que lo diga de las que la llevan dentro. `path`: por dónde se
+/// ha llegado, con ella al final.
+fn whose<'a>(path: &[&'a Stone]) -> Option<&'a Stone> {
+    let (last, above) = path.split_last()?;
+    let plain = |s: &Stone| matches!(s.what, What::Folder | What::File);
+    if plain(last) { above.iter().rev().copied().find(|s| !plain(s)) } else { None }
+}
+
+/// Qué es una cosa, si no se explica sola. `path`: por dónde se ha llegado, con ella al final.
+fn about(lang: Lang, layer: Layer, path: &[&Stone]) -> String {
+    let Some(s) = path.last() else { return String::new() };
+    match whose(path) {
+        Some(a) if layer == Layer::Data && matches!(a.what, What::Program(_)) => return lang.fill("Es de {}. Al desinstalarlo con Raíz se va también, menos lo que sea tuyo.", "It belongs to {}. When you uninstall it with Raíz it goes too, except what is yours.", &[&stone_label(lang, a)]),
+        Some(a) => return about(lang, layer, &[a]),
+        None => {}
+    }
     let (es, en) = match (&s.what, layer) {
         (What::Program(_), Layer::Data) => ("Lo que guarda este programa fuera de su carpeta. Al desinstalarlo con Raíz se va también, menos lo que sea tuyo.", "What this program stores outside its folder. When you uninstall it with Raíz it goes too, except what is yours."),
         (What::Package, _) => ("Es de una app de la Store que no sale en tu lista: de Windows o de otra cuenta.", "It belongs to a Store app that is not in your list: part of Windows or from another account."),

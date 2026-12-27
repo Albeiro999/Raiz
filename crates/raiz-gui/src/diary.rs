@@ -101,6 +101,7 @@ fn status_line(s: &BatchStatus) -> Option<String> {
         BatchStatus::Yours(k) => format!("no se toca: con él se irían cosas del usuario ({}).", personal_things(Lang::Es, *k)),
         BatchStatus::Error(e) => format!("ha fallado: {e}."),
         BatchStatus::Skipped => "se lo ha saltado.".into(),
+        BatchStatus::Unfinished => "se ha quedado sin terminar.".into(),
         BatchStatus::Cancelled => "no se ha llegado a hacer.".into(),
     })
 }

@@ -577,7 +577,7 @@ fn strip_height(total: f32, low: f32) -> f32 {
 
 /// No salió: se puede intentar aparte.
 fn failed(s: &BatchStatus) -> bool {
-    matches!(s, BatchStatus::StillInstalled | BatchStatus::NoUninstaller | BatchStatus::NeedsAdmin | BatchStatus::Yours(_) | BatchStatus::Error(_))
+    matches!(s, BatchStatus::StillInstalled | BatchStatus::NoUninstaller | BatchStatus::NeedsAdmin | BatchStatus::Yours(_) | BatchStatus::Unfinished | BatchStatus::Error(_))
 }
 
 /// `left`: cuánto se ha quedado de él.
@@ -624,6 +624,8 @@ fn status_text(lang: Lang, prog: &Program, s: &BatchStatus, left: usize) -> Stri
         BatchStatus::Yours(k) => lang.fill("Se llevaría cosas tuyas: {}. Hazlo aparte.", "It would take things of yours: {}. Do it separately.", &[&i18n::personal_things(lang, *k)]),
         BatchStatus::Error(e) => i18n::fail(lang, e),
         BatchStatus::Skipped => lang.pick("Saltado", "Skipped").into(),
+        BatchStatus::Unfinished if prog.is_epic() => lang.pick("Sin terminar: Epic puede repararlo, o quítalo del todo aparte.", "Not finished: Epic can repair it, or remove the rest separately.").into(),
+        BatchStatus::Unfinished => lang.pick("Sin terminar: su desinstalador puede seguir abierto.", "Not finished: its uninstaller may still be open.").into(),
         BatchStatus::Cancelled => lang.pick("No se ha tocado", "Not touched").into(),
     }
 }

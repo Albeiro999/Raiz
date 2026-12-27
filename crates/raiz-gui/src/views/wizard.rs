@@ -13,6 +13,7 @@ use raiz_core::engine::ExecuteOptions;
 use raiz_core::model::*;
 use raiz_core::platform::PROTECTION_OFF;
 use raiz_core::quarantine::{ItemStatus, Record};
+use raiz_core::scan;
 
 use crate::app::{Confirm, RaizApp, ToastKind, plant_seed};
 use crate::garden::{Ground, Plant, Plot, Roots, Vigor, disc, sky};
@@ -281,6 +282,7 @@ impl RaizApp {
                     for it in r.items.iter_mut().filter(|i| i.confidence == Confidence::Medium && i.personal.is_none()) {
                         it.selected = true;
                     }
+                    scan::settle(&mut r.items);
                 }
                 let here: HashMap<String, Category> = r.items.iter().map(|i| (i.location(), Category::of(i))).collect();
                 wz.roots.retain(|k, cat| here.get(k) == Some(&cat));
