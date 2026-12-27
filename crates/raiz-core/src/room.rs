@@ -21,7 +21,8 @@ use crate::{engine, winpath};
 pub const IDLE_DAYS: i64 = 180;
 /// Por menos no merece la pena quitar un programa para hacer sitio, ni lo demás.
 const LEAST: u64 = 50 << 20;
-const CRUMBS: u64 = 1 << 20;
+/// Lo que es menos que esto no se nota.
+pub const CRUMBS: u64 = 1 << 20;
 
 /// Lo que se puede quitar, en el orden en que se enseña.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -128,7 +129,7 @@ fn days(s: &ProgramStats) -> Option<i64> {
 }
 
 /// De qué va un grupo de Limpieza. `None`: puede ser del usuario.
-fn kind(g: &JunkGroup) -> Option<Thing> {
+pub fn kind(g: &JunkGroup) -> Option<Thing> {
     // Un `%TEMP%` puesto a mano puede tener cosas suyas: solo cuenta el de siempre.
     let usual = |i: &JunkItem| winpath::parent(&i.path).is_some_and(|up| winpath::norm(&up).ends_with(r"\appdata\local\temp"));
     match g.kind {

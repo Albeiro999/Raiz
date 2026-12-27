@@ -19,6 +19,7 @@ use raiz_core::engine::{Engine, ExecuteOptions, is_self};
 use raiz_core::history::Fate;
 use raiz_core::model::*;
 use raiz_core::quarantine::{ItemStatus, Record};
+use raiz_core::room::Thing;
 use raiz_core::startup::{StartupEntry, StartupSource};
 use raiz_core::text::{self, Lang};
 use serde_json::json;
@@ -110,6 +111,12 @@ enum Cmd {
     },
     /// Borra archivos temporales para siempre · Delete temporary files for good
     Clean {
+        /// También las cachés: se vuelven a crear solas · Caches too: they are created again by themselves
+        #[arg(long)]
+        caches: bool,
+        /// También la papelera, la de todos los discos · The Recycle Bin too, on every drive
+        #[arg(long)]
+        bin: bool,
         /// No pregunta · Don't ask
         #[arg(long, short = 'y')]
         yes: bool,
@@ -398,7 +405,7 @@ fn run(cx: &Ctx, cmd: Cmd) -> Result<()> {
         }
         Cmd::Quarantine(q) => cmd_quarantine(cx, q),
         Cmd::Orphans { remove, yes, json } => cmd_orphans(cx, remove, yes, json),
-        Cmd::Clean { yes, json } => cmd_clean(cx, yes, json),
+        Cmd::Clean { caches, bin, yes, json } => cmd_clean(cx, [(caches, Thing::Caches), (bin, Thing::Bin)], yes, json),
         Cmd::Startup { json, action } => cmd_startup(cx, json, action),
         Cmd::History { json } => cmd_history(cx, json),
     }
@@ -991,16 +998,18 @@ fn group_name(cx: &Ctx, g: &JunkGroup) -> String {
     }
 }
 
-fn cmd_clean(cx: &Ctx, yes: bool, json: bool) -> Result<()> {
+/// `also`: lo que no viene marcado y se quiere limpiar también.
+fn cmd_clean(cx: &Ctx, also: [(bool, Thing); 2], yes: bool, json: bool) -> Result<()> {
     cx.quiet.set(json);
     let mut groups = cx.engine.junk(&|k| {
         if !json {
             eprintln!("  {}: {}…", cx.t("buscando", "searching"), text::junk_label(cx.lang, k));
         }
     });
-    // Lo que tiene un programa abierto encima no se toca ahora.
-    for g in groups.iter_mut().filter(|g| g.busy.is_some()) {
-        g.selected = false;
+    for g in &mut groups {
+        let more = also.iter().any(|(on, thing)| *on && raiz_core::room::kind(g).as_ref() == Some(thing));
+        // Lo que tiene un programa abierto encima no se toca ahora.
+        g.selected = (g.selected || more) && g.busy.is_none();
     }
     if json && !yes {
         return cx.json(&clean_json(cx, &groups, None));

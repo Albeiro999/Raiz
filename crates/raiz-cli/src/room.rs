@@ -1,19 +1,20 @@
 //! `raiz-cli room`: qué quitar de un disco para hacer sitio. Solo lo propone.
 
-use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 
-use anyhow::Result;
-use raiz_core::room::{self, Known, Offer, Thing};
+use anyhow::{Result, bail};
+use raiz_core::room::{CRUMBS, Known, Offer, Thing};
 use raiz_core::text;
 use serde_json::json;
 
 use crate::Ctx;
-use crate::disk::measure;
+use crate::disk::{measure, pick};
 use crate::fmt::{pad, truncate};
 
 /// Los programas que sí se usan, y los demás que Raíz no puede elegir: los mayores bastan.
 const BIGGEST: usize = 10;
-const NAME: usize = 46;
+const NAME: usize = 36;
+const BYTES: usize = 18;
 
 fn key(t: &Thing) -> &'static str {
     match t {
@@ -32,34 +33,43 @@ fn key(t: &Thing) -> &'static str {
 /// `free`: los gigas que se quieren tener libres.
 pub(crate) fn cmd_room(cx: &Ctx, unit: Option<&str>, free: Option<u64>, json: bool) -> Result<()> {
     let e = &cx.engine;
-    let (g, programs) = measure(cx, unit, json)?;
-    let (procs, usage) = (e.processes(), e.usage_index());
-    let stats: HashMap<_, _> = programs.iter().map(|p| (p.id.clone(), e.activity(p, &programs, &procs, &usage))).collect();
-    let (junk, gone) = (e.junk(&|_| {}), e.orphans(&|_| {}));
-    let mut offers = e.room(&g, &Known { programs: &programs, stats: &stats, junk: &junk, gone: &gone, permanent: false });
+    let drive = pick(cx.lang, e.drives(), unit)?;
+    let (unit, size) = (drive.root.trim_end_matches('\\'), |b: u64| cx.size(b));
     let goal = free.map(|n| n.saturating_mul(1 << 30));
-    let enough = goal.is_none_or(|goal| room::choose(&mut offers, goal.saturating_sub(g.drive.free)));
-    let (now, later) = room::gain(&offers);
-    let after = room::preview(&g, &offers).drive.free;
+    // Antes de medir, que puede llevar minutos.
+    if let (Some(n), true) = (free, goal.is_some_and(|goal| goal > drive.total)) {
+        bail!("{}", cx.lang.fill("En {} caben {}: no puede tener {} GB libres.", "{} holds {}: it can't have {} GB free.", &[&unit, &size(drive.total), &n]));
+    }
+    let (g, programs) = measure(cx, &drive, json)?;
+    let free = g.drive.free;
+    let go = || if cx.cancel.load(Ordering::SeqCst) { Err(cx.cancelled()) } else { Ok(()) };
+    let junk = e.junk(&|_| {});
+    go()?;
+    let gone = e.orphans(&|_| {});
+    go()?;
+    let mut room = e.room(g, &Known { programs: &programs, junk: &junk, gone: &gone, permanent: false });
+    go()?;
+    // Sin decir cuánto, todo lo que puede elegir Raíz.
+    let enough = room.choose(goal.map_or(u64::MAX, |goal| goal.saturating_sub(free))) || goal.is_none();
+    let ((now, later), after) = (room.gain(), room.preview().drive.free);
+    let list: Vec<(&Offer, (u64, u64))> = room.offers().iter().zip(room.shares()).collect();
     let text = |o: &Offer| text::offer_text(cx.lang, o, &programs);
     if json {
-        let list: Vec<_> = offers.iter().map(|o| {
+        let list: Vec<_> = list.iter().map(|(o, (now, later))| {
             let id = if let Thing::Idle(id) | Thing::Used(id) = &o.thing { Some(id) } else { None };
-            json!({ "what": key(&o.thing), "id": id, "name": text(o).0, "now": o.now, "later": o.later, "days": o.days, "ticked": o.ticked })
+            json!({ "what": key(&o.thing), "id": id, "name": text(o).0, "now": now, "later": later, "days": o.days, "ticked": o.ticked })
         }).collect();
-        return cx.json(&json!({ "drive": g.drive, "goal": goal, "enough": enough, "free_after": after, "later": later, "offers": list }));
+        return cx.json(&json!({ "drive": drive, "goal": goal, "enough": enough, "free_after": after, "later": later, "offers": list }));
     }
 
-    let unit = g.drive.root.trim_end_matches('\\');
-    let size = |b: u64| cx.size(b);
-    cx.say(&cx.lang.fill("{} tiene {} libres.", "{} has {} free.", &[&unit, &size(g.drive.free)]));
-    let row = |o: &Offer| {
+    cx.say(&cx.lang.fill("{} tiene {} libres.", "{} has {} free.", &[&unit, &size(free)]));
+    let row = |(o, (now, later)): &(&Offer, (u64, u64))| {
         let (name, note) = text(o);
         // Lo que se queda guardado no se gana en el momento.
-        let bytes = if o.now > 0 { size(o.now) } else { format!("({})", size(o.later)) };
-        format!("  {} {} {} {note}", if o.ticked { "[x]" } else { "[ ]" }, pad(&truncate(&name, NAME), NAME), pad(&bytes, 10)).trim_end().to_string()
+        let bytes = [(*now > 0).then(|| size(*now)), (*later >= CRUMBS || *now == 0).then(|| format!("({})", size(*later)))].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        format!("  {} {} {} {note}", if o.ticked { "[x]" } else { "[ ]" }, pad(&truncate(&name, NAME), NAME), pad(&bytes, BYTES)).trim_end().to_string()
     };
-    let (used, first): (Vec<_>, Vec<_>) = offers.iter().partition(|o| matches!(o.thing, Thing::Used(_)));
+    let (used, first): (Vec<_>, Vec<_>) = list.iter().partition(|(o, _)| matches!(o.thing, Thing::Used(_)));
     for (title, list) in [("", first), (cx.t("Los demás programas:", "The other programs:"), used)] {
         if list.is_empty() {
             continue;
@@ -75,21 +85,33 @@ pub(crate) fn cmd_room(cx: &Ctx, unit: Option<&str>, free: Option<u64>, json: bo
         }
     }
     cx.say("");
-    if let Some(goal) = goal {
-        if now > 0 {
-            cx.say(&cx.lang.fill("Con lo marcado, {} tendrá {} libres.", "With what is ticked, {} will have {} free.", &[&unit, &size(after)]));
-        }
-        if !enough {
-            cx.say(&cx.lang.fill("Faltan {} para llegar a {}: eso tienes que elegirlo tú.", "{} short of {}: the rest is for you to choose.", &[&size(goal.saturating_sub(after)), &size(goal)]));
-        } else if now == 0 {
-            cx.say(cx.t("No hace falta quitar nada.", "There is no need to remove anything."));
-        }
-        if later > 0 {
-            cx.say(&cx.lang.fill("Al vaciar lo guardado por si acaso, {} más.", "When you empty what is kept just in case, {} more.", &[&size(later)]));
-        }
+    if now > 0 {
+        cx.say(&cx.lang.fill("Con lo marcado, {} tendrá {} libres.", "With what is ticked, {} will have {} free.", &[&unit, &size(after)]));
+    } else if enough {
+        cx.say(cx.t("No hace falta quitar nada.", "There is no need to remove anything."));
+    }
+    if let Some(goal) = goal.filter(|_| !enough) {
+        cx.say(&cx.lang.fill("Faltan {} para llegar a {}: eso tienes que elegirlo tú.", "{} short of {}: the rest is for you to choose.", &[&size(goal.saturating_sub(after)), &size(goal)]));
+    }
+    if later >= CRUMBS {
+        cx.say(&cx.lang.fill("Al vaciar lo guardado por si acaso, {} más.", "When you empty what is kept just in case, {} more.", &[&size(later)]));
     }
     cx.say(cx.t("Entre paréntesis, lo que se queda guardado por si acaso: ese sitio se gana al vaciarlo.", "In brackets, what is kept just in case: you gain that space when you empty it."));
-    cx.say(cx.t("Esta orden no quita nada: solo hace la cuenta.", "This command removes nothing: it only does the sums."));
+    cx.say("");
+    // Con qué se quita lo que marca Raíz. Las cachés se llevan también lo que ya no sirve.
+    let has = |thing: Thing| room.ticked().any(|o| o.thing == thing);
+    let how = [
+        (has(Thing::Caches), "clean --caches"),
+        (has(Thing::Temp) && !has(Thing::Caches), "clean"),
+        (has(Thing::Kept), "quarantine delete <id>"),
+        (room.ticked().any(|o| matches!(o.thing, Thing::Idle(_))), cx.t("uninstall <programa>", "uninstall <program>")),
+    ];
+    if now == 0 {
+        cx.say(cx.t("Esta orden no quita nada: solo hace la cuenta.", "This command removes nothing: it only does the sums."));
+        return Ok(());
+    }
+    cx.say(cx.t("Esta orden no quita nada. Lo marcado se quita desde la ventana, en Disco, o así:", "This command removes nothing. Remove what is ticked from the window, in Disk, or like this:"));
+    how.iter().filter(|(on, _)| *on).for_each(|(_, how)| cx.say(&format!("  raiz-cli {how}")));
     Ok(())
 }
 
@@ -111,12 +133,18 @@ mod tests {
         v["offers"].as_array().unwrap().iter().filter(|o| o["ticked"] == true).map(|o| o[what].as_u64().unwrap()).sum()
     }
 
+    /// Lo marcado, sin repetir.
+    fn ticked(v: &Value) -> Vec<String> {
+        let mut out: Vec<String> = v["offers"].as_array().unwrap().iter().filter(|o| o["ticked"] == true).map(|o| o["what"].as_str().unwrap().into()).collect();
+        out.dedup();
+        out
+    }
+
     #[test]
-    fn sin_decir_cuanto_no_marca_nada() {
+    fn sin_decir_cuanto_marca_todo_lo_que_no_se_usa() {
         let v = json(&["room", "C:", "--json"]);
-        assert_eq!((v["goal"].clone(), v["enough"].clone(), sum(&v, "now")), (Value::Null, true.into(), 0));
-        assert_eq!(v["free_after"], v["drive"]["free"]);
-        assert!(!v["offers"].as_array().unwrap().is_empty());
+        assert_eq!((v["goal"].clone(), v["enough"].clone(), ticked(&v)), (Value::Null, true.into(), ["temp", "caches", "idle"].map(String::from).to_vec()));
+        assert_eq!(v["free_after"].as_u64().unwrap(), v["drive"]["free"].as_u64().unwrap() + sum(&v, "now"));
     }
 
     #[test]
@@ -128,9 +156,13 @@ mod tests {
         let after = v["free_after"].as_u64().unwrap();
         assert!(after >= goal << 30 && after == free + sum(&v, "now") && v["later"].as_u64().unwrap() == sum(&v, "later"), "{v:#}");
         // Lo que tiene que elegir el usuario no se marca nunca.
-        let v = json(&["room", "C:", "--free", "100000", "--json"]);
-        assert_eq!(v["enough"], false);
-        assert!(v["offers"].as_array().unwrap().iter().all(|o| o["ticked"] == false || ["temp", "caches", "kept", "idle"].contains(&o["what"].as_str().unwrap())), "{v:#}");
+        let v = json(&["room", "C:", "--free", "400", "--json"]);
+        assert_eq!((v["enough"].clone(), ticked(&v)), (false.into(), ["temp", "caches", "idle"].map(String::from).to_vec()));
+        // Lo que no cabe en el disco no se puede pedir.
+        for n in ["477", "18446744073709551615"] {
+            let (r, out) = exec(&Engine::demo(), Lang::Es, "", &["room", "C:", "--free", n, "--json"]);
+            assert!(r.unwrap_err().to_string().contains(&format!("no puede tener {n} GB libres")) && out.is_empty());
+        }
     }
 
     #[test]
@@ -139,6 +171,23 @@ mod tests {
             let (r, out) = exec(&Engine::demo(), lang, "", &["room", "--free", "100"]);
             r.unwrap();
             assert!(said.iter().all(|s| out.contains(s)) && out.contains("[x]") && !out.contains("{}"), "{out}");
+            // Dice con qué se quita lo marcado, y de Spotify, lo que se gana ahora y lo que se queda guardado.
+            assert!(out.contains("raiz-cli clean --caches\n  raiz-cli uninstall <progra") && out.lines().any(|l| l.contains("Spotify") && l.contains(" 280 MB (4")), "{out}");
         }
+    }
+
+    /// `clean` borra lo mismo que se ha contado.
+    #[test]
+    fn clean_puede_con_las_caches_y_la_papelera() {
+        let picked = |args: &[&str]| {
+            let v = json(&[&["clean", "--json"], args].concat());
+            let groups = v["groups"].as_array().unwrap().clone();
+            assert!(groups.iter().all(|g| g["selected"] == false || g["busy"].is_null()), "{v:#}");
+            groups.iter().filter(|g| g["selected"] == true).map(|g| g["kind"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        let (few, caches, bin) = (picked(&[]), picked(&["--caches"]), picked(&["--bin"]));
+        assert!(!few.iter().any(|k| k.contains("Cache") && k != "DeliveryCache") && few.iter().all(|k| caches.contains(k) && bin.contains(k)));
+        assert!(["BrowserCache", "AppCache", "GpuCache"].iter().all(|k| caches.contains(&k.to_string())) && !caches.contains(&"RecycleBin".to_string()), "{caches:?}");
+        assert_eq!((bin.len(), bin.last().map(String::as_str)), (few.len() + 1, Some("RecycleBin")));
     }
 }

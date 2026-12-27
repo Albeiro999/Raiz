@@ -12,7 +12,7 @@ use crate::history::{EventKind, Fate, HistoryEvent};
 use crate::model::*;
 use crate::platform::KnownDirs;
 use crate::quarantine::{self, ItemStatus};
-use crate::room::{Offer, Thing};
+use crate::room::{Offer, Thing, Why};
 use crate::startup::StartupSource;
 use crate::usage;
 
@@ -583,14 +583,13 @@ pub fn startup_source_label(lang: Lang, s: &StartupSource) -> &'static str {
     lang.pick(es, en)
 }
 
-/// Qué clase de cosa quitó Raíz, para el historial.
 /// Lo que se ofrece quitar para hacer sitio: cómo se llama y qué pasa al quitarlo.
 pub fn offer_text(lang: Lang, o: &Offer, programs: &[Program]) -> (String, String) {
     let (es, en) = match &o.thing {
-        Thing::Temp => (("Archivos temporales", "Ya no los usa nadie."), ("Temporary files", "Nobody uses them any more.")),
+        Thing::Temp => (("Archivos que ya no sirven", "Temporales, informes de fallos y copias de instaladores."), ("Files nobody needs any more", "Temporary files, crash reports and installer copies.")),
         Thing::Caches => (("Cachés", "Se vuelven a crear solas: algo irá más lento la primera vez."), ("Caches", "They are created again: something will be slower the first time.")),
         Thing::Kept => (("Guardado por si acaso", "Lo que ya quitó Raíz. Al vaciarlo, no se podrá devolver."), ("Kept just in case", "What Raíz already removed. Once emptied, it can't be put back.")),
-        Thing::Bin => (("Papelera", "Lo que ya tiraste, en todos los discos."), ("Recycle Bin", "What you already threw away, on every drive.")),
+        Thing::Bin => (("Papelera", "Lo que ya tiraste."), ("Recycle Bin", "What you already threw away.")),
         Thing::Gone => (("Sobras de programas que ya no están", "No le hacen falta a nadie."), ("Leftovers of programs that are gone", "Nobody needs them.")),
         Thing::Setups => (("Instaladores en Descargas", "Si te hacen falta, los descargas otra vez."), ("Installers in Downloads", "If you need them, you can download them again.")),
         Thing::Maybe(who) => return (who.clone(), lang.pick("Parece una sobra suya, pero no es seguro.", "It looks like a leftover of it, but it is not certain.").into()),
@@ -607,6 +606,21 @@ pub fn offer_text(lang: Lang, o: &Offer, programs: &[Program]) -> (String, Strin
     (name.into(), note.into())
 }
 
+/// Por qué no se ofrece quitar algo de un programa para hacer sitio.
+pub fn why_text(lang: Lang, why: Why) -> &'static str {
+    let (es, en) = match why {
+        Why::Shared => ("Lo usan otros programas: si lo quitas, alguno puede dejar de abrirse.", "Other programs use it: if you remove it, some may stop opening."),
+        Why::Raiz => ("Es el propio Raíz.", "This is Raíz itself."),
+        Why::Host => ("Dentro de su carpeta viven otros programas. Quítalo desde Programas: ahí ves cuáles.", "Other programs live inside its folder. Remove it from Programs: there you see which."),
+        Why::NoUninstaller => ("No tiene desinstalador. Quítalo desde Programas: Raíz puede hacerlo sin él.", "It has no uninstaller. Remove it from Programs: Raíz can do it without one."),
+        Why::Yours => ("Dentro hay cosas tuyas. Quítalo desde Programas: ahí decides qué pasa con ellas.", "There are things of yours inside. Remove it from Programs: there you decide what happens to them."),
+        Why::Mixed => ("Aquí hay cosas tuyas, así que no se cuenta.", "There are things of yours here, so this is not counted."),
+        Why::Small => ("Ocupa muy poco: quitarlo no haría sitio.", "It takes up very little: removing it would not make room."),
+    };
+    lang.pick(es, en)
+}
+
+/// Qué clase de cosa quitó Raíz, para el historial.
 pub fn event_label(lang: Lang, k: EventKind) -> &'static str {
     let (es, en) = match k {
         EventKind::Uninstall => ("Desinstalado", "Uninstalled"),

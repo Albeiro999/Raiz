@@ -24,7 +24,7 @@ fn letter(unit: &str) -> String {
 }
 
 /// La pedida o, sin pedir ninguna, la de Windows.
-fn pick(lang: Lang, mut drives: Vec<Drive>, wanted: Option<&str>) -> Result<Drive> {
+pub(crate) fn pick(lang: Lang, mut drives: Vec<Drive>, wanted: Option<&str>) -> Result<Drive> {
     if drives.is_empty() {
         bail!("{}", lang.pick("No se ha encontrado ningún disco.", "No drive was found."));
     }
@@ -39,9 +39,8 @@ fn pick(lang: Lang, mut drives: Vec<Drive>, wanted: Option<&str>) -> Result<Driv
 }
 
 /// Mide un disco. Da también los programas, que es de quien son las carpetas.
-pub(crate) fn measure(cx: &Ctx, unit: Option<&str>, json: bool) -> Result<(Ground, Vec<Program>)> {
+pub(crate) fn measure(cx: &Ctx, drive: &Drive, json: bool) -> Result<(Ground, Vec<Program>)> {
     let e = &cx.engine;
-    let drive = pick(cx.lang, e.drives(), unit)?;
     let mut programs = e.programs();
     programs.extend(e.store_programs());
     cx.watch_ctrlc();
@@ -53,7 +52,7 @@ pub(crate) fn measure(cx: &Ctx, unit: Option<&str>, json: bool) -> Result<(Groun
         }
     };
     show(0);
-    let ground = e.ground(&drive, &programs, &cx.cancel, &|g| show(measured(&g)));
+    let ground = e.ground(drive, &programs, &cx.cancel, &|g| show(measured(&g)));
     if live {
         eprint!("\r{:40}\r", "");
     }
@@ -61,7 +60,7 @@ pub(crate) fn measure(cx: &Ctx, unit: Option<&str>, json: bool) -> Result<(Groun
 }
 
 pub(crate) fn cmd_disk(cx: &Ctx, unit: Option<&str>, json: bool) -> Result<()> {
-    let (ground, _) = measure(cx, unit, json)?;
+    let (ground, _) = measure(cx, &pick(cx.lang, cx.engine.drives(), unit)?, json)?;
     if json {
         return cx.json(&json!(ground));
     }
