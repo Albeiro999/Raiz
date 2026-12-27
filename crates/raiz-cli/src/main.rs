@@ -909,12 +909,18 @@ fn cmd_quarantine(cx: &Ctx, q: Q) -> Result<()> {
             }
         }
         Q::Delete { id } => {
-            let freed = cx.engine.delete_record(&id)?;
-            say!(cx, "{}", cx.t(format!("Borrado del todo; liberados {}.", cx.size(freed)), format!("Deleted for good; freed {}.", cx.size(freed))));
+            let done = cx.engine.delete_record(&id)?;
+            say!(cx, "{}", cx.t(format!("Borrado del todo; liberados {}.", cx.size(done.bytes)), format!("Deleted for good; freed {}.", cx.size(done.bytes))));
+            if done.later {
+                say!(cx, "{}", text::emptied_later(cx.lang));
+            }
         }
         Q::Purge { days } => {
-            let freed = cx.engine.purge_older_than(days)?;
-            say!(cx, "{}", cx.t(format!("Borrado lo que llevaba más de {days} días; liberados {}.", cx.size(freed)), format!("Deleted what was older than {days} days; freed {}.", cx.size(freed))));
+            let done = cx.engine.purge_older_than(days)?;
+            say!(cx, "{}", cx.t(format!("Borrado lo que llevaba más de {days} días; liberados {}.", cx.size(done.bytes)), format!("Deleted what was older than {days} days; freed {}.", cx.size(done.bytes))));
+            if done.later {
+                say!(cx, "{}", text::emptied_later(cx.lang));
+            }
         }
     }
     Ok(())

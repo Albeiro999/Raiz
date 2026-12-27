@@ -26,7 +26,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::model::*;
-use crate::platform::{Platform, REG_EXPAND_SZ, RegValue};
+use crate::platform::{FsEntry, Platform, REG_EXPAND_SZ, RegValue};
 use crate::{history, safety, scan, tasks, winpath};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -263,6 +263,9 @@ struct Manifest {
     user: Option<String>,
     #[serde(default)]
     expiry_notice: Option<DateTime<Utc>>,
+    /// Se mandó borrar con uno de sus discos quitado: solo falta lo que guarda ese.
+    #[serde(default)]
+    emptied: bool,
 }
 
 impl Manifest {
@@ -1188,6 +1191,7 @@ pub fn execute(p: &Platform, name: &str, items: &[Leftover], others: &[Program],
         restored: false,
         user: p.sys.user_sid(),
         expiry_notice: None,
+        emptied: false,
     };
     save(p, &dir, &m).with_context(|| format!("no se pudo escribir en {dir}"))?;
     let guard = Guard::new(p, others);
@@ -1382,6 +1386,9 @@ fn read_tree(p: &Platform, path: &str) -> Result<RegTree, String> {
 pub fn restore(p: &Platform, id: &str) -> Result<RestoreReport> {
     let dir = record_dir(p, id)?;
     let mut m = load(p, &dir)?;
+    if m.emptied {
+        bail!(NOT_KEPT);
+    }
     if m.permanent {
         bail!("se borró para siempre: no hay copia");
     }
@@ -1452,18 +1459,21 @@ pub fn restore(p: &Platform, id: &str) -> Result<RestoreReport> {
 
 // ================================================================== Listar y vaciar
 
-/// Entradas de la cuarentena, la más reciente primero. Las que haya puesto otra cuenta no
-/// cuentan; las que no se pueden leer salen como dañadas, con lo que ocupan.
-pub fn list(p: &Platform) -> Vec<Record> {
+/// Las carpetas de las entradas.
+fn entries(p: &Platform) -> Vec<FsEntry> {
     if p.dirs.quarantine.is_empty() {
         return Vec::new();
     }
-    let mut out: Vec<Record> = p
-        .fs
-        .list_dir(&p.dirs.quarantine)
+    p.fs.list_dir(&p.dirs.quarantine).into_iter().filter(|e| e.is_dir && !e.is_link && valid_id(&e.name) && p.fs.is_trusted(&e.path)).collect()
+}
+
+/// Entradas de la cuarentena, la más reciente primero. Las que haya puesto otra cuenta no
+/// cuentan; las que no se pueden leer salen como dañadas, con lo que ocupan.
+pub fn list(p: &Platform) -> Vec<Record> {
+    let mut out: Vec<Record> = entries(p)
         .into_iter()
-        .filter(|e| e.is_dir && !e.is_link && valid_id(&e.name) && p.fs.is_trusted(&e.path))
         .filter_map(|e| match load(p, &e.path) {
+            Ok(m) if m.emptied => None,
             Ok(m) => Some(Record { other_account: !m.is_own(p), ..m.record() }),
             Err(_) => {
                 let bytes = homes(p, &e.name, None).iter().chain([&e.path]).map(|d| p.fs.dir_size(d)).sum();
@@ -1476,31 +1486,65 @@ pub fn list(p: &Platform) -> Vec<Record> {
     out
 }
 
-/// Vacía una entrada: lo que había en ella se borra para siempre. Devuelve los bytes liberados.
-pub fn delete(p: &Platform, id: &str) -> Result<u64> {
+/// Lo que ha hecho vaciar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Emptied {
+    /// Bytes liberados.
+    pub bytes: u64,
+    /// Falta lo de un disco que no está puesto. Ya no se enseña ni se puede devolver, y se borra solo la
+    /// próxima vez que se abra Raíz con él.
+    pub later: bool,
+}
+
+impl std::ops::AddAssign for Emptied {
+    fn add_assign(&mut self, o: Self) {
+        *self = Self { bytes: self.bytes.saturating_add(o.bytes), later: self.later || o.later };
+    }
+}
+
+/// Vacía una entrada: lo que había en ella se borra para siempre.
+pub fn delete(p: &Platform, id: &str) -> Result<Emptied> {
     let dir = record_dir(p, id)?;
     if !p.fs.exists(&dir) {
         bail!(NOT_KEPT);
     }
-    let m = match load(p, &dir) {
+    let mut m = match load(p, &dir) {
         // No se entiende dónde guardó cada cosa: se vaciaría a medias.
         Err(e) if e.to_string().starts_with(NEWER_RAIZ) => return Err(e),
         m => m.ok(),
     };
     let homes = homes(p, id, m.as_ref());
     // Después de saber dónde mirar: si quitan un disco entre medias, no se da por vaciada.
-    if let Some(m) = &m {
-        reachable(p, id, m).map_err(anyhow::Error::msg)?;
+    let later = match m.as_ref().map_or(Ok(()), |m| reachable(p, id, m)) {
+        Err(why) if why != NO_DISK => bail!(why),
+        seen => seen.is_err(),
+    };
+    if let Some(m) = m.as_mut().filter(|m| later && !m.emptied) {
+        // Antes que nada: a partir de aquí no se puede devolver entera.
+        m.emptied = true;
+        save(p, &dir, m).with_context(|| format!("no se pudo escribir en {dir}"))?;
     }
     let size = || homes.iter().chain([&dir]).map(|d| p.fs.dir_size(d)).sum::<u64>();
     let bytes = size();
-    // La entrada, lo último: mientras siga, se sabe que en el otro disco queda algo.
-    for home in &homes {
-        empty_home(p, home).with_context(|| format!("no se pudo vaciar {home}"))?;
+    let bin = Remover::new(p, &dir);
+    if later {
+        // Queda el apunte, que dice qué disco falta. Si algo está en uso, se borra también ese día.
+        homes.iter().for_each(|h| drop(empty_home(p, h)));
+        p.fs.list_dir(&dir).iter().filter(|e| !e.name.eq_ignore_ascii_case(MANIFEST)).for_each(|e| drop(bin.tree(&e.path)));
+    } else {
+        // La entrada, lo último: mientras siga, se sabe que en el otro disco queda algo.
+        for home in &homes {
+            empty_home(p, home).with_context(|| format!("no se pudo vaciar {home}"))?;
+        }
+        bin.tree(&dir).with_context(|| format!("no se pudo vaciar {dir}"))?;
     }
-    Remover::new(p, &dir).tree(&dir).with_context(|| format!("no se pudo vaciar {dir}"))?;
     homes.iter().for_each(|h| tidy(p, h));
-    Ok(bytes.saturating_sub(size()))
+    Ok(Emptied { bytes: bytes.saturating_sub(size()), later })
+}
+
+/// Acaba de borrar lo que se vació sin uno de sus discos, si ya está puesto. Devuelve los bytes liberados.
+fn finish(p: &Platform) -> u64 {
+    entries(p).iter().filter(|e| load(p, &e.path).is_ok_and(|m| m.emptied)).filter_map(|e| delete(p, &e.name).ok()).map(|e| e.bytes).sum()
 }
 
 /// Lo que lleva guardado más de `days` días, salvo las cosas del usuario, lo que se empezó a
@@ -1510,14 +1554,14 @@ fn older_than(p: &Platform, days: u32, now: DateTime<Utc>) -> Vec<Record> {
     list(p).into_iter().filter(|r| now - r.created >= limit && !r.personal && !r.damaged && !r.half_restored()).collect()
 }
 
-/// Vacía ahora lo que lleve más de `days` días. Devuelve los bytes liberados.
-pub fn purge_older_than(p: &Platform, days: u32) -> Result<u64> {
-    let mut total = 0;
+/// Vacía ahora lo que lleve más de `days` días.
+pub fn purge_older_than(p: &Platform, days: u32) -> Result<Emptied> {
+    let mut total = Emptied { bytes: finish(p), later: false };
     let mut failed = None;
     // Una que no se deje vaciar no detiene a las demás.
     for r in older_than(p, days, Utc::now()) {
         match delete(p, &r.id) {
-            Ok(bytes) => total += bytes,
+            Ok(done) => total += done,
             Err(e) => failed = failed.or(Some(e)),
         }
     }
@@ -1528,14 +1572,14 @@ pub fn purge_older_than(p: &Platform, days: u32) -> Result<u64> {
 /// tiempo a devolverlo, y lo vacía a partir de un día después. Lo de otra cuenta espera a que
 /// Raíz se abra desde ella: puede querer guardarlo más días. Devuelve los bytes liberados.
 pub fn expire(p: &Platform, days: u32, now: DateTime<Utc>) -> Result<u64> {
-    let mut total = 0;
+    let mut total = finish(p);
     let mut failed = None;
     for r in older_than(p, days, now).into_iter().filter(|r| !r.other_account) {
         let away = load(p, &winpath::join(&p.dirs.quarantine, &r.id)).is_ok_and(|m| reachable(p, &r.id, &m).is_err());
         let done = match r.warned(days, now) {
             // Con su disco quitado no se puede devolver: el aviso empieza a contar cuando vuelva.
             _ if away => if r.expiry_notice.is_some() { notice(p, &r.id, None).map(|()| 0) } else { Ok(0) },
-            Some(at) if now - at >= chrono::Duration::hours(NOTICE_HOURS) => delete(p, &r.id),
+            Some(at) if now - at >= chrono::Duration::hours(NOTICE_HOURS) => delete(p, &r.id).map(|e| e.bytes),
             Some(_) => Ok(0),
             None => notice(p, &r.id, Some(now)).map(|()| 0),
         };

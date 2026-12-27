@@ -665,6 +665,53 @@ fn vaciar_con_fallos_no_toca_nada_de_fuera() {
     }
 }
 
+/// Se manda vaciar con el disco de los juegos quitado, y vuelve con otra letra. Falle entonces o falle al
+/// acabar, no queda nada suyo; y si no llegó a apuntarse, sigue entero.
+#[test]
+fn vaciar_sin_su_disco_y_con_fallos() {
+    let empty = |w: &World| drop(delete(&w.p, &only_entry(w).unwrap()));
+    let open = |w: &World| drop(expire(&w.p, 9000, Utc::now()));
+    let plug = |w: &World| {
+        w.fs.change_letter("Z:", "F:");
+        *w.f.games.lock().unwrap() = "F:".into();
+    };
+    for finishing in [false, true] {
+        every_n(
+            |w| {
+                remove_all(w);
+                w.fs.change_letter("D:", "Z:");
+                w.f.games.lock().unwrap().clear();
+                if finishing {
+                    empty(w);
+                    plug(w);
+                }
+            },
+            |w| if finishing { open(w) } else { empty(w) },
+            |w, before, what, bad| {
+                if !finishing {
+                    plug(w);
+                }
+                // Lo que se copió al de Windows no espera a ningún disco: se vacía como siempre.
+                let copied = w.f.no_rename.load(Ordering::SeqCst);
+                match only_entry(w) {
+                    Some(_) if finishing => return bad.push(format!("{what}: ha vuelto a la lista")),
+                    Some(_) if !copied => return check_restores(w, before, what, bad),
+                    Some(id) => drop(delete(&w.p, &id)),
+                    None => open(w),
+                }
+                let other = world(copied);
+                remove_all(&other);
+                new_letter(&other);
+                let d = diff(&snapshot(&other), &snapshot(w));
+                let left: u64 = [stash(w), w.p.dirs.quarantine.clone()].iter().map(|d| w.fs.dir_size(d)).sum();
+                if !d.is_empty() || left > 1 {
+                    bad.push(format!("{what}: quedan {left} bytes, {d:?}"));
+                }
+            },
+        );
+    }
+}
+
 /// Preguntar por los discos despierta a los que duermen: para lo del de Windows no hace falta.
 #[test]
 fn lo_del_disco_de_windows_no_despierta_a_los_demas() {
@@ -738,6 +785,8 @@ fn quitar_el_disco_a_medias_no_pierde_nada() {
                     *w.f.games.lock().unwrap() = "D:".into();
                 }
                 let what = format!("{job} N={n} copiando={no_rename}");
+                // Lo que se vació sin él se acaba de borrar al abrir Raíz.
+                expire(&w.p, 9000, Utc::now()).unwrap();
                 let done = list(&w.p).into_iter().flat_map(|r| r.items).filter(|i| i.status == ItemStatus::Done);
                 bad.extend(done.filter(|i| w.fs.exists(&i.location)).map(|i| format!("{what}: consta como quitado y sigue ahí {}", i.location)));
                 match job {

@@ -581,3 +581,19 @@ fn en_reposo_no_se_repinta() {
         assert!(ui.rest >= Duration::from_secs(1), "{page:?}: {:?}", ui.rest);
     }
 }
+
+/// Lo borrado que está en un disco quitado: se dice cuándo se irá, y no que se han liberado «0 B».
+#[test]
+fn al_borrar_sin_su_disco_se_dice_que_pasa() {
+    use crate::worker::{Msg, QOp};
+    use raiz_core::quarantine::Emptied;
+    let mut ui = Ui::new(Page::History);
+    for (bytes, later, seen) in [(0, true, [0, 1]), (5 << 20, true, [1, 1]), (0, false, [1, 0])] {
+        // Los avisos de antes ya se han ido.
+        ui.time += 20.0;
+        ui.settle();
+        ui.app.tx.send(Msg::Quarantine(QOp::Deleted { id: "x".into(), name: "Marea de Cobre".into(), result: Ok(Emptied { bytes, later }) }));
+        ui.settle();
+        assert_eq!(["Vaciado lo de Marea de Cobre: ", "Lo que guarda un disco que no está puesto se borrará "].map(|t| ui.find(t).len()), seen, "{}", ui.dump());
+    }
+}

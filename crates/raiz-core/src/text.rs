@@ -535,6 +535,11 @@ pub fn event_label(lang: Lang, k: EventKind) -> &'static str {
     lang.pick(es, en)
 }
 
+/// Qué pasa con lo que se ha borrado sin tener su disco puesto.
+pub fn emptied_later(lang: Lang) -> &'static str {
+    lang.pick("Lo que guarda un disco que no está puesto se borrará la próxima vez que abras Raíz con él.", "What is kept on a drive that isn't connected will be deleted the next time you open Raíz with it.")
+}
+
 /// Qué fue de lo que se quitó.
 pub fn fate_label(lang: Lang, f: Fate) -> &'static str {
     match f {

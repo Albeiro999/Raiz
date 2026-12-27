@@ -13,7 +13,7 @@ use crate::disk::{self, Ground, Layer, Rule, What};
 use crate::history::{self, EventKind, Fate, HistoryEvent};
 use crate::model::*;
 use crate::platform::Platform;
-use crate::quarantine::{self, ItemStatus, Record, RecordItem, RestoreReport};
+use crate::quarantine::{self, Emptied, ItemStatus, Record, RecordItem, RestoreReport};
 use crate::startup::{self, StartupEntry};
 use crate::update::{self, Release};
 use crate::usage::{self, UsageIndex};
@@ -927,14 +927,14 @@ impl Engine {
         Ok(r)
     }
 
-    /// Vacía una entrada de la cuarentena. Devuelve los bytes liberados.
-    pub fn delete_record(&self, record_id: &str) -> Result<u64> {
+    /// Vacía una entrada de la cuarentena.
+    pub fn delete_record(&self, record_id: &str) -> Result<Emptied> {
         let _lock = self.lock()?;
         quarantine::delete(&self.p, record_id)
     }
 
-    /// Vacía ahora lo que lleve más de `days` días. Devuelve los bytes liberados.
-    pub fn purge_older_than(&self, days: u32) -> Result<u64> {
+    /// Vacía ahora lo que lleve más de `days` días.
+    pub fn purge_older_than(&self, days: u32) -> Result<Emptied> {
         let _lock = self.lock()?;
         quarantine::purge_older_than(&self.p, days)
     }

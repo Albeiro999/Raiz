@@ -253,8 +253,8 @@ mod tests {
         let g = after(
             vec![
                 (Layer::Yours, vec![place(Place::Videos, "Videos", 60), place(Place::Downloads, "Downloads", 20)]),
-                (Layer::Programs, vec![program("reg:Uno 1.2", "Uno 1.2", r"C:\Program Files\Uno 1.2", 3), program("reg:Dos", "Dos", r"C:\Program Files\Dos", 5), program("reg:Cuatro", "Cuatro", r"C:\Cuatro", 10), program("reg:Cinco 1", "Cinco", r"C:\Cinco", 10)]),
-                (Layer::Data, vec![program("reg:Uno 1.2", "Uno 1.2", r"C:\Users\Ana\AppData\Local\Uno", 1), program("reg:Cuatro", "Cuatro", r"C:\ProgramData\Cuatro", 5), program("reg:Cinco 1", "Cinco", r"C:\ProgramData\Cinco", 5)]),
+                (Layer::Programs, vec![program("reg:Uno 1.2", "Uno 1.2", r"C:\Program Files\Uno 1.2", 3), program("reg:Dos", "Dos", r"C:\Program Files\Dos", 5)]),
+                (Layer::Data, vec![program("reg:Uno 1.2", "Uno 1.2", r"C:\Users\Ana\AppData\Local\Uno", 1)]),
                 (Layer::Windows, vec![thing(What::Windows(Part::System), r"C:\Windows", 40, Vec::new())]),
             ],
             vec![
@@ -263,16 +263,28 @@ mod tests {
                 // «Uno» se ha actualizado: otro id, otro nombre y otra carpeta. «Tres» es nuevo.
                 (Layer::Programs, vec![program("reg:Uno 1.3", "Uno 1.3", r"C:\Program Files\Uno 1.3", 4), program("reg:Dos", "Dos", r"C:\Program Files\Dos", 5)]),
                 (Layer::Games, vec![program("reg:Tres", "Tres", r"C:\Juegos\Tres", 24)]),
-                // De «Cuatro» y de «Cinco», que también es otra versión, solo queda lo que guardan.
-                (Layer::Data, vec![program("reg:Uno 1.3", "Uno 1.3", r"C:\Users\Ana\AppData\Local\Uno", 8), program("reg:Cuatro", "Cuatro", r"C:\ProgramData\Cuatro", 8), program("reg:Cinco 2", "Cinco", r"C:\ProgramData\Cinco", 9)]),
+                (Layer::Data, vec![program("reg:Uno 1.3", "Uno 1.3", r"C:\Users\Ana\AppData\Local\Uno", 8)]),
                 (Layer::Windows, vec![thing(What::Windows(Part::System), r"C:\Windows", 45, Vec::new()), thing(What::Windows(Part::Hibernation), r"C:\hiberfil.sys", 12, Vec::new())]),
             ],
         );
         let by = |l: Layer| grown(&g.strata.iter().find(|s| s.layer == l).unwrap().stones);
         assert_eq!((by(Layer::Yours), by(Layer::Programs), by(Layer::Games)), (vec![("Cine", 9)], vec![("Uno 1.3", 1)], vec![("Tres", 24)]));
-        assert_eq!((by(Layer::Data), by(Layer::Windows)), (vec![("Uno 1.3", 7), ("Cuatro", 3), ("Cinco", 4)], vec![("Windows", 5), ("hiberfil.sys", 12)]));
-        // 159 GB ocupados entonces.
-        assert_eq!(g.past.unwrap().free, 341 * GB);
+        assert_eq!((by(Layer::Data), by(Layer::Windows)), (vec![("Uno 1.3", 7)], vec![("Windows", 5), ("hiberfil.sys", 12)]));
+        // De más a menos, sea lo que sea.
+        assert_eq!(g.grown().iter().map(|(_, s)| s.grown / GB).collect::<Vec<_>>(), [24, 12, 9, 7, 5, 1]);
+        // 129 GB ocupados entonces.
+        assert_eq!(g.past.unwrap().free, 371 * GB);
+    }
+
+    /// Un programa sale en varias capas. Si solo queda lo que guardaba, no se compara con lo que ocupaba él; tampoco
+    /// si ahora es otra versión.
+    #[test]
+    fn cada_capa_se_compara_consigo_misma() {
+        for id in ["reg:Voz 1", "reg:Voz 2"] {
+            let voz = |id: &str, gb| vec![program(id, "Voz", r"C:\Voz", gb)];
+            let g = after(vec![(Layer::Programs, voz("reg:Voz 1", 10)), (Layer::Data, voz("reg:Voz 1", 5))], vec![(Layer::Data, voz(id, 8))]);
+            assert_eq!(grown(&g.strata[0].stones), [("Voz", 3)], "{id}");
+        }
     }
 
     /// Ante la duda, no ha crecido.

@@ -17,7 +17,7 @@ use raiz_core::disk::Ground;
 use raiz_core::engine::ExecuteOptions;
 use raiz_core::history::HistoryEvent;
 use raiz_core::model::*;
-use raiz_core::quarantine::{Record, RestoreReport};
+use raiz_core::quarantine::{Emptied, Record, RestoreReport};
 use raiz_core::rescue::Unsafe;
 use raiz_core::startup::StartupEntry;
 use raiz_core::update::Release;
@@ -129,7 +129,7 @@ pub enum WizMsg {
     Report(Box<ScanReport>),
     Executed(Res<Record>),
     Restored(Res<RestoreReport>),
-    Emptied(Res<u64>),
+    Emptied(Res<Emptied>),
     /// No se encontró la ventana del desinstalador.
     WindowNotFound,
 }
@@ -177,8 +177,8 @@ pub enum BatchMsg {
 
 pub enum QOp {
     Restored { id: String, name: String, result: Res<RestoreReport> },
-    Deleted { id: String, name: String, result: Res<u64> },
-    AllDeleted(Res<u64>),
+    Deleted { id: String, name: String, result: Res<Emptied> },
+    AllDeleted(Res<Emptied>),
 }
 
 pub enum OrphanMsg {
@@ -659,11 +659,11 @@ pub fn q_delete(engine: Engine, tx: Tx, id: String, name: String) {
 
 pub fn q_delete_all(engine: Engine, tx: Tx, ids: Vec<String>) {
     thread::spawn(move || {
-        let mut total = 0u64;
+        let mut total = Emptied::default();
         let mut err = None;
         for id in ids {
             match attempt(|| engine.delete_record(&id)) {
-                Ok(b) => total = total.saturating_add(b),
+                Ok(done) => total += done,
                 Err(e) => {
                     err.get_or_insert(e);
                 }

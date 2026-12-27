@@ -92,7 +92,7 @@ fn firefox_full_cycle_and_restore() {
     assert_eq!(records[0], rec);
     // Tiene cosas del usuario: no se vacía sola por mucho tiempo que pase.
     assert!(rec.personal);
-    assert_eq!(e.purge_older_than(0).unwrap(), 0);
+    assert_eq!(e.purge_older_than(0).unwrap(), Emptied::default());
     assert_eq!(e.records().len(), 1);
 
     let rep = e.restore(&rec.id).unwrap();
@@ -263,9 +263,9 @@ fn una_entrada_rota_se_ve_y_no_se_vacia_sola() {
     let l = list(&p);
     assert!(l.len() == 1 && l[0].damaged && l[0].bytes >= 100, "{l:?}");
     assert!(restore(&p, &rec.id).is_err());
-    assert_eq!(purge_older_than(&p, 0).unwrap(), 0);
+    assert_eq!(purge_older_than(&p, 0).unwrap(), Emptied::default());
     assert_eq!(expire(&p, 0, Utc::now() + chrono::Duration::days(90)).unwrap(), 0);
-    assert!(delete(&p, &rec.id).unwrap() >= 100);
+    assert!(delete(&p, &rec.id).unwrap().bytes >= 100);
     assert!(list(&p).is_empty());
 }
 
@@ -482,7 +482,7 @@ fn permanent_cannot_be_restored_and_purge() {
     assert_ne!(rec.id, rec2.id);
     assert_eq!(list(&p).len(), 2);
     let freed = purge_older_than(&p, 0).unwrap();
-    assert!(freed >= 7000, "{freed}");
+    assert!(freed.bytes >= 7000 && !freed.later, "{freed:?}");
     assert!(list(&p).is_empty());
     assert!(delete(&p, "../../Windows").is_err());
 }
@@ -527,7 +527,7 @@ fn restore_never_overwrites_newer_data() {
     assert_eq!(reg.string(Hive::CurrentUser, run, "Foo").unwrap(), r"C:\Foo\new.exe");
     assert_eq!(reg.string(Hive::CurrentUser, r"Software\Foo", "Theme").unwrap(), "light");
     // Una restauración fallida no se vacía sola.
-    assert_eq!(purge_older_than(&p, 0).unwrap(), 0);
+    assert_eq!(purge_older_than(&p, 0).unwrap(), Emptied::default());
     assert_eq!(list(&p).len(), 1);
 }
 
@@ -706,7 +706,7 @@ fn lo_de_una_version_mas_nueva_ni_se_devuelve_ni_se_vacia() {
     let rec = uninstalled(&p, &fs, "D:");
     tamper(&p, &rec.id, |m| m.version = MANIFEST_VERSION + 1);
     let before = (inside(&fs, r"C:\"), inside(&fs, r"D:\"));
-    for r in [restore(&p, &rec.id).map(|_| 0), delete(&p, &rec.id), purge_older_than(&p, 0).and_then(|_| delete(&p, &rec.id))] {
+    for r in [restore(&p, &rec.id).map(|_| Emptied::default()), delete(&p, &rec.id), purge_older_than(&p, 0).and_then(|_| delete(&p, &rec.id))] {
         assert!(r.unwrap_err().to_string().starts_with(NEWER_RAIZ));
     }
     assert_eq!((inside(&fs, r"C:\"), inside(&fs, r"D:\")), before);
@@ -731,7 +731,7 @@ fn el_disco_vuelve_con_otra_letra() {
         let other = inside(&fs, r"E:\");
         assert_eq!(restore(&p, &recs[0].id).unwrap().failed, []);
         assert_eq!(fs.dir_size(r"F:\Juegos\Acme\Foo"), 150);
-        assert!(delete(&p, &recs[1].id).unwrap() >= 180);
+        assert!(delete(&p, &recs[1].id).unwrap().bytes >= 180);
         assert!(!fs.exists(r"F:\$Raiz") && fs.dir_size(r"F:\Juegos\Acme\Foo") == 150);
         assert_eq!(inside(&fs, r"E:\"), other, "ese disco es otro");
     }
@@ -855,30 +855,61 @@ fn con_un_clon_puesto_vuelve_al_de_siempre() {
 }
 
 #[test]
-fn con_su_disco_quitado_no_se_pierde_ni_se_da_por_vaciado() {
+fn con_su_disco_quitado_no_se_pierde() {
     let (mut p, _reg, fs) = mem_platform();
     plug(&mut p, &[("E:", GAMES)]);
     let rec = uninstalled(&p, &fs, "E:");
     fs.change_letter("E:", "Z:");
     // En su letra hay ahora otro.
     plug(&mut p, &[("E:", 7)]);
-    let all = || (inside(&fs, r"C:\"), inside(&fs, r"E:\"), inside(&fs, r"Z:\"));
-    let before = all();
-    assert_eq!(delete(&p, &rec.id).unwrap_err().to_string(), NO_DISK);
-    assert_eq!(purge_older_than(&p, 0).unwrap_err().to_string(), NO_DISK);
-    assert_eq!(all(), before, "no se ha tocado nada");
+    let before = (inside(&fs, r"E:\"), inside(&fs, r"Z:\"));
     // Lo del disco de Windows no tiene por qué esperar. Lo otro se queda como estaba.
     let rep = restore(&p, &rec.id).unwrap();
     assert_eq!((rep.restored, rep.failed.iter().map(|(at, why)| (at.as_str(), why.as_str())).collect::<Vec<_>>()), (1, vec![(r"E:\Juegos\Acme", NO_DISK), (r"E:\Juegos\Acme\Foo", NO_DISK)]));
     let now = list(&p).remove(0);
     assert_eq!(now.items.iter().map(|i| i.status.clone()).collect::<Vec<_>>(), [ItemStatus::Restored, ItemStatus::Done, ItemStatus::Done]);
     assert!(!now.restored && now.bytes == 150);
-    assert_eq!((inside(&fs, r"E:\"), inside(&fs, r"Z:\")), (before.1, before.2));
+    assert_eq!((inside(&fs, r"E:\"), inside(&fs, r"Z:\")), before);
     // Se vuelve a poner, con la letra que sea.
     fs.change_letter("Z:", "G:");
     plug(&mut p, &[("E:", 7), ("G:", GAMES)]);
     assert_eq!(restore(&p, &rec.id).unwrap().failed, []);
     assert!(fs.dir_size(r"G:\Juegos\Acme\Foo") == 150 && list(&p)[0].restored);
+}
+
+/// Lo que se manda borrar deja de verse y de ocupar en el momento. Lo del disco que falta se borra cuando
+/// vuelve, tenga la letra que tenga, sin tocar el que se haya puesto en su lugar.
+#[test]
+fn vaciar_con_su_disco_quitado() {
+    for all in [false, true] {
+        let (mut p, _reg, fs) = mem_platform();
+        plug(&mut p, &[("E:", GAMES)]);
+        let [rec, other] = [uninstalled(&p, &fs, "E:"), uninstalled(&p, &fs, "E:")];
+        let (home, stays) = (format!(r"\$Raiz\{}", rec.id), format!(r"\$Raiz\{}", other.id));
+        fs.change_letter("E:", "Z:");
+        fs.add_file(r"E:\$Raiz\de otra\1\a.dat", 5, SystemTime::now());
+        plug(&mut p, &[("E:", 7)]);
+        let (dir, away) = (entry_dir(&p, &rec), inside(&fs, r"Z:\"));
+        let done = if all { purge_older_than(&p, 0) } else { delete(&p, &rec.id) }.unwrap();
+        assert!(done.later && done.bytes >= if all { 60 } else { 30 }, "{done:?}");
+        assert_eq!(list(&p).iter().map(|r| &r.id).collect::<Vec<_>>(), if all { vec![] } else { vec![&other.id] });
+        // De ella solo queda el apunte.
+        assert_eq!(fs.list_dir(&dir).iter().map(|e| e.name.clone()).collect::<Vec<_>>(), [MANIFEST]);
+        assert_eq!(restore(&p, &rec.id).unwrap_err().to_string(), NOT_KEPT);
+        assert_eq!(inside(&fs, r"Z:\"), away);
+        // Mientras no vuelva no pasa nada, se abra Raíz las veces que se abra.
+        for _ in 0..2 {
+            assert_eq!(expire(&p, 9000, Utc::now()).unwrap(), 0);
+            assert_eq!(delete(&p, &rec.id).unwrap(), Emptied { bytes: 0, later: true });
+        }
+        fs.change_letter("Z:", "G:");
+        plug(&mut p, &[("E:", 7), ("G:", GAMES)]);
+        let freed = if all { purge_older_than(&p, 9000).map(|e| e.bytes) } else { expire(&p, 9000, Utc::now()) };
+        assert!(freed.unwrap() >= if all { 300 } else { 150 });
+        assert!(!fs.exists(&dir) && !fs.exists(&format!("G:{home}")));
+        assert_eq!((fs.dir_size(&format!("G:{stays}")), list(&p).len()), if all { (0, 0) } else { (150, 1) });
+        assert_eq!(fs.dir_size(r"E:\"), 5, "ese disco es otro");
+    }
 }
 
 #[test]
@@ -1096,7 +1127,7 @@ fn vaciar_cuenta_lo_de_los_dos_sitios() {
             assert_eq!(list(&p).iter().find(|r| r.id == recs[0].id).map(|r| (r.damaged, r.bytes)), Some((true, 181)));
         }
         let other = inside(&fs, &format!(r"D:\$Raiz\{}", recs[1].id));
-        assert!(delete(&p, &recs[0].id).unwrap() >= 180);
+        assert!(delete(&p, &recs[0].id).unwrap().bytes >= 180);
         assert!(!fs.exists(&format!(r"D:\$Raiz\{}", recs[0].id)));
         assert_eq!(inside(&fs, &format!(r"D:\$Raiz\{}", recs[1].id)), other);
         assert_eq!(list(&p).len(), 1);

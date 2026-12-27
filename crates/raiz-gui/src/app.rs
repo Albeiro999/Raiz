@@ -14,7 +14,7 @@ use egui::{Align, Align2, CentralPanel, Color32, Context, CursorIcon, Frame, Key
 use raiz_core::Engine;
 use raiz_core::history::EventKind;
 use raiz_core::model::*;
-use raiz_core::quarantine::Record;
+use raiz_core::quarantine::{Emptied, Record};
 use raiz_core::update::Release;
 
 use crate::garden::Vigor;
@@ -546,9 +546,19 @@ impl RaizApp {
                 self.restore_notes(ctx, &rep);
                 self.reload_inventory();
             }
-            QOp::Deleted { name, result: Ok(b), .. } => self.toast(ctx, ToastKind::Info, lang.fill("Vaciado lo de {}: {} liberados.", "Emptied what was kept from {}: {} freed.", &[&name, &fmt_size(lang, b)])),
-            QOp::AllDeleted(Ok(b)) => self.toast(ctx, ToastKind::Info, lang.fill("Todo vacío: {} liberados.", "All emptied: {} freed.", &[&fmt_size(lang, b)])),
+            QOp::Deleted { name, result: Ok(e), .. } => self.emptied_notes(ctx, e, lang.fill("Vaciado lo de {}: {} liberados.", "Emptied what was kept from {}: {} freed.", &[&name, &fmt_size(lang, e.bytes)])),
+            QOp::AllDeleted(Ok(e)) => self.emptied_notes(ctx, e, lang.fill("Todo vacío: {} liberados.", "All emptied: {} freed.", &[&fmt_size(lang, e.bytes)])),
             QOp::Restored { result: Err(e), .. } | QOp::Deleted { result: Err(e), .. } | QOp::AllDeleted(Err(e)) => self.toast(ctx, ToastKind::Error, i18n::fail(lang, &e)),
+        }
+    }
+
+    /// Lo que se ha borrado y, si a algo le falta su disco, qué pasa con ello.
+    fn emptied_notes(&mut self, ctx: &Context, e: Emptied, text: String) {
+        if e.bytes > 0 || !e.later {
+            self.toast(ctx, ToastKind::Info, text);
+        }
+        if e.later {
+            self.toast(ctx, ToastKind::Note, raiz_core::text::emptied_later(self.lang));
         }
     }
 

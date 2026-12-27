@@ -136,6 +136,19 @@ else {
       OdDevuelve $r.id "con el disco otra vez"
       Comprueba ((Huella "V:\Juegos\Viajero") -ceq $huella) "vuelve igual"
     }
+    # Mandarlo borrar sin tenerlo puesto: ya no sale en la lista, y lo suyo se va cuando vuelve.
+    $r = OdQuita "Raiz Viajero" "V:\Juegos\Viajero"
+    if ($r) {
+      OdDiskpart "select vdisk file=`"$vhd`"", "detach vdisk"
+      $d = Raiz @("quarantine", "delete", $r.id)
+      Comprueba ($d.code -eq 0 -and "$($d.out)" -match "la próxima vez que abras Raíz") "sin el disco también se puede borrar: $($d.out) $($d.err)"
+      Comprueba (@(RaizJson @("quarantine", "list") "quarantine list" | Where-Object id -eq $r.id).Count -eq 0) "y ya no sale en la lista"
+      OdDiskpart "select vdisk file=`"$vhd`"", "attach vdisk"
+      if (-not (Test-Path "V:\")) { OdDiskpart "select vdisk file=`"$vhd`"", "select partition 1", "assign letter=V" }
+      Comprueba (Test-Path -LiteralPath "V:\`$Raiz\$($r.id)") "con el disco otra vez, sigue ahí"
+      $d = Raiz @("quarantine", "purge", "--days", "9000")
+      Comprueba ($d.code -eq 0 -and -not (Test-Path -LiteralPath 'V:\$Raiz') -and -not (Test-Path "$Quarantine\$($r.id)")) "y se acaba de borrar solo: $($d.out) $($d.err)"
+    }
   } finally { OdDiskpart "select vdisk file=`"$vhd`"", "detach vdisk" }
 }
 Remove-Item "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Raiz Viajero" -Recurse -Force -ErrorAction SilentlyContinue

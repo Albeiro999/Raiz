@@ -333,8 +333,9 @@ impl RaizApp {
                 }
             },
             WizMsg::Emptied(res) => match res {
-                Ok(b) => {
-                    wz.done = DoneState::Emptied(b);
+                Ok(e) => {
+                    wz.done = DoneState::Emptied(e.bytes);
+                    toast = e.later.then(|| (ToastKind::Note, raiz_core::text::emptied_later(lang).into()));
                     reload = true;
                 }
                 Err(e) => {

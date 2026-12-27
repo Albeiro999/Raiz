@@ -2,7 +2,7 @@
 //! que hay para saber qué pasó, y con la hora de cada línea se ve también cuánto tardó.
 
 use raiz_core::cleanup::CleanOutcome;
-use raiz_core::quarantine::{Record, RestoreReport};
+use raiz_core::quarantine::{Emptied, Record, RestoreReport};
 
 use crate::crash::log;
 use crate::i18n::{Lang, fmt_size, personal_things};
@@ -129,9 +129,9 @@ fn restored(res: &Result<RestoreReport, String>) -> String {
     }
 }
 
-fn emptied(res: &Result<u64, String>) -> String {
+fn emptied(res: &Result<Emptied, String>) -> String {
     match res {
-        Ok(b) => format!("borrado lo guardado ({}).", size(*b)),
+        Ok(e) => format!("borrado lo guardado ({}){}.", size(e.bytes), if e.later { "; falta lo de un disco que no está puesto" } else { "" }),
         Err(e) => format!("no se pudo borrar lo guardado: {e}."),
     }
 }
