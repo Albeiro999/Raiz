@@ -417,14 +417,15 @@ fn kept_items(ui: &mut Ui, lang: Lang, dirs: &KnownDirs, r: &Record, last: bool)
     let painter = ui.painter().clone();
     painter.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: round, se: round }, p.card.lerp_to_gamma(p.bg, 0.45));
     let x = rect.left() + 60.0;
+    let col = kind_column(&painter, lang, items.iter().take(SHOWN).map(|i| i.kind));
     for (i, it) in items.into_iter().take(SHOWN).enumerate() {
         let y = rect.top() + 20.0 + 24.0 * i as f32;
         let state = if it.status == ItemStatus::Done { if it.size > 0 { fmt_size(lang, it.size) } else { String::new() } } else { item_status(lang, &it.status) };
         let place = shown_place(dirs, &it.location);
         let line = [kind_label(lang, it.kind), &place, &state].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
         kit::read(ui, Rect::from_min_max(pos2(x, y - 12.0), pos2(rect.right(), y + 12.0)), ("guardada", &r.id, i), line);
-        let kind = kit::text_fit(&painter, pos2(x, y), Align2::LEFT_CENTER, kind_label(lang, it.kind), theme::body(13.0), p.dim, 150.0);
-        let left = x + 160.0_f32.max(kind.width() + 10.0);
+        let kind = kit::text_fit(&painter, pos2(x, y), Align2::LEFT_CENTER, kind_label(lang, it.kind), theme::body(13.0), p.dim, col);
+        let left = x + col.max(kind.width()) + 10.0;
         let mut right = rect.right() - 18.0;
         if !state.is_empty() {
             right = kit::text_fit(&painter, pos2(right, y), Align2::RIGHT_CENTER, &state, theme::body(13.0), if it.status == ItemStatus::Done { p.dim } else { p.warn }, 220.0).left() - 12.0;
@@ -434,6 +435,11 @@ fn kept_items(ui: &mut Ui, lang: Lang, dirs: &KnownDirs, r: &Record, last: bool)
     if more > 0 {
         painter.text(pos2(x, rect.bottom() - 18.0), Align2::LEFT_CENTER, lang.fill("y {} más", "and {} more", &[&lang.number(more as u64)]), theme::body(13.0), p.dim);
     }
+}
+
+/// Ancho de la columna de tipos: el del más largo que salga.
+fn kind_column(painter: &egui::Painter, lang: Lang, kinds: impl IntoIterator<Item = raiz_core::model::LeftoverKind>) -> f32 {
+    kinds.into_iter().map(|k| kit::galley(painter, kind_label(lang, k), theme::body(13.0), egui::Color32::WHITE).size().x.ceil()).fold(150.0, f32::max)
 }
 
 fn event_row(ui: &mut Ui, lang: Lang, e: &HistoryEvent) {
@@ -534,6 +540,20 @@ mod tests {
             }
         }
         assert!(radii(&[], 84.0).is_empty());
+    }
+
+    #[test]
+    fn los_tipos_de_lo_guardado_no_se_cortan() {
+        use raiz_core::model::LeftoverKind::*;
+        let all = [Folder, File, Shortcut, RegistryKey, RegistryValue, UninstallEntry, InstallerData, Startup, Service, ScheduledTask, PathEntry, FirewallRule, FileAssociation, ComObject, ShellExtension, Trace];
+        for lang in [Lang::Es, Lang::En] {
+            kit::measure(900.0, |ui| {
+                let col = kind_column(ui.painter(), lang, all);
+                for k in all {
+                    assert!(!kit::galley_fit(ui.painter(), kind_label(lang, k), theme::body(13.0), egui::Color32::WHITE, col).elided, "{col}: {}", kind_label(lang, k));
+                }
+            });
+        }
     }
 
     #[test]
