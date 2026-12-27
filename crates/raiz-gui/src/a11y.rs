@@ -6,9 +6,11 @@ use std::time::{Duration, Instant};
 use egui::accesskit::{Action, ActionRequest, Node, NodeId, Role, Toggled, TreeId};
 use egui::{Context, Event, Key, Modifiers, RawInput, Rect, pos2, vec2};
 use raiz_core::Engine;
+use raiz_core::room::Thing;
 
 use crate::app::{Page, RaizApp};
 use crate::i18n::Lang;
+use crate::worker::{Did, RoomMsg};
 
 struct Ui {
     ctx: Context,
@@ -594,7 +596,7 @@ fn se_hace_sitio_sin_raton() {
     let list = ["Archivos que ya no sirven", "Cachés", "Hollow Grove", "Papelera", "Marea de Cobre"];
     // De entrada, lo que no se usa y nada más.
     assert_eq!(on(&ui, list), [true, true, true, false, false]);
-    assert_eq!(ui.find("73,8 GB libres. 12,4 GB más que ahora").len(), 1, "{}", ui.dump());
+    assert_eq!(ui.find("73,5 GB libres. 12,1 GB más que ahora").len(), 1, "{}", ui.dump());
 
     // La hierba se mueve con las flechas y con lo que pida un lector de pantalla: de cinco en cinco, y Raíz marca lo justo.
     ui.tab_to("Cuánto quieres tener libre: ");
@@ -615,17 +617,19 @@ fn se_hace_sitio_sin_raton() {
 
     // Lo que no llega se dice, y lo que falta lo elige quien la usa.
     ui.click("100 GB libres");
-    assert_eq!(ui.find("73,8 GB libres. Faltan 26,2 GB para tener 100 GB. Elige tú algo más").len(), 1, "{}", ui.dump());
+    assert_eq!(ui.find("73,5 GB libres. Faltan 26,5 GB para tener 100 GB. Elige tú algo más").len(), 1, "{}", ui.dump());
     ui.click("Marea de Cobre, ");
     assert_eq!(on(&ui, list), [true, true, true, false, true]);
-    assert_eq!(ui.find("141 GB libres. 80,1 GB más que ahora").len(), 1, "{}", ui.dump());
-    ui.click("Marea de Cobre, ");
+    assert_eq!(ui.find("141 GB libres. 79,8 GB más que ahora").len(), 1, "{}", ui.dump());
+    // Al pedir otra cosa vuelve a elegir Raíz.
+    ui.click("Todo lo que no uso");
+    assert_eq!(on(&ui, list), [true, true, true, false, false]);
 
     // Se pregunta, y Escape lo deja todo como estaba.
     ui.click("Hacer sitio");
     assert_eq!(ui.focused_name(), "Cancelar");
     let asked = ui.nodes.iter().find(|(_, n)| n.role() == Role::AlertDialog).map(|(_, n)| (Ui::name(n).to_string(), n.description().unwrap_or_default().to_string())).expect("no pregunta");
-    assert!(asked.0 == "¿Hacer sitio en C:?" && asked.1.starts_with("Desinstala 5 programas: ") && asked.1.contains("Borra 5,7 GB de archivos temporales y cachés."), "{asked:?}");
+    assert!(asked.0 == "¿Hacer sitio en C:?" && asked.1.starts_with("Desinstala 4 programas: ") && asked.1.contains("Borra 5,7 GB de archivos temporales y cachés."), "{asked:?}");
     ui.key(Key::Escape, Modifiers::NONE);
     assert_eq!(on(&ui, list), [true, true, true, false, false]);
     ui.click("Hacer sitio");
@@ -633,9 +637,9 @@ fn se_hace_sitio_sin_raton() {
     assert_eq!(ui.focused_name(), "Hacer sitio");
     ui.key(Key::Enter, Modifiers::NONE);
     ui.wait_for("Ver cómo queda el disco");
-    assert_eq!(ui.find("5 programas ya no están").len(), 1, "{}", ui.dump());
+    assert_eq!(ui.find("4 programas ya no están").len(), 1, "{}", ui.dump());
     ui.click("Ver cómo queda el disco");
-    ui.wait_for("Has hecho sitio: tenías 61,4 GB libres y ahora 73,8 GB.");
+    ui.wait_for("Has hecho sitio: tenías 61,4 GB libres y ahora 73,5 GB.");
     // Hecho, ya no hay nada de eso que ofrecer.
     ui.wait_for("Hacer sitio");
     ui.click("Hacer sitio");
@@ -676,7 +680,76 @@ fn se_vacia_lo_que_se_dijo_y_nada_mas() {
     ui.key(Key::Enter, Modifiers::NONE);
     ui.wait_for("Ver cómo queda el disco");
     let left: Vec<String> = ui.app.engine.records().into_iter().map(|r| r.id).collect();
-    assert!(left.contains(&after) && !left.contains(&before), "{left:?}");
+    assert!(left.contains(&after) && !left.contains(&before) && !ui.app.history.is_working(&before), "{left:?}");
+}
+
+/// Sin saber aún qué programas hay, o cuándo se abrieron, no se propone nada.
+#[test]
+fn hasta_saberlo_todo_no_se_propone_nada() {
+    let mut ui = Ui::new(Page::Disk);
+    ui.open_room();
+    let waits = |ui: &Ui, what: &str| ui.find(what).len() == 1 && ui.find("Hacer sitio").is_empty() && ui.find("Cachés, ").is_empty();
+    ui.app.inv.complete = false;
+    ui.settle();
+    assert!(waits(&ui, "Mirando qué programas tienes…"), "{}", ui.dump());
+    ui.app.inv.complete = true;
+    let (id, stats) = ui.app.inv.stats.iter().next().map(|(id, s)| (id.clone(), s.clone())).unwrap();
+    ui.app.inv.stats.remove(&id);
+    ui.app.inv.measuring = true;
+    ui.settle();
+    assert!(waits(&ui, "Mirando qué se puede quitar…"), "{}", ui.dump());
+    ui.app.inv.stats.insert(id, stats);
+    ui.app.inv.measuring = false;
+    ui.wait_for("Hacer sitio");
+}
+
+/// Mientras se hace sitio no se sale de ahí ni cambia lo elegido, lo que falla no cuenta como hecho, y una cuenta que llega
+/// tarde no se mira. Al parar, los programas se quedan.
+#[test]
+fn mientras_se_hace_sitio() {
+    let mut ui = Ui::new(Page::Disk);
+    ui.open_room();
+    let ctx = ui.ctx.clone();
+    ui.app.on_room(&ctx, 0, RoomMsg::Offers(Err("Tarde".into())));
+    let id = ui.app.next_id() + 1;
+    ui.app.make_room(&ctx);
+    let before = ui.app.promised();
+    ui.app.press('m');
+    ui.app.press('e');
+    ui.app.on_room(&ctx, id, RoomMsg::Did(vec![Thing::Bin], Did::Cleaned(Err("No se ha podido".into()))));
+    assert!(before.is_some() && ui.app.promised() == before);
+    ui.app.press('p');
+    ui.wait_for("¿En qué se va tu disco?");
+    assert!(ui.find("Tarde").is_empty() && ui.find("No se ha podido").len() == 1 && ui.app.batch.is_none(), "{}", ui.dump());
+}
+
+/// Si al acabar hay otra tanda en marcha, los programas no se le ponen encima: siguen marcados para después.
+#[test]
+fn no_se_pone_encima_de_otra_tanda() {
+    let mut ui = Ui::new(Page::Disk);
+    ui.open_room();
+    let (ctx, spotify) = (ui.ctx.clone(), ui.app.inv.programs.iter().find(|p| p.name == "Spotify").unwrap().id.clone());
+    ui.app.make_room(&ctx);
+    ui.app.start_batch(&[spotify.clone()].into());
+    ui.wait_for("Los programas que elegiste siguen marcados en Programas.");
+    assert!(ui.app.list.checked.len() == 4 && !ui.app.list.checked.contains(&spotify), "{:?}", ui.app.list.checked);
+    ui.wait_for("1 programa ya no está");
+}
+
+/// Al acabar se vuelve a medir el disco, aunque no se haya quitado ningún programa.
+#[test]
+fn al_acabar_se_mide_otra_vez() {
+    let mut ui = Ui::new(Page::Disk);
+    ui.open_room();
+    ["Archivos que ya no sirven, ", "Hollow Grove, ", "Zoom Workplace, ", "Node.js, ", "VLC media player, "].iter().for_each(|n| ui.click(n));
+    assert_eq!(ui.find("63,4 GB libres. 2,0 GB más que ahora").len(), 1, "{}", ui.dump());
+    ui.click("Hacer sitio");
+    ui.key(Key::Tab, Modifiers::NONE);
+    ui.key(Key::Enter, Modifiers::NONE);
+    ui.wait_for("Has hecho sitio: tenías 61,4 GB libres y ahora 63,4 GB.");
+    ui.wait_to_click("Hacer sitio");
+    ui.wait_for("Archivos que ya no sirven, ");
+    assert!(ui.find("Cachés, ").is_empty() && ui.find("73,5 GB libres. 10,1 GB más que ahora").len() == 1, "{}", ui.dump());
 }
 
 /// Mientras Limpieza borra, la cuenta estaría mal: se espera, y no hay un botón que no hace nada. Y al revés, mientras se
@@ -770,7 +843,7 @@ fn el_que_se_acaba_de_abrir_se_queda() {
     ui.key(Key::Enter, Modifiers::NONE);
     ui.wait_for("VLC media player se queda: se ha abierto hace poco.");
     ui.wait_for("Ver cómo queda el disco");
-    assert_eq!(ui.find("4 programas ya no están").len(), 1, "{}", ui.dump());
+    assert_eq!(ui.find("3 programas ya no están").len(), 1, "{}", ui.dump());
     assert!(ui.app.engine.programs().iter().any(|p| p.name == "VLC media player"));
 }
 
@@ -784,7 +857,7 @@ fn se_pregunta_por_todos_los_que_se_van() {
     mine.iter().for_each(|n| ui.click(&format!("{n}, ")));
     ui.click("Hacer sitio");
     let text = asked(&ui).unwrap();
-    assert!(text.starts_with("Desinstala 11 programas: Marea de Cobre, "), "{text}");
+    assert!(text.starts_with("Desinstala 10 programas: Marea de Cobre, "), "{text}");
     let at: Vec<usize> = mine.iter().chain(&["Hollow Grove", "Zoom Workplace", "Node.js", "VLC media player"]).map(|n| text.find(n).unwrap_or_else(|| panic!("{n}: {text}"))).collect();
     assert!(at[..6].iter().max() < at[6..].iter().min() && !text.contains(" más. "), "{text}");
     assert!(!text.contains("::"), "{text}");
@@ -810,7 +883,7 @@ fn lo_que_se_pulsa_en_el_dibujo_se_ve_en_la_lista() {
     ui.run(vec![button(true)]);
     ui.run(vec![button(false)]);
     ui.settle();
-    let (row, foot) = (bounds(&ui, "Marea de Cobre, "), bounds(&ui, "141 GB libres. 80,1 GB más que ahora"));
+    let (row, foot) = (bounds(&ui, "Marea de Cobre, "), bounds(&ui, "141 GB libres. 79,8 GB más que ahora"));
     assert_eq!(ui.find("Marea de Cobre, ")[0].toggled(), Some(Toggled::True));
     assert!(row.top() >= canvas.top() && row.bottom() <= foot.top(), "{row:?} {foot:?}");
 }
@@ -828,9 +901,14 @@ fn lo_que_se_pregunta_no_cambia_solo() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(asked(&ui).as_deref(), Some(text.as_str()));
-    ui.key(Key::Escape, Modifiers::NONE);
-    // La cuenta nueva se acaba de pedir: lo que se ve es lo de antes.
+    // La cuenta nueva se acaba de pedir: lo que se ve es lo de antes, y se dice.
     let main = |ui: &Ui| ui.find("Hacer sitio").iter().any(|n| n.role() == Role::Button && !n.is_disabled());
+    ui.run(vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+    let old = (0..3).any(|_| {
+        ui.run(Vec::new());
+        !main(&ui) && ui.nodes.iter().any(|(_, n)| Ui::name(n).ends_with("Algo ha cambiado: haciendo la cuenta otra vez…"))
+    });
+    assert!(old, "{}", ui.dump());
     ui.wait_for("Guardado por si acaso, ");
     ui.settle();
     assert!(main(&ui), "{}", ui.dump());
@@ -860,7 +938,7 @@ fn si_al_aceptar_ya_no_se_puede_se_dice() {
 fn siempre_se_dice_como_ha_acabado() {
     let mut ui = Ui::new(Page::Disk);
     ui.open_room();
-    for n in ["Archivos que ya no sirven, ", "Cachés, ", "Hollow Grove, ", "NVIDIA GeForce Experience", "Zoom Workplace, ", "Node.js, ", "VLC media player, ", "Nimbus Backup, "] {
+    for n in ["Archivos que ya no sirven, ", "Cachés, ", "Hollow Grove, ", "Zoom Workplace, ", "Node.js, ", "VLC media player, ", "Nimbus Backup, "] {
         ui.click(n);
     }
     ui.click("Hacer sitio");
@@ -883,7 +961,7 @@ fn lo_marcado_en_programas_no_se_mezcla() {
     ui.app.confirm = Some(crate::app::Confirm::BatchStart);
     ui.wait_for("Ver cómo queda el disco");
     assert!(ui.app.confirm.is_none() && ui.app.list.checked == mine);
-    assert_eq!(ui.find("5 programas ya no están").len(), 1, "{}", ui.dump());
+    assert_eq!(ui.find("4 programas ya no están").len(), 1, "{}", ui.dump());
 }
 
 /// Con la hierba en un extremo, la pastilla no llega hasta ella: al cogerla y moverla un punto, la cuenta va desde la hierba.
@@ -954,7 +1032,8 @@ fn cada_disco_ofrece_lo_suyo() {
 }
 
 /// Lo que se dice antes es lo que hay después, aunque se marque todo. Lo que deje un desinstalador en su carpeta no se sabe
-/// hasta que acaba (en la demo, 22 MB): se queda guardado, y entre las dos cosas nunca es menos de lo que se dijo.
+/// hasta que acaba (en la demo, 22 MB): se queda guardado, y entre las dos cosas nunca es menos de lo que se dijo, salvo lo
+/// que ocupan los apuntes de Raíz.
 #[test]
 fn se_cumple_lo_prometido() {
     for (n, first) in ["Archivos que ya no sirven, ", "Vastlands of Oru, "].into_iter().enumerate() {
@@ -976,7 +1055,7 @@ fn se_cumple_lo_prometido() {
         ui.wait_for("Ver cómo queda el disco");
         let (now, kept) = (ui.app.engine.drives()[n].free, ui.app.engine.records().iter().map(|r| r.bytes).sum::<u64>());
         let short = if n == 0 { 23 << 20 } else { 1 << 20 };
-        assert!(now + kept >= free + later && free.abs_diff(now) < short, "{first}{free} + {later}, {now} + {kept}");
+        assert!(now + kept + (100 << 10) >= free + later && free.abs_diff(now) < short, "{first}{free} + {later}, {now} + {kept}");
     }
 }
 

@@ -12,7 +12,7 @@ use crate::history::{EventKind, Fate, HistoryEvent};
 use crate::model::*;
 use crate::platform::KnownDirs;
 use crate::quarantine::{self, ItemStatus};
-use crate::room::{Offer, Thing, Why};
+use crate::room::{IDLE_DAYS, Offer, Thing, Why, works_unseen};
 use crate::startup::StartupSource;
 use crate::usage;
 
@@ -594,12 +594,14 @@ pub fn offer_text(lang: Lang, o: &Offer, programs: &[Program]) -> (String, Strin
         Thing::Setups => (("Instaladores en Descargas", "Si te hacen falta, los descargas otra vez."), ("Installers in Downloads", "If you need them, you can download them again.")),
         Thing::Maybe(who) => return (who.clone(), lang.pick("Parece una sobra suya, pero no es seguro.", "It looks like a leftover of it, but it is not certain.").into()),
         Thing::Idle(id) | Thing::Used(id) => {
-            let name = programs.iter().find(|p| p.id == *id).map(|p| p.name.clone()).unwrap_or_default();
+            let prog = programs.iter().find(|p| p.id == *id);
+            let ago = |days| fmt_ago(lang, Utc::now() - chrono::Duration::days(days));
             let note = match o.days {
-                Some(days) => lang.fill("Se abrió por última vez {}.", "Last opened {}.", &[&fmt_ago(lang, Utc::now() - chrono::Duration::days(days))]),
+                Some(days) if days >= IDLE_DAYS && prog.is_some_and(works_unseen) => lang.fill("Se abrió {}, pero trabaja sin que lo abras: puede hacer falta.", "Last opened {}, but it works without you opening it: it may be needed.", &[&ago(days)]),
+                Some(days) => lang.fill("Se abrió por última vez {}.", "Last opened {}.", &[&ago(days)]),
                 None => lang.pick("No se sabe cuándo se abrió.", "It is not known when it was opened.").into(),
             };
-            return (name, note);
+            return (prog.map(|p| p.name.clone()).unwrap_or_default(), note);
         }
     };
     let (name, note) = lang.pick(es, en);

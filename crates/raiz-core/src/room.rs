@@ -15,7 +15,7 @@ use crate::cleanup::{JunkGroup, JunkItem, JunkKind};
 use crate::disk::{Ground, Layer, Part, Stone, Stratum, What};
 use crate::model::{Confidence, Leftover, Program, ProgramStats, ScanReport, Target};
 use crate::quarantine::drive;
-use crate::{engine, winpath};
+use crate::{engine, startup, wait, winpath};
 
 /// Desde cuándo se dice que un programa no se usa.
 pub const IDLE_DAYS: i64 = 180;
@@ -121,9 +121,19 @@ impl Offer {
     }
 }
 
-/// ¿Lleva meses sin abrirse? Del que trabaja solo, o está abierto, no se puede decir.
-pub(crate) fn sleeps(s: &ProgramStats) -> bool {
-    days(s).is_some_and(|d| d >= IDLE_DAYS) && !s.autostart && s.running_processes == 0
+/// ¿Trabaja sin que nadie lo abra? Un antivirus, un controlador, Java o lo de una impresora hacen falta aunque lleven meses
+/// sin abrirse.
+pub fn works_unseen(p: &Program) -> bool {
+    const MAKERS: [&str; 11] = ["canon", "epson", "brother industries", "hp", "hewlett packard", "lexmark", "kyocera", "ricoh", "xerox", "konica minolta", "wacom"];
+    const WORDS: [&str; 14] = ["driver", "drivers", "controlador", "controladores", "chipset", "firmware", "printer", "impresora", "codec", "codecs", "java", "jre", "openjdk", "runtime"];
+    let from = |list: &[&str]| p.publisher.as_deref().is_some_and(|c| startup::is_from(c, list));
+    !wait::is_game(p) && (from(&startup::KEEP_COMPANIES) || from(&MAKERS) || startup::words(&p.name).iter().any(|w| WORDS.contains(&w.as_str())))
+}
+
+/// ¿Lleva meses sin abrirse? De lo que usan otros, de lo que trabaja sin que lo abran y de lo que está abierto no se puede
+/// decir.
+pub fn is_forgotten(p: &Program, s: &ProgramStats) -> bool {
+    days(s).is_some_and(|d| d >= IDLE_DAYS) && !s.autostart && s.running_processes == 0 && !p.is_runtime && !works_unseen(p)
 }
 
 fn days(s: &ProgramStats) -> Option<i64> {
@@ -423,9 +433,9 @@ fn drafts<'a>(g: &Ground, known: &Known<'a>, facts: &Facts) -> (Vec<Draft>, Hash
             (!data || !(facts.mixed)(p, &f.path)).then(|| Bit { spot: Some(spot), ..Bit::new(&f.path, f.bytes - less, data && !known.permanent && !p.is_store()) })
         }).collect();
         let stats = facts.stats.get(&p.id);
-        let sleeps = stats.is_some_and(sleeps);
-        let draft = Draft { days: stats.and_then(days), ..Draft::new(if sleeps { Thing::Idle(p.id.clone()) } else { Thing::Used(p.id.clone()) }, bits) };
-        if sleeps { idle.push(draft) } else { used.push(draft) }
+        let forgotten = stats.is_some_and(|s| is_forgotten(p, s));
+        let draft = Draft { days: stats.and_then(days), ..Draft::new(if forgotten { Thing::Idle(p.id.clone()) } else { Thing::Used(p.id.clone()) }, bits) };
+        if forgotten { idle.push(draft) } else { used.push(draft) }
     }
     idle.sort_by_key(|d| Reverse(d.worth()));
     used.sort_by_key(|d| Reverse((d.sum(false), d.sum(true))));

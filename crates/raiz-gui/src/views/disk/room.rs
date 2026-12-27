@@ -134,7 +134,7 @@ impl RoomState {
     /// Marca lo que haga falta, si no lo ha hecho el usuario, y mira cómo quedará.
     fn settle(&mut self) {
         let Some(room) = &mut self.room else { return };
-        if self.work.is_none() && !self.own {
+        if !self.own {
             let free = room.ground().drive.free;
             room.choose(self.goal.map_or(u64::MAX, |goal| goal.saturating_sub(free)));
         }
@@ -258,7 +258,7 @@ impl RaizApp {
         let lang = self.lang;
         let Some(st) = self.land.room.as_mut() else { return };
         if let RoomMsg::Offers(room) = msg {
-            if st.busy() || st.asked.as_ref().is_none_or(|(a, _)| *a != id) {
+            if st.asked.as_ref().is_none_or(|(a, _)| *a != id) {
                 return;
             }
             st.got = id;
@@ -349,9 +349,19 @@ impl RaizApp {
                     st.settle();
                 }
             }
-            (Act::Ask, Some(st)) if st.fresh() && st.offers().iter().any(|o| o.ticked) => self.confirm = Some(Confirm::Room),
+            (Act::Ask, Some(_)) => self.confirm = Some(Confirm::Room),
             _ => {}
         }
+    }
+
+    /// Haciendo ya sitio: se pulsa Escape, se marca la primera cosa o se manda parar, sin dar tiempo a que acabe.
+    #[cfg(test)]
+    pub fn press(&mut self, key: char) {
+        self.room_act(match key {
+            'e' => Act::Close,
+            'm' => Act::Tick(0),
+            _ => Act::Stop,
+        });
     }
 
     /// Lo que se dice que quedará libre, y lo que se quedará guardado por si acaso.

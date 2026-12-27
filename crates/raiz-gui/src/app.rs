@@ -127,7 +127,7 @@ impl Inventory {
 
     /// Meses sin abrirse, y no es algo que trabaje solo por detrás.
     pub fn idle(&self, p: &Program) -> bool {
-        !p.is_runtime && self.days(p).is_some_and(|d| d >= IDLE_DAYS) && self.stats.get(&p.id).is_some_and(|s| !s.autostart && s.running_processes == 0)
+        self.stats.get(&p.id).is_some_and(|s| raiz_core::room::is_forgotten(p, s))
     }
 
     /// Quién dice cuándo se abrieron: de los juegos de Steam, también Steam.

@@ -444,7 +444,7 @@ impl Engine {
     /// De unos programas que llevaban meses sin abrirse, los que ya no se puede decir que sigan así.
     pub fn awake(&self, ids: &[String]) -> Vec<String> {
         let (all, procs, usage) = (self.programs(), self.processes(), self.usage_index());
-        all.iter().filter(|p| ids.contains(&p.id) && !room::sleeps(&self.activity(p, &all, &procs, &usage))).map(|p| p.id.clone()).collect()
+        all.iter().filter(|p| ids.contains(&p.id) && !room::is_forgotten(p, &self.activity(p, &all, &procs, &usage))).map(|p| p.id.clone()).collect()
     }
 
     /// Vacía para hacer sitio lo guardado que se dijo, `ids`, si sigue siendo de lo que se puede. Que una entrada falle no

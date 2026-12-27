@@ -30,7 +30,7 @@ const STORE_BASE: &str = r"Software\Classes\Local Settings\Software\Microsoft\Wi
 const INTERPRETERS: [&str; 9] = ["rundll32", "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "regsvr32", "conhost"];
 
 /// Empresas de seguridad y de controladores: mejor dejarlas (palabras sueltas, sin mayúsculas ni signos).
-const KEEP_COMPANIES: [&str; 29] = [
+pub(crate) const KEEP_COMPANIES: [&str; 29] = [
     "microsoft defender", "avast", "avg", "avira", "bitdefender", "eset", "f secure", "withsecure", "kaspersky", "malwarebytes", "mcafee", "norton",
     "symantec", "gen digital", "panda", "sophos", "trend micro", "webroot", "realtek", "nvidia", "amd", "advanced micro devices", "intel", "synaptics",
     "elan", "conexant", "dolby", "qualcomm", "waves",
@@ -312,7 +312,7 @@ pub(crate) fn shortcut(p: &Platform, e: &FsEntry) -> (String, Option<String>) {
 }
 
 /// Palabras en minúsculas, sin signos.
-fn words(s: &str) -> Vec<String> {
+pub(crate) fn words(s: &str) -> Vec<String> {
     s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect()
 }
 
@@ -326,14 +326,16 @@ fn is_keep(p: &Platform, exe: Option<&str>, publisher: Option<&str>) -> bool {
     let d = &p.dirs;
     let bases = [(&d.windows, ""), (&d.program_files, "Windows Defender"), (&d.program_files_x86, "Windows Defender"), (&d.program_data, r"Microsoft\Windows Defender")];
     let in_roots = exe.is_some_and(|e| bases.iter().any(|(base, sub)| !base.is_empty() && winpath::is_within(e, &if sub.is_empty() { base.to_string() } else { winpath::join(base, sub) })));
-    in_roots
-        || publisher.is_some_and(|c| {
-            let w = words(c);
-            KEEP_COMPANIES.iter().any(|k| {
-                let k: Vec<&str> = k.split(' ').collect();
-                w.windows(k.len()).any(|win| win.iter().zip(&k).all(|(a, b)| a == b))
-            })
-        })
+    in_roots || publisher.is_some_and(|c| is_from(c, &KEEP_COMPANIES))
+}
+
+/// ¿Es de una de estas empresas? Por palabras enteras: «Intel Corporation» es de «intel», e «Intelligent Systems», no.
+pub(crate) fn is_from(company: &str, list: &[&str]) -> bool {
+    let w = words(company);
+    list.iter().any(|k| {
+        let k: Vec<&str> = k.split(' ').collect();
+        w.windows(k.len()).any(|win| win.iter().zip(&k).all(|(a, b)| a == b))
+    })
 }
 
 /// Programas instalados y sus carpetas, calculadas una vez; la validación, solo de los que hacen falta.

@@ -262,6 +262,27 @@ fn los_que_trabajan_solos_o_estan_abiertos_no_estan_olvidados() {
     assert!(!pc.room(&ground()).offers().iter().any(|o| matches!(o.thing, Thing::Idle(_))));
 }
 
+/// Un controlador, una impresora o un antivirus hacen falta aunque nadie los abra: se ofrecen, pero no los marca Raíz, y se dice
+/// por qué.
+#[test]
+fn lo_que_trabaja_sin_abrirse_no_esta_olvidado() {
+    let how = |name: &str, publisher: &str, uninstall: &str| {
+        let mut pc = pc();
+        (pc.programs[2].name, pc.programs[2].publisher, pc.programs[2].uninstall_string) = (id(name), Some(id(publisher)), Some(id(uninstall)));
+        let room = pc.room(&ground());
+        let o = room.offers().iter().find(|o| matches!(&o.thing, Thing::Idle(x) | Thing::Used(x) if x == "olvidado")).unwrap();
+        (o.is_easy(), crate::text::offer_text(crate::text::Lang::Es, o, &pc.programs).1)
+    };
+    let (said, plain) = ("Se abrió hace 1 año, pero trabaja sin que lo abras: puede hacer falta.", "Se abrió por última vez hace 1 año.");
+    for (name, publisher) in [("NVIDIA Graphics Driver 551.23", "NVIDIA Corporation"), ("Realtek Audio", "Realtek Semiconductor Corp."), ("Norton 360", "Gen Digital Inc."), ("DeskJet 2700", "HP Inc."), ("Controlador de la tableta", "Otra casa"), ("K-Lite Codec Pack", "KLCP"), ("Java 8 Update 401 (64-bit)", "Oracle Corporation")] {
+        assert_eq!(how(name, publisher, "quitar.exe"), (false, id(said)), "{name}");
+    }
+    // Ni el que se parece ni el juego que se llama así.
+    for (name, publisher, uninstall) in [("Editor", "Intelligent Systems", "quitar.exe"), ("JavaScript Screwdriver", "Una casa", "quitar.exe"), ("Taxi Driver", "Una casa", "steam://uninstall/5")] {
+        assert_eq!(how(name, publisher, uninstall), (true, id(plain)), "{name}");
+    }
+}
+
 #[test]
 fn las_piezas_que_usan_otros_no_se_ofrecen() {
     let mut pc = pc();
