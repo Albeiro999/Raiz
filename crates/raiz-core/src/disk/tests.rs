@@ -326,4 +326,11 @@ fn las_apps_de_la_store_en_otro_disco() {
     assert_eq!(g.strata.iter().find(|s| s.layer == Layer::Data).unwrap().stones[0].what, What::Package);
     // Lo de la otra cuenta va con las apps, sin salir como una carpeta suelta.
     assert_eq!((layer(&g, Layer::Programs), layer(&g, Layer::Other)), (vec![("WindowsApps", 10)], vec![("Fotos", 40)]));
+    // Si está en la lista, lo que guarda es suyo: se llega por los enlaces de su carpeta de C:.
+    pc.fs.add_link_to(r"C:\Users\Ana\AppData\Local\Packages\Estudio.Juego_abc\LocalState", r"D:\WpSystem\S-1-5-21-1\AppData\Local\Packages\Estudio.Juego_abc\LocalState", SystemTime::now());
+    let store = StoreInfo { full_name: "Estudio.Juego_1_x64__abc".into(), family_name: "Estudio.Juego_abc".into() };
+    let listed = Program { id: "store:j".into(), name: "El juego".into(), source: ProgramSource::Store, store: Some(store), install_location: Some(r"D:\WindowsApps\Juego_1_x64__abc".into()), ..Default::default() };
+    let g = e.ground(&pc.drives[1], &[listed], &AtomicBool::new(false), &|_| {}).unwrap();
+    assert_eq!((layer(&g, Layer::Data), layer(&g, Layer::Programs)), (vec![("El juego", 3)], vec![("El juego", 8), ("WindowsApps", 2)]));
+    assert_eq!(g.strata.iter().find(|s| s.layer == Layer::Data).unwrap().stones[0].what, What::Program("store:j".into()));
 }

@@ -385,7 +385,11 @@ impl Engine {
         let rivals = self.rivals(programs);
         for prog in programs.iter().take_while(|_| !cancel.load(Ordering::Relaxed)) {
             for dir in scan::data_dirs(&self.p, prog, &rivals) {
-                map.put(&dir, Rule::One(Layer::Data, mine(prog)), Some(&prog.name));
+                // Las apps de la Store que viven en otro disco guardan allí lo suyo.
+                let far = prog.store.as_ref().and_then(|_| crate::store::far(&self.p, &dir));
+                for dir in far.into_iter().chain([dir]) {
+                    map.put(&dir, Rule::One(Layer::Data, mine(prog)), Some(&prog.name));
+                }
             }
         }
         let mut ground = disk::measure(&self.p, drive.clone(), &map, cancel, progress)?;

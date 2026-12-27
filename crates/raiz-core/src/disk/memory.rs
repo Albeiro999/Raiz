@@ -785,7 +785,8 @@ mod tests {
             let (old, mut new) = (ground(list(a)), ground(list(b)));
             let start = std::time::Instant::now();
             compare(&mut new, &old, GB / 2);
-            assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
+            // Mirando cada una contra todas serían minutos; con el equipo ocupado, un par de segundos.
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
         }
     }
 
