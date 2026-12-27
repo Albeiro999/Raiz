@@ -560,6 +560,7 @@ fn carpetas_de_juegos_sin_dueno() {
         ("falta un disco", Box::new(|pc| libraries(pc, &[STEAM, r"D:\SteamLibrary", r"E:\Juegos"]))),
         ("hay algo abierto", Box::new(|pc| pc.sys.running.push(r"D:\SteamLibrary\steamapps\common\Antiguo\juego.exe".into()))),
         ("se ha jugado hace poco", Box::new(|pc| used(pc, r"D:\SteamLibrary\steamapps\common\Antiguo\juego.exe", 29))),
+        ("se ha escrito hace poco", Box::new(|pc| { pc.file(r"D:\SteamLibrary\steamapps\common\Antiguo\datos\mapas\nuevo.bin", 29); })),
         ("vive un programa dentro", Box::new(|pc| {
             install(pc, "Servidor", "Alguien");
             pc.sz(HKLM, &format!(r"{UNINSTALL}\Servidor"), "InstallLocation", r"D:\SteamLibrary\steamapps\common\Antiguo\server");

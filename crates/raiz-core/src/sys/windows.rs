@@ -25,8 +25,8 @@ use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_Q
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT, FindClose, FindFirstFileW, GetShortPathNameW, GetVolumeInformationW,
     MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW, WIN32_FIND_DATAW,
-    CreateFileW, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_FLAG_BACKUP_SEMANTICS, FILE_FULL_DIR_INFO, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FileFullDirectoryInfo, GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetDriveTypeW,
+    CreateFileW, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_FLAG_BACKUP_SEMANTICS, FILE_FULL_DIR_INFO, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FileFullDirectoryInfo, FileIdBothDirectoryInfo, GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetDriveTypeW,
     GetFileInformationByHandleEx, GetLogicalDrives, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThreadErrorMode};
@@ -69,7 +69,7 @@ use winreg::enums::*;
 
 use super::{guard, session, shell};
 use crate::model::{DiskSpace, Drive, FileInfo, Hive, IconImage, ProcessInfo, RecycleBin, StoreApp};
-use crate::platform::{FileSystem, FsEntry, KnownDirs, Platform, RegValue, Registry, RestorePoint, System, Weighed, point_made};
+use crate::platform::{FileSystem, FsEntry, KnownDirs, NAMED, Platform, RegValue, Registry, RestorePoint, System, Weighed, point_made};
 use crate::wait::{self, Running, UninstallWait, WaitCtx, WaitKind};
 use crate::winpath;
 
@@ -440,19 +440,7 @@ impl FileSystem for WinFs {
             let remote = md.file_attributes() & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS != 0;
             return if remote { 0 } else { compressed_size(root).unwrap_or(md.len()) };
         }
-        let mut total = 0u64;
-        let mut stack = vec![(root.to_string(), 0usize)];
-        while let Some((dir, depth)) = stack.pop() {
-            let Ok(list) = self.weigh_dir(&dir) else { continue };
-            for e in list.into_iter().filter(|e| !e.is_link) {
-                if !e.is_dir {
-                    total = total.saturating_add(e.bytes);
-                } else if depth < 64 {
-                    stack.push((join_win(&dir, &e.name), depth + 1));
-                }
-            }
-        }
-        total
+        self.tree_size(root)
     }
 }
 
@@ -462,26 +450,59 @@ thread_local! {
     static LIST: std::cell::RefCell<Vec<u64>> = std::cell::RefCell::new(vec![0; 8192]);
 }
 
+/// ¿Puede tener varios nombres un archivo de la unidad de `dir`? En las que no, sus números pueden no
+/// querer decir nada. Se recuerda la última por la que se preguntó.
+fn has_names(dir: &str) -> bool {
+    const FILE_SUPPORTS_HARD_LINKS: u32 = 0x0040_0000;
+    thread_local! {
+        static LAST: std::cell::RefCell<(String, bool)> = std::cell::RefCell::default();
+    }
+    let Some(unit) = dir.get(..2).filter(|u| u.ends_with(':')) else { return false };
+    LAST.with_borrow_mut(|last| {
+        if last.0 != unit {
+            let (w, mut flags) = (to_wide(format!(r"{unit}\")), 0u32);
+            // SAFETY: `w` termina en NUL; `flags` es local y lo demás no se pide.
+            let ok = unsafe { GetVolumeInformationW(w.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), &mut flags, std::ptr::null_mut(), 0) };
+            *last = (unit.to_string(), ok != 0 && flags & FILE_SUPPORTS_HARD_LINKS != 0);
+        }
+        last.1
+    })
+}
+
 /// Lo que hay en la carpeta `dir`, ya abierta.
 fn read_dir(h: &Handle, dir: &str, buf: &mut [u64]) -> io::Result<Vec<Weighed>> {
     let mut out = Vec::new();
+    // Hay discos que no saben dar los números de los archivos.
+    let mut ids = has_names(dir);
     loop {
         // SAFETY: `buf` está alineado a 8 bytes y se da su tamaño en bytes.
-        let ok = unsafe { GetFileInformationByHandleEx(h.0, FileFullDirectoryInfo, buf.as_mut_ptr().cast(), size_of_val(buf) as u32) };
+        let ok = unsafe { GetFileInformationByHandleEx(h.0, if ids { FileIdBothDirectoryInfo } else { FileFullDirectoryInfo }, buf.as_mut_ptr().cast(), size_of_val(buf) as u32) };
         if ok == 0 {
             let e = last_error();
             // Un disco vacío no tiene ni «.»: dice que no encuentra el archivo.
-            return if matches!(e.raw_os_error().map(|c| c as u32), Some(ERROR_NO_MORE_FILES | ERROR_FILE_NOT_FOUND)) { Ok(out) } else { Err(e) };
+            if matches!(e.raw_os_error().map(|c| c as u32), Some(ERROR_NO_MORE_FILES | ERROR_FILE_NOT_FOUND)) {
+                return Ok(out);
+            }
+            if std::mem::take(&mut ids) && out.is_empty() {
+                continue;
+            }
+            return Err(e);
         }
         let mut at = 0usize;
         loop {
             // SAFETY: Windows deja en `buf` registros seguidos y alineados; `NextEntryOffset`
             // lleva al siguiente y el nombre va dentro de cada uno, con su longitud en bytes
-            // y sin NUL.
-            let (e, name) = unsafe {
-                let p = buf.as_ptr().cast::<u8>().add(at).cast::<FILE_FULL_DIR_INFO>();
-                let name = std::slice::from_raw_parts((&raw const (*p).FileName).cast::<u16>(), (*p).FileNameLength as usize / 2);
-                (&*p, String::from_utf16_lossy(name))
+            // y sin NUL. Las dos clases de registro empiezan igual, hasta `EaSize`.
+            let (e, name, id) = unsafe {
+                let p = buf.as_ptr().cast::<u8>().add(at);
+                let e = &*p.cast::<FILE_FULL_DIR_INFO>();
+                let (name, id) = if ids {
+                    let p = p.cast::<FILE_ID_BOTH_DIR_INFO>();
+                    ((&raw const (*p).FileName).cast::<u16>(), (*p).FileId)
+                } else {
+                    ((&raw const e.FileName).cast::<u16>(), 0)
+                };
+                (e, String::from_utf16_lossy(std::slice::from_raw_parts(name, e.FileNameLength as usize / 2)), id)
             };
             if name != "." && name != ".." {
                 let is_dir = e.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
@@ -498,7 +519,9 @@ fn read_dir(h: &Handle, dir: &str, buf: &mut [u64]) -> io::Result<Vec<Weighed>> 
                 } else {
                     u64::try_from(e.AllocationSize).unwrap_or(0)
                 };
-                out.push(Weighed { name, is_dir, is_link, bytes });
+                // Con todos los bits puestos, el disco no sabe su número.
+                let id = if bytes >= NAMED && id != -1 { id as u64 } else { 0 };
+                out.push(Weighed { name, is_dir, is_link, bytes, id });
             }
             if e.NextEntryOffset == 0 {
                 break;
@@ -1932,6 +1955,26 @@ mod tests {
         assert_eq!(WinFs.dir_size(&dir), 0);
         assert_eq!(WinFs.dir_size(&link), 0);
         assert!(WinFs.stat(&link).unwrap().is_link);
+    }
+
+    #[test]
+    fn un_archivo_con_dos_nombres_pesa_una_vez() {
+        let (_t, root) = temp();
+        let dir = format!(r"{root}\otra");
+        std::fs::create_dir(&dir).unwrap();
+        for name in ["a.bin", "copia.bin"] {
+            std::fs::write(format!(r"{root}\{name}"), vec![1u8; 1_000_000]).unwrap();
+        }
+        std::fs::write(format!(r"{root}\poco.bin"), [1u8; 5000]).unwrap();
+        // Sin `fsutil` (Wine) no hay nada que probar.
+        if !run(&system_exe("fsutil.exe"), &["hardlink", "create", &format!(r"{dir}\b.bin"), &format!(r"{root}\a.bin")]) {
+            return;
+        }
+        let (a, b, copy) = (weighed(&root, "a.bin"), weighed(&dir, "b.bin"), weighed(&root, "copia.bin"));
+        assert!(a.id != 0 && a.id == b.id && a.bytes == b.bytes && copy.id != 0 && copy.id != a.id, "{a:?} {b:?} {copy:?}");
+        assert_eq!((weighed(&root, "poco.bin").id, weighed(&root, "otra").id), (0, 0));
+        assert_eq!(WinFs.dir_size(&dir), a.bytes);
+        assert!((2_000_000..2_200_000).contains(&WinFs.dir_size(&root)));
     }
 
     #[test]

@@ -2012,6 +2012,9 @@ mod tests {
         let mut report = e.scan(launcher, &e.prepare(launcher), ScanMode::Forced, &|_| {});
         let has = |t: &Target| matches!(t, Target::Path { path, .. } if notes.iter().any(|n| crate::winpath::is_within(n, path)));
         assert!(!report.items.is_empty() && !report.items.iter().any(|i| has(&i.target)), "{:?}", report.items);
+        // Con los juegos dentro no se queda vacía la carpeta de encima; donde solo estaba él, sí.
+        let empty: Vec<&str> = report.items.iter().filter_map(|i| if let Target::DirIfEmpty { path } = &i.target { Some(path.as_str()) } else { None }).collect();
+        assert_eq!(empty, [r"C:\Program Files (x86)\Epic Games"]);
         // Ni aunque llegue marcado: se vuelve a mirar justo antes de quitar.
         let data = r"C:\ProgramData\Epic\EpicGamesLauncher";
         let extra = crate::model::Leftover { target: Target::Path { path: data.into(), is_dir: true }, ..report.items[0].clone() };

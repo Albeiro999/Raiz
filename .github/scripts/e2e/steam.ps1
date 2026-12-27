@@ -151,13 +151,11 @@ if ((Test-Path -LiteralPath $stHome) -or (Test-Path -LiteralPath $stLib) -or (Te
           "sin marcar y con su prueba: $d (marcado $($e[0].selected), $($e[0].evidence | ConvertTo-Json -Compress -Depth 5))"
       }
       foreach ($c in @(@($juego1, "el juego instalado"), @($juego2, "el juego instalado en D:"), @($comun, "Steamworks Shared"),
-          @($usada, "la carpeta abierta hoy"), @($enmarcha, "la carpeta con un programa en marcha"),
+          @($usada, "la carpeta abierta hoy"), @($nueva, "la carpeta escrita hoy y nunca abierta"), @($enmarcha, "la carpeta con un programa en marcha"),
           @($mod3, "los mods de un juego instalado"), @($mod4, "los mods de un juego que está en la otra biblioteca"))) {
         Comprueba (-not (SteamEn $o $c[0]).Count) "orphans no propone $($c[1]): $($c[0])"
       }
       Comprueba ($stAbierto -and -not $stAbierto.HasExited) "el programa de la carpeta en marcha seguía abierto"
-      # Solo se informa: Raíz mide el uso por lo que se abre, no por lo que se escribe.
-      Write-Host "   INFO carpeta sin dueño escrita hoy y nunca abierta: propuesta $((SteamEn $o $nueva).Count) veces"
     }
 
     # --- Con un apunte cortado no se sabe qué juegos hay: no se señala ninguno

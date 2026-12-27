@@ -2,7 +2,7 @@
 //! estos traits: en Windows se usan las implementaciones reales (`sys::windows`) y
 //! en pruebas o en modo demo, las de memoria (`mem`, `demo`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -205,7 +205,13 @@ pub struct Weighed {
     pub is_link: bool,
     /// Lo que ocupa en el disco: de lo comprimido, lo comprimido; de lo que está en la nube, nada.
     pub bytes: u64,
+    /// El número del archivo: el mismo con todos sus nombres, porque puede tener varios. Cero si no se
+    /// sabe o es tan pequeño que da igual.
+    pub id: u64,
 }
+
+/// Lo menos que ocupa un archivo para mirar si tiene más nombres.
+pub(crate) const NAMED: u64 = 64 << 10;
 
 /// Acceso al sistema de archivos con rutas de Windows en forma de texto.
 pub trait FileSystem: Send + Sync {
@@ -220,7 +226,7 @@ pub trait FileSystem: Send + Sync {
     /// Contenido directo de una carpeta con lo que ocupa cada cosa. `Err` si no se puede leer: no se
     /// sabe lo que hay.
     fn weigh_dir(&self, path: &str) -> io::Result<Vec<Weighed>> {
-        Ok(self.try_list_dir(path)?.into_iter().map(|e| Weighed { is_dir: e.is_dir, is_link: e.is_link, bytes: if e.is_dir { 0 } else { e.size }, name: e.name }).collect())
+        Ok(self.try_list_dir(path)?.into_iter().map(|e| Weighed { is_dir: e.is_dir, is_link: e.is_link, bytes: if e.is_dir { 0 } else { e.size }, id: 0, name: e.name }).collect())
     }
     /// Lee como mucho `max_bytes` del principio del archivo. Lo que solo está en la nube no se baja.
     fn read_file(&self, path: &str, max_bytes: usize) -> Option<Vec<u8>>;
@@ -322,24 +328,23 @@ pub trait FileSystem: Send + Sync {
 
     /// Lo que ocupa una carpeta (o un archivo) en el disco. No sigue enlaces.
     fn dir_size(&self, path: &str) -> u64 {
-        let Some(root) = self.stat(path) else { return 0 };
-        if !root.is_dir {
-            return root.size;
-        }
+        self.stat(path).map_or(0, |root| if root.is_dir { self.tree_size(&root.path) } else { root.size })
+    }
+
+    /// Lo que ocupa lo que hay dentro de una carpeta. Un archivo con varios nombres, una vez.
+    fn tree_size(&self, dir: &str) -> u64 {
         let mut total = 0u64;
-        let mut stack = vec![(root.path, 0usize)];
+        let mut seen = HashSet::new();
+        let mut stack = vec![(dir.to_string(), 0usize)];
         while let Some((dir, depth)) = stack.pop() {
-            if depth > 64 {
-                continue;
-            }
-            for e in self.list_dir(&dir) {
-                if e.is_link {
-                    continue;
-                }
+            let Ok(list) = self.weigh_dir(&dir) else { continue };
+            for e in list.into_iter().filter(|e| !e.is_link) {
                 if e.is_dir {
-                    stack.push((e.path, depth + 1));
-                } else {
-                    total += e.size;
+                    if depth < 64 {
+                        stack.push((winpath::join(&dir, &e.name), depth + 1));
+                    }
+                } else if e.id == 0 || seen.insert(e.id) {
+                    total = total.saturating_add(e.bytes);
                 }
             }
         }

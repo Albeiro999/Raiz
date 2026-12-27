@@ -6,6 +6,7 @@
 //! siempre cuadra y no se cuentan dos veces los archivos que tiene con dos nombres.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -351,8 +352,13 @@ struct State {
     idle: usize,
     nodes: Vec<Node>,
     roots: Vec<Root>,
-    /// Los archivos grandes, con la carpeta en la que están.
-    files: Vec<(u32, String, u64)>,
+    /// Los archivos grandes, con la carpeta en la que están y su número.
+    files: Vec<(u32, String, u64, u64)>,
+    /// La carpeta en la que se ha visto cada archivo que puede tener más nombres, por su número y lo que
+    /// ocupa.
+    first: HashMap<(u64, u64), u32>,
+    /// Otra vez el mismo, con otro nombre, y la carpeta en la que está.
+    again: Vec<((u64, u64), u32)>,
     /// Los archivos sueltos de los cajones, por capas.
     loose: HashMap<Layer, u64>,
     unseen: usize,
@@ -432,16 +438,44 @@ impl State {
         node
     }
 
-    fn add(&mut self, node: u32, bytes: u64) {
+    /// Cuenta un archivo en su carpeta. Si ya se ha contado con otro nombre, solo se apunta.
+    fn add(&mut self, node: u32, bytes: u64, id: u64) {
+        if id != 0 {
+            match self.first.entry((id, bytes)) {
+                Entry::Vacant(v) => drop(v.insert(node)),
+                Entry::Occupied(_) => return self.again.push(((id, bytes), node)),
+            }
+        }
         let n = &mut self.nodes[node as usize];
         n.bytes += bytes;
         self.roots[n.root as usize].bytes += bytes;
     }
 
+    /// Un archivo con varios nombres pasa a contar en la primera de sus carpetas por orden alfabético, y no
+    /// en la que se miró antes: así es siempre la misma y no parece que otra haya crecido.
+    fn settle(&mut self) {
+        let mut twins: HashMap<(u64, u64), Vec<u32>> = HashMap::new();
+        for (file, node) in std::mem::take(&mut self.again) {
+            twins.entry(file).or_insert_with(|| vec![self.first[&file]]).push(node);
+        }
+        let mut home = HashMap::new();
+        for (file, nodes) in twins {
+            let Some(best) = nodes.iter().copied().min_by_key(|n| self.path(*n).to_lowercase()) else { continue };
+            let old = &mut self.nodes[nodes[0] as usize];
+            old.bytes -= file.1;
+            self.roots[old.root as usize].bytes -= file.1;
+            self.add(best, file.1, 0);
+            home.insert(file, Some(best));
+        }
+        // De los grandes, que se enseñan uno a uno, también queda uno.
+        self.files.retain(|(node, _, bytes, id)| home.get_mut(&(*id, *bytes)).is_none_or(|h| h.take_if(|n| n == node).is_some()));
+    }
+
     /// Lo que hay dentro de cada cosa: suma a cada carpeta las que tiene dentro y se queda con lo grande.
     fn gather(&mut self, min: u64) -> HashMap<u32, Vec<Stone>> {
+        self.settle();
         let mut inside: HashMap<u32, Vec<Stone>> = HashMap::new();
-        for (node, name, bytes) in std::mem::take(&mut self.files) {
+        for (node, name, bytes, _) in std::mem::take(&mut self.files) {
             let path = winpath::join(&self.path(node), &name);
             inside.entry(node).or_default().push(Stone { name, path, bytes, what: What::File, inside: Vec::new(), grown: 0 });
         }
@@ -520,21 +554,21 @@ impl Walk<'_> {
             let path = winpath::join(&job.dir, &e.name);
             let name = name.flatten().unwrap_or(e.name);
             if !e.is_dir {
-                match (rule, &job.into) {
-                    (Some(Rule::One(layer, what)), _) => {
-                        let node = st.start(layer, what, name, path);
-                        st.add(node, e.bytes);
+                let node = match (rule, &job.into) {
+                    (Some(Rule::One(layer, what)), _) => st.start(layer, what, name, path),
+                    (_, Into::Loose(layer, _)) if e.bytes >= self.min => st.start(*layer, What::File, name, path),
+                    (_, Into::Loose(..)) => {
+                        small += e.bytes;
+                        continue;
                     }
-                    (_, Into::Loose(layer, _)) if e.bytes >= self.min => {
-                        let node = st.start(*layer, What::File, name, path);
-                        st.add(node, e.bytes);
+                    (_, Into::Node(n)) => {
+                        if e.bytes >= self.min {
+                            st.files.push((*n, name, e.bytes, e.id));
+                        }
+                        *n
                     }
-                    (_, Into::Node(n)) if e.bytes >= self.min => {
-                        st.add(*n, e.bytes);
-                        st.files.push((*n, name, e.bytes));
-                    }
-                    _ => small += e.bytes,
-                }
+                };
+                st.add(node, e.bytes, e.id);
                 continue;
             }
             let into = match (rule, &job.into) {
@@ -560,9 +594,8 @@ impl Walk<'_> {
             };
             st.jobs.push(Job { dir: path, site, into });
         }
-        match job.into {
-            Into::Node(n) => st.add(n, small),
-            Into::Loose(layer, _) => *st.loose.entry(layer).or_default() += small,
+        if let Into::Loose(layer, _) = job.into {
+            *st.loose.entry(layer).or_default() += small;
         }
     }
 }

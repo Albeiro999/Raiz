@@ -337,6 +337,8 @@ const SKIP_DIRS: &[&str] = &["node_modules", "cache", "cache2", "code cache", "g
 /// Lo que un programa vuelve a hacer o a descargar solo. «Logs» no: algunos guardan ahí las conversaciones.
 const CACHE_DIRS: &[&str] = &[
     "cache", "cache2", "caches", "thumbnails", "code cache", "gpucache", "shadercache", "grshadercache", "graphitedawncache", "dawncache", "dawngraphitecache", "dawnwebgpucache", "crashpad", "crashdumps", "persistentdownloaddir",
+    // Los de las aplicaciones de la Store: Windows los vacía cuando quiere.
+    "tempstate", "inetcache", "inetcookies", "inethistory",
 ];
 
 /// Lo que un editor apartó por si se cerraba sin guardar.
@@ -345,6 +347,13 @@ const WORK_EXTENSIONS: &[&str] = &["doc", "docx", "xls", "xlsx", "ppt", "pptx", 
 /// Notas, vídeos a medio montar, bases de datos, máquinas virtuales, tarjetas de estudio, catálogos de fotos.
 const DOCUMENT_FILES: &[&str] = &["plum.sqlite", "zotero.sqlite", "draft_content.json", "draft_info.json", "ext4.vhdx", "docker_data.vhdx", "ibdata1", "pg_version", "wiredtiger.wt", "dump.rdb"];
 const DOCUMENT_EXTENSIONS: &[&str] = &["anki2", "anki21", "vbox", "vmx", "mdf", "lrcat", "aup3", "aup3unsaved", "exb", "one", "epim", "sublime_session"];
+/// Lo que se escribe o se graba. Una aplicación de la Store lo guarda en su carpeta, y Windows la borra
+/// entera al quitarla: allí, si no es un registro ni un aviso, es de alguien.
+const WRITTEN_EXTENSIONS: &[&str] = &["txt", "rtf", "md", "csv", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "isf", "m4a", "wma", "wav", "mp3"];
+const NOT_WRITTEN: &[&str] = &["log", "trace", "crash", "error", "debug", "diag", "version", "licen", "eula", "terms", "notice", "readme", "changelog", "telemetry", "token", "guid", "uuid", "device"];
+/// La base de datos de quien apunta cosas: `notes.db`, `MyDiary.sqlite`.
+const NOTES_NAMES: &[&str] = &["note", "notes", "nota", "notas", "notebook", "notebooks", "diary", "diario", "journal", "memo", "memos", "todo", "todos"];
+const NOTES_EXTENSIONS: &[&str] = &["db", "db3", "sqlite", "sqlite3", "realm", "json"];
 /// Las que trae SQL Server, tenga o no algo dentro.
 const OWN_DATABASES: &[&str] = &["master", "model", "msdb", "tempdb", "mssqlsystem"];
 
@@ -552,6 +561,8 @@ struct Spot {
     saves: bool,
     /// Es de lo que un juego deja en las carpetas del usuario.
     game: bool,
+    /// Es donde una aplicación de la Store guarda lo que se hace con ella, y no uno de sus registros.
+    state: bool,
 }
 
 impl Spot {
@@ -565,7 +576,8 @@ impl Spot {
         // `saves\Mundo\region\r.0.0.mca`: las partidas suelen tener sus propias carpetas dentro.
         let saves = place.split('\\').rev().take(MAX_DEPTH + 1).any(|d| SAVE_DIRS.contains(&d));
         let (whole, rules): (Vec<&Rule>, Vec<&Rule>) = RULES.iter().filter(|r| r.at(&place)).partition(|r| r.file.is_none());
-        Self { known: whole.iter().map(|r| r.kind).max(), rules, saves, game, place }
+        let state = place.contains(r"\packages\") && [r"\localstate\", r"\roamingstate\"].iter().any(|s| place.contains(s)) && !place.split('\\').any(|d| NOT_WRITTEN.iter().any(|w| d.contains(w)));
+        Self { known: whole.iter().map(|r| r.kind).max(), rules, saves, game, state, place }
     }
 
     /// ¿La carpeta `name`, de aquí dentro, es uno de los sitios que lo dicen todo?
@@ -619,17 +631,29 @@ impl Spot {
         let base = DOCUMENT_EXTENSIONS.contains(&ext) && !(ext == "mdf" && OWN_DATABASES.iter().any(|w| name.starts_with(w)));
         // «Calibre Library», «Biblioteca de calibre».
         let books = name == "metadata.db" && parent.contains("calibre");
-        if copy || base || books || DOCUMENT_FILES.contains(&name) || (!piece && RECOVERY_DIRS.contains(&parent)) {
+        let written = self.state && WRITTEN_EXTENSIONS.contains(&ext) && !NOT_WRITTEN.iter().any(|w| name.contains(w));
+        if copy || base || books || written || DOCUMENT_FILES.contains(&name) || (NOTES_EXTENSIONS.contains(&ext) && named_notes(name)) || (!piece && RECOVERY_DIRS.contains(&parent)) {
             return Some(Personal::Documents);
         }
         None
     }
 }
 
+/// Las palabras de un nombre, sin su extensión.
+fn words(name: &str) -> Vec<&str> {
+    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
+    stem.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).collect()
+}
+
+/// `notes.db`, `my-diary.sqlite`. Las notas de una versión no son de nadie.
+fn named_notes(name: &str) -> bool {
+    let words = words(name);
+    words.iter().any(|w| NOTES_NAMES.contains(w)) && !words.iter().any(|w| matches!(*w, "release" | "patch" | "update" | "version" | "config" | "settings"))
+}
+
 /// `savegame.dat`, `mf_save2.hg`, `Save01.lsd`.
 fn named_save(name: &str) -> bool {
-    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
-    let words: Vec<&str> = stem.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).collect();
+    let words = words(name);
     let joined = words.concat();
     matches!(words.last(), Some(&("save" | "saves"))) || SAVE_NAMES.iter().any(|w| joined.ends_with(w))
 }
@@ -731,6 +755,12 @@ mod tests {
             (r"Dolphin Emulator\GC\EUR\Card A\01-GZLE-zelda.gci", Personal::SavedGames),
             (r"RetroArch\states\Snes9x\metroid.state", Personal::SavedGames),
             (r"Guarda\Local Storage\leveldb\000003.log", Personal::Wallet),
+            // Lo que alguien apunta, y lo que hace con una aplicación de la Store.
+            (r"Tareas\todos.json", Personal::Documents),
+            (r"Cuaderno\datos\My-Diary_2.sqlite", Personal::Documents),
+            (r"Packages\Notas_8wekyb3d8bbwe\LocalState\mia.txt", Personal::Documents),
+            (r"Packages\Grabadora_8wekyb3d8bbwe\LocalState\Indexed\Grabación 3.m4a", Personal::Documents),
+            (r"Packages\Cartas_8wekyb3d8bbwe\RoamingState\cartas\a Marta.rtf", Personal::Documents),
         ] {
             let full = format!(r"{ROAMING}\{file}");
             let top = format!(r"{ROAMING}\{}", file.split('\\').next().unwrap());
@@ -770,6 +800,20 @@ mod tests {
             (&format!(r"{ROAMING}\Dolphin Emulator\GC\SRAM.raw"), 900),
             (&format!(r"{ROAMING}\Dolphin Emulator\Wii\title\00000001\00000002\data\setting.txt"), 900),
             (&format!(r"{ROAMING}\OpenVPN\sample-config\client.ovpn"), 900),
+            (&format!(r"{ROAMING}\Texto\ayuda.txt"), 900),
+            (&format!(r"{ROAMING}\Texto\release-notes.json"), 900),
+            (&format!(r"{ROAMING}\Texto\notebook-settings.json"), 900),
+            (&format!(r"{ROAMING}\Texto\notas.dll"), 900),
+            (&format!(r"{ROAMING}\Texto\keynotes.db"), 900),
+            // De una de la Store: ajustes, registros, avisos y lo que no está donde guarda lo de uno.
+            (&format!(r"{ROAMING}\Packages\X_8wekyb3d8bbwe\LocalState\config.json"), 900),
+            (&format!(r"{ROAMING}\Packages\X_8wekyb3d8bbwe\LocalState\cache.db"), 900),
+            (&format!(r"{ROAMING}\Packages\X_8wekyb3d8bbwe\LocalState\Logs\hoy.txt"), 900),
+            (&format!(r"{ROAMING}\Packages\X_8wekyb3d8bbwe\LocalState\DiagOutputDir\RdClient.txt"), 900),
+            (&format!(r"{ROAMING}\Packages\X_8wekyb3d8bbwe\LocalState\ThirdPartyNotices.txt"), 900),
+            (&format!(r"{ROAMING}\Packages\X_8wekyb3d8bbwe\LocalState\vacia.txt"), 0),
+            (&format!(r"{ROAMING}\Packages\X_8wekyb3d8bbwe\LocalCache\Local\X\ayuda.txt"), 900),
+            (&format!(r"{ROAMING}\Packages\X_8wekyb3d8bbwe\TempState\borrador.txt"), 900),
             // De fábrica, en la carpeta del programa.
             (r"C:\Program Files\SketchUp\SketchUp 2025\SketchUp\resources\es\Templates\Interior.skp", 900),
             (r"C:\Program Files\GIMP 3\share\gimp\3.0\brushes\Pimiento.gpb", 900),
@@ -779,7 +823,7 @@ mod tests {
         for d in ["SketchUp", "GIMP 3", "Krita (x64)", "Blender Foundation"] {
             assert_eq!(inspect(&p, &format!(r"C:\Program Files\{d}")), None, "{d}");
         }
-        for d in ["App", "Juego", "Vacio", "Musica", "Chat", "Editor", "Dibujo", "Base", "CapCut", "Slack", "discord", "Code", "obs-studio", "Dolphin Emulator", "OpenVPN"] {
+        for d in ["App", "Juego", "Vacio", "Musica", "Chat", "Editor", "Dibujo", "Base", "CapCut", "Slack", "discord", "Code", "obs-studio", "Dolphin Emulator", "OpenVPN", "Texto", "Packages"] {
             assert_eq!(inspect(&p, &format!(r"{ROAMING}\{d}")), None, "{d}");
         }
     }

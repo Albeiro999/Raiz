@@ -818,7 +818,14 @@ mod tests {
 
     /// Una aplicación de notas de la Store, con permisos propios en la carpeta donde las guarda.
     fn store_app(pc: &Pc) -> Program {
-        for (file, data) in [(r"LocalState\Notas\plum.sqlite", "la lista"), (r"LocalState\Notas\fotos\1.png", "foto"), (r"LocalCache\Cache\x.bin", "caché"), (r"Settings\settings.dat", "ajustes")] {
+        for (file, data) in [
+            (r"LocalState\Notas\plum.sqlite", "la lista"),
+            (r"LocalState\Notas\fotos\1.png", "foto"),
+            (r"LocalCache\Cache\x.bin", "caché"),
+            (r"TempState\a-medias.tmp", "temporal"),
+            (r"AC\INetCache\pagina.dat", "temporal"),
+            (r"Settings\settings.dat", "ajustes"),
+        ] {
             pc.fs.add_file_bytes(&format!(r"{NOTES_APP}\{file}"), data.as_bytes().to_vec(), SystemTime::now());
         }
         for (dir, rules) in [("", "D:AI(A;OICIID;FA;;;SY)"), (r"\LocalState", "D:AI(A;;FA;;;S-1-15-3-7)(A;OICIID;FA;;;SY)"), (r"\LocalState\Notas", "D:AI(A;ID;FA;;;S-1-15-3-7)")] {
@@ -842,13 +849,30 @@ mod tests {
         assert!(anchors.yours.is_none(), "no hay de qué avisar");
         assert_eq!(e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).unwrap(), UninstallOutcome::Finished { exit_code: Some(0) });
         assert_eq!((pc.text(&format!(r"{NOTES_APP}\LocalState\Notas\plum.sqlite")).as_deref(), pc.text(&format!(r"{NOTES_APP}\LocalState\Notas\fotos\1.png")).as_deref()), (Some("la lista"), Some("foto")));
-        assert!(!pc.fs.exists(&format!(r"{NOTES_APP}\LocalCache\Cache")), "eso se vuelve a hacer solo");
+        for gone in [r"LocalCache\Cache", "TempState", r"AC\INetCache"] {
+            assert!(!pc.fs.exists(&format!(r"{NOTES_APP}\{gone}")), "{gone}: eso se vuelve a hacer solo");
+        }
+        assert!(pc.fs.exists(&format!(r"{NOTES_APP}\Settings\settings.dat")));
         let rules = pc.fs.rules.lock().unwrap().clone();
         assert_eq!(rules.into_iter().collect::<Vec<_>>(), [(winpath::norm(&format!(r"{NOTES_APP}\LocalState")), "D:AI(A;;FA;;;S-1-15-3-7)".to_string())], "los que hereda vuelven solos");
         assert_eq!(nets(&e), 0);
         let r = e.scan(&prog, &anchors, ScanMode::AfterUninstall, &|_| {});
         let it = r.items.iter().find(|i| i.location() == NOTES_APP).unwrap();
         assert_eq!((it.personal, it.selected, &it.evidence[0]), (Some(Personal::Documents), false, &Evidence::PutBack));
+    }
+
+    /// Una nota de texto basta. Si solo tiene ajustes y registros, no queda nada de ella.
+    #[test]
+    fn de_la_store_vuelve_lo_que_alguien_ha_escrito() {
+        for (file, back) in [(r"LocalState\notas\mia.txt", true), (r"RoamingState\Diario.db", true), (r"LocalState\registro.log", false), (r"LocalState\Logs\hoy.txt", false), (r"LocalState\license.txt", false), (r"TempState\borrador.txt", false)] {
+            let pc = pc();
+            let prog = store_app(&pc);
+            pc.fs.remove_file(&format!(r"{NOTES_APP}\LocalState\Notas\plum.sqlite")).unwrap();
+            pc.fs.add_file_bytes(&format!(r"{NOTES_APP}\{file}"), b"algo".to_vec(), SystemTime::now());
+            let e = pc.raiz(|fs, _| fs.remove_dir_all(NOTES_APP).unwrap());
+            assert_eq!(e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).unwrap(), UninstallOutcome::Finished { exit_code: Some(0) });
+            assert_eq!((pc.text(&format!(r"{NOTES_APP}\{file}")).as_deref(), pc.fs.exists(NOTES_APP), nets(&e)), (back.then_some("algo"), back, 0), "{file}");
+        }
     }
 
     /// Windows no quiere quitarla, o se dice que no a tiempo: todo sigue igual.

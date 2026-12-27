@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use crate::model::{DiskSpace, Drive, Hive, IconImage, ProcessInfo, StoreApp};
-use crate::platform::{FileSystem, FsEntry, RegValue, Registry, System};
+use crate::platform::{FileSystem, FsEntry, NAMED, RegValue, Registry, System, Weighed};
 use crate::winpath;
 
 fn not_found(what: &str) -> io::Error {
@@ -156,6 +156,8 @@ struct MemNode {
     data: Option<Vec<u8>>,
     created: SystemTime,
     modified: SystemTime,
+    /// El número que comparten todos sus nombres. Cero si solo tiene uno.
+    id: u64,
 }
 
 /// Sistema de archivos en memoria con rutas de Windows.
@@ -194,7 +196,7 @@ impl MemFs {
         for p in chain.into_iter().rev() {
             nodes.insert(
                 winpath::norm(&p),
-                MemNode { path: p, is_dir: true, is_link: false, remote: false, size: 0, data: None, created: when, modified: when },
+                MemNode { path: p, is_dir: true, is_link: false, remote: false, size: 0, data: None, created: when, modified: when, id: 0 },
             );
         }
     }
@@ -219,7 +221,7 @@ impl MemFs {
         let clean = winpath::clean(path);
         nodes.insert(
             winpath::norm(&clean),
-            MemNode { path: clean, is_dir: false, is_link: false, remote: false, size, data: None, created, modified: created },
+            MemNode { path: clean, is_dir: false, is_link: false, remote: false, size, data: None, created, modified: created, id: 0 },
         );
         self
     }
@@ -242,6 +244,7 @@ impl MemFs {
                 data: Some(data),
                 created,
                 modified: created,
+                id: 0,
             },
         );
         self
@@ -406,6 +409,7 @@ impl FileSystem for MemFs {
                 data: Some(data.to_vec()),
                 created,
                 modified: now,
+                id: 0,
             },
         );
         Ok(())
@@ -448,7 +452,7 @@ impl FileSystem for MemFs {
         if !nodes.get(&winpath::norm(&parent)).is_some_and(|n| n.is_dir) {
             return Err(not_found(&parent));
         }
-        node.path = winpath::clean(to);
+        (node.path, node.id) = (winpath::clean(to), 0);
         nodes.insert(winpath::norm(to), node);
         Ok(())
     }
@@ -458,7 +462,21 @@ impl FileSystem for MemFs {
         if drive(from) != drive(to) {
             return Err(io::Error::new(io::ErrorKind::CrossesDevices, "es otra unidad"));
         }
-        self.copy_file(from, to)
+        self.copy_file(from, to)?;
+        let mut nodes = self.nodes.lock().unwrap();
+        let id = nodes[&winpath::norm(from)].id;
+        let id = if id == 0 { 1 + nodes.values().map(|n| n.id).max().unwrap_or(0) } else { id };
+        for path in [from, to] {
+            nodes.get_mut(&winpath::norm(path)).expect("están los dos").id = id;
+        }
+        Ok(())
+    }
+
+    fn weigh_dir(&self, path: &str) -> io::Result<Vec<Weighed>> {
+        let list = self.try_list_dir(path)?;
+        let nodes = self.nodes.lock().unwrap();
+        let id = |e: &FsEntry| nodes.get(&winpath::norm(&e.path)).map_or(0, |n| if n.size >= NAMED { n.id } else { 0 });
+        Ok(list.into_iter().map(|e| Weighed { is_dir: e.is_dir, is_link: e.is_link, bytes: if e.is_dir { 0 } else { e.size }, id: id(&e), name: e.name }).collect())
     }
 
     fn remove_file(&self, path: &str) -> io::Result<()> {

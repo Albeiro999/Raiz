@@ -192,6 +192,45 @@ fn lo_pequeno_tambien_suma() {
 }
 
 /// Si se cambia de página se deja a medias.
+/// Un archivo con varios nombres ocupa una vez, y siempre en la misma carpeta: se mire antes la que se mire.
+#[test]
+fn los_que_tienen_varios_nombres() {
+    const MB: u64 = 1 << 20;
+    let pc = Pc::new();
+    pc.program("Git", r"C:\Program Files\Git", "");
+    let (store, git) = (r"C:\Users\Ana\AppData\Local\pnpm\store\a", r"C:\Program Files\Git\bin\git.exe");
+    pc.put(store, 6).put(r"C:\Proyectos\web\solo", 2).put(r"D:\copia.iso", 5).put(r"D:\Fotos\otra", 1);
+    // Los de Git, de los que no se enseñan sueltos. Lo minúsculo no se mira.
+    pc.fs.add_file(git, 30 * MB, SystemTime::now()).add_file(r"C:\Program Files\Git\bin\sh.exe", 40 * MB, SystemTime::now()).add_file(r"C:\Program Files\Git\LICENSE", 1000, SystemTime::now());
+    let name = |from: &str, to: &str| {
+        pc.fs.create_dir_all(&winpath::parent(to).unwrap()).unwrap();
+        pc.fs.link_file(from, to).unwrap();
+    };
+    for i in 0..10 {
+        name(git, &format!(r"C:\Program Files\Git\libexec\{i}\git.exe"));
+    }
+    name(r"C:\Program Files\Git\LICENSE", r"C:\Program Files\Git\bin\LICENSE");
+    for to in [r"C:\Proyectos\web\a", r"C:\Proyectos\web\a2", r"C:\Proyectos\otro\web\a"] {
+        name(store, to);
+    }
+    name(r"D:\copia.iso", r"D:\Fotos\copia.iso");
+    for _ in 0..20 {
+        let c = pc.ground(0);
+        assert_eq!((layer(&c, Layer::Other), layer(&c, Layer::Data)), (vec![("Proyectos", 8)], vec![]));
+        let work = &c.strata.iter().find(|s| s.layer == Layer::Other).unwrap().stones[0];
+        let inside: Vec<(&str, Vec<&str>)> = work.inside.iter().map(|s| (s.name.as_str(), s.inside.iter().map(|x| x.name.as_str()).collect())).collect();
+        assert_eq!(inside, [("otro", vec!["web"]), ("web", vec!["solo"])]);
+        let git = c.strata.iter().find(|s| s.layer == Layer::Programs).unwrap();
+        assert_eq!((git.bytes, git.stones[0].bytes), (70 * MB + 2000, 70 * MB + 2000));
+        let d = pc.ground(1);
+        assert_eq!(layer(&d, Layer::Other), [("copia.iso", 5), ("Fotos", 1)]);
+    }
+    assert_eq!(pc.fs.dir_size(r"C:\Program Files\Git"), 70 * MB + 2000);
+    // Una copia sí ocupa otra vez.
+    pc.fs.copy_file(r"D:\copia.iso", r"D:\Fotos\de verdad.iso").unwrap();
+    assert_eq!(layer(&pc.ground(1), Layer::Other), [("Fotos", 6), ("copia.iso", 5)]);
+}
+
 #[test]
 fn se_puede_dejar() {
     let pc = Pc::new();

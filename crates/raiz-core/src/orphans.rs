@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, TimeDelta, Utc};
 
@@ -793,7 +793,7 @@ const STEAM: &str = "Steam";
 const EPIC: &str = "Epic Games";
 /// Carpetas de `common` que son de Steam y de ningún juego.
 const NOT_GAMES: [&str; 2] = ["Steamworks Shared", "Steam Controller Configs"];
-/// Lo que se ha abierto hace menos que esto se está usando.
+/// Lo que se ha abierto o escrito hace menos que esto se está usando.
 const RECENT_DAYS: i64 = 30;
 
 /// Lo que impide señalar una carpeta de juegos entera.
@@ -857,11 +857,29 @@ impl Finder<'_> {
         self.epic_games(&busy);
     }
 
-    /// ¿Hay algo abierto, instalado o usado hace poco dentro?
+    /// ¿Se ha escrito o copiado ahí algún archivo hace poco? Las carpetas no cuentan: al quitar un juego
+    /// cambia la fecha de las que se quedan.
+    fn written_lately(&self, dir: &str) -> bool {
+        let limit = SystemTime::now() - Duration::from_secs(RECENT_DAYS as u64 * 86_400);
+        let mut stack = vec![(dir.to_string(), 0usize)];
+        while let Some((dir, depth)) = stack.pop() {
+            for e in self.p.fs.list_dir(&dir).into_iter().filter(|e| !e.is_link) {
+                if !e.is_dir && e.created.max(e.modified).is_none_or(|t| t > limit) {
+                    return true;
+                }
+                if e.is_dir && depth < 64 {
+                    stack.push((e.path, depth + 1));
+                }
+            }
+        }
+        false
+    }
+
+    /// ¿Hay algo abierto, instalado, usado o escrito hace poco dentro?
     fn in_use(&self, busy: &Busy, dir: &str) -> bool {
         let n = winpath::norm(dir);
         let recent = || self.used.last_used_in(&[dir.to_string()]).is_some_and(|t| (Utc::now() - t).num_days() < RECENT_DAYS);
-        busy.open(dir) || busy.dirs.iter().any(|(d, _)| winpath::within_norm(d, &n)) || safety::contains_other_program(self.p, dir, &busy.keys, &busy.dirs).is_some() || recent()
+        busy.open(dir) || busy.dirs.iter().any(|(d, _)| winpath::within_norm(d, &n)) || safety::contains_other_program(self.p, dir, &busy.keys, &busy.dirs).is_some() || recent() || self.written_lately(dir)
     }
 
     /// La carpeta de un juego que `store` no tiene apuntado.

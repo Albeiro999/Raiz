@@ -101,12 +101,11 @@ try {
   }
   $notas = $stApps["Raiz.Notas"]; $dibujo = $stApps["Raiz.Dibujo"]
 
-  # Suyo para Raíz: la base de notas, la partida, el cuaderno y la pestaña sin guardar. La nota de
-  # texto y los ajustes no los reconoce, pero vuelven con lo demás.
+  # Suyo para Raíz: la base de notas, la partida, el cuaderno, la pestaña sin guardar y la nota de
+  # texto. Los ajustes no, pero vuelven con lo demás.
   $stSuyo = "LocalState\plum.sqlite", "LocalState\Saves\partida1.sav", "LocalState\cuaderno.one", "LocalState\TabState\abc.bin",
     "LocalState\notas\mia.txt", "RoamingState\ajustes.json"
   $stCache = "LocalCache\Cache\grande.bin", "TempState\thumbnails\mini.bin", "AC\Cache\web.bin"
-  # Temporales en carpetas que no se llaman «cache»: solo se informa de qué pasa con ellos.
   $stSueltos = "TempState\a-medias.tmp", "AC\INetCache\pagina.dat"
   foreach ($a in $notas, $dibujo) {
     Comprueba ((StorePermiso "$($a.datos)\LocalState") -like "S-1-15-*") "$($a.titulo): LocalState tiene de fábrica el permiso del paquete ($(StorePermiso "$($a.datos)\LocalState"))"
@@ -164,8 +163,7 @@ try {
     Comprueba (@($u.put_back) -contains $notas.datos) "Raiz Notas: Windows borró lo tuyo y la red lo devolvió (put_back: $($u.put_back -join ', '))"
     Comprueba (@($u.left_untouched) -contains $notas.datos) "Raiz Notas: dice que deja lo tuyo (left_untouched: $($u.left_untouched -join ', '))"
   }
-  foreach ($r in $stCache) { Comprueba (-not (Test-Path -LiteralPath "$($notas.datos)\$r")) "Raiz Notas: la caché $r no vuelve" }
-  foreach ($r in $stSueltos) { Write-Host "INFO Raiz Notas quitada: $r $(if (Test-Path -LiteralPath "$($notas.datos)\$r") { 'ha vuelto' } else { 'no está' })" }
+  foreach ($r in $stCache + $stSueltos) { Comprueba (-not (Test-Path -LiteralPath "$($notas.datos)\$r")) "Raiz Notas: lo temporal no vuelve ($r)" }
   Comprueba (-not @(StoreRedes | Where-Object { $redes -notcontains $_ })) "Raiz Notas: no queda ninguna red en $stRed ($((StoreRedes) -join ', '))"
   foreach ($c in $permisos.Keys) {
     if ($permisos[$c] -like "S-1-15-*") {
@@ -214,16 +212,18 @@ try {
   if ($sigue) { Comprueba ($r.code -ne 0) "partida abierta: la app sigue instalada y la orden lo dice (código $($r.code))" }
   else { Comprueba ($r.code -eq 0) "partida abierta: la app se ha quitado y la orden lo dice (código $($r.code): $($r.err))" }
 
-  # ---- 7. La segunda, sin preguntas.
-  $antes = StoreHuellas $dibujo.datos $stSuyo
+  # ---- 7. La segunda, sin preguntas y con una nota de texto como única cosa de alguien.
+  $sola = "LocalState\notas\mia.txt", "RoamingState\ajustes.json"
+  foreach ($r in $stSuyo | Where-Object { $sola -notcontains $_ }) { Remove-Item -LiteralPath "$($dibujo.datos)\$r" -Force }
+  $antes = StoreHuellas $dibujo.datos $sola
   $redes = StoreRedes
   Comprueba ((StoreHay "Raiz.Dibujo") -eq 1) "Raiz Dibujo sigue instalada antes de quitarla"
   $u = RaizJson @("uninstall", "Raiz Dibujo", "--silent", "--yes") "Raiz Dibujo uninstall --silent"
   Start-Sleep 5
   Comprueba ((StoreHay "Raiz.Dibujo") -eq 0) "Windows ya no tiene Raiz Dibujo"
-  StoreComprueba $dibujo.datos $stSuyo $antes "Raiz Dibujo quitada en silencio"
+  StoreComprueba $dibujo.datos $sola $antes "Raiz Dibujo quitada en silencio"
   if ($u) { Comprueba (@($u.put_back) -contains $dibujo.datos) "Raiz Dibujo: la red devolvió lo tuyo (put_back: $($u.put_back -join ', '))" }
-  foreach ($r in $stCache) { Comprueba (-not (Test-Path -LiteralPath "$($dibujo.datos)\$r")) "Raiz Dibujo: la caché $r no vuelve" }
+  foreach ($r in $stCache + $stSueltos) { Comprueba (-not (Test-Path -LiteralPath "$($dibujo.datos)\$r")) "Raiz Dibujo: lo temporal no vuelve ($r)" }
   Comprueba (-not @(StoreRedes | Where-Object { $redes -notcontains $_ })) "Raiz Dibujo: no queda ninguna red en $stRed"
 } finally {
   foreach ($n in $stNombres) {

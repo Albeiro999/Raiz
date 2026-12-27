@@ -1456,13 +1456,45 @@ impl<'a> Ctx<'a> {
 
     // -------------------------------------------------------------- Cierre
 
+    /// Por qué algo de lo encontrado se queda donde está. `None` si se puede quitar.
+    fn refusal(&self, target: &Target, others_have: &dyn Fn() -> Option<bool>) -> Option<ExcludeReason> {
+        if self.prog.is_store() && is_common(self.p, target) && others_have() != Some(false) {
+            return Some(ExcludeReason::OtherAccount);
+        }
+        if is_target_protected(self.p, target) {
+            return Some(ExcludeReason::Protected);
+        }
+        let owner = match target {
+            Target::Path { path, .. } => self.path_owner(path),
+            Target::RegKey { hive, path } => {
+                let entry = |o: &&Program| o.registry_key.as_ref().is_some_and(|k| k.hive == *hive && k.path.eq_ignore_ascii_case(path));
+                self.others.iter().find(entry).map(|o| o.name.clone())
+            }
+            _ => None,
+        };
+        owner.map(|program| ExcludeReason::SharedWith { program })
+    }
+
     fn finish(mut self, mode: ScanMode, started: Instant) -> ScanReport {
+        // Seguridad: protegidos y compartidos fuera. Lo que se queda no vacía la carpeta en la que está.
+        let (p, prog) = (self.p, self.prog);
+        let asked = std::cell::OnceCell::new();
+        let others_have = || *asked.get_or_init(|| prog.store.as_ref().and_then(|s| crate::inventory::others_have(p, &s.full_name)));
+        let mut refusals: Vec<_> = self.items.iter().map(|it| self.refusal(&it.target, &others_have)).collect();
+        let goes: Vec<&Leftover> = self.items.iter().zip(&refusals).filter(|(_, r)| r.is_none()).map(|(it, _)| it).collect();
+
         // Carpetas de fabricante y del menú Inicio que quedarán vacías.
-        let path_items: Vec<String> = self
-            .items
+        let path_items: Vec<String> = goes
             .iter()
             .filter_map(|it| match &it.target {
                 Target::Path { path, .. } => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        let key_items: Vec<(Hive, String, Confidence)> = goes
+            .iter()
+            .filter_map(|it| match &it.target {
+                Target::RegKey { hive, path } => Some((*hive, path.to_lowercase(), it.confidence)),
                 _ => None,
             })
             .collect();
@@ -1477,14 +1509,6 @@ impl<'a> Ctx<'a> {
         for dir in empty_dirs {
             self.add(LeftoverKind::Folder, Target::DirIfEmpty { path: dir }, Confidence::High, Evidence::EmptyAfterCleanup);
         }
-        let key_items: Vec<(Hive, String, Confidence)> = self
-            .items
-            .iter()
-            .filter_map(|it| match &it.target {
-                Target::RegKey { hive, path } => Some((*hive, path.to_lowercase(), it.confidence)),
-                _ => None,
-            })
-            .collect();
         for (hive, path) in self.vendor_keys.clone() {
             let subs = self.p.reg.subkeys(hive, &path);
             let no_values = self.p.reg.values(hive, &path).is_empty();
@@ -1512,34 +1536,13 @@ impl<'a> Ctx<'a> {
             }
         }
 
-        // Seguridad: protegidos y compartidos fuera.
+        refusals.extend(self.items[refusals.len()..].iter().map(|it| self.refusal(&it.target, &others_have)).collect::<Vec<_>>());
         let mut kept = Vec::new();
-        let items = std::mem::take(&mut self.items);
-        let (p, prog) = (self.p, self.prog);
-        let asked = std::cell::OnceCell::new();
-        let others_have = || *asked.get_or_init(|| prog.store.as_ref().and_then(|s| crate::inventory::others_have(p, &s.full_name)));
-        for it in items {
-            if prog.is_store() && is_common(p, &it.target) && others_have() != Some(false) {
-                self.exclude(it.location(), ExcludeReason::OtherAccount);
-                continue;
+        for (it, refusal) in std::mem::take(&mut self.items).into_iter().zip(refusals) {
+            match refusal {
+                Some(reason) => self.exclude(it.location(), reason),
+                None => kept.push(it),
             }
-            if is_target_protected(self.p, &it.target) {
-                self.exclude(it.location(), ExcludeReason::Protected);
-                continue;
-            }
-            if let Target::Path { path, .. } = &it.target
-                && let Some(owner) = self.path_owner(path) {
-                self.exclude(path.clone(), ExcludeReason::SharedWith { program: owner });
-                continue;
-            }
-            if let Target::RegKey { hive, path } = &it.target
-                && let Some(o) = self.others.iter().find(|o| {
-                o.registry_key.as_ref().is_some_and(|k| k.hive == *hive && k.path.eq_ignore_ascii_case(path))
-            }) {
-                self.exclude(it.location(), ExcludeReason::SharedWith { program: o.name.clone() });
-                continue;
-            }
-            kept.push(it);
         }
 
         // Quita lo que ya queda cubierto por un elemento padre de igual o más confianza.

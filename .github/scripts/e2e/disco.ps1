@@ -50,6 +50,7 @@ $steam = "$env:ProgramFiles\RaizMapaSteam"
 $videos = [Environment]::GetFolderPath("MyVideos", "DoNotVerify")
 $video = Join-Path $videos "raiz-mapa-video.mp4"
 $temporal = Join-Path $env:TEMP "raiz-mapa-temporal.bin"
+$memoria = "$env:ProgramData\Raiz\disks.json"
 $clave = "HKLM:\SOFTWARE\WOW6432Node\Valve\Steam"
 $habiaClave = Test-Path $clave
 $habiaValve = Test-Path (Split-Path $clave)
@@ -115,8 +116,7 @@ try {
     Comprueba ($m.Count -eq 1 -and -not @(MapaBusca $m "\union")) "la unión no aparece dentro de $mapa"
     MapaMide @($otras | Where-Object { $_.path -eq $fuera }) 80MB "$fuera, en su sitio"
     MapaMide @($otras | Where-Object { $_.path -eq $poco }) 30MB "comprimido y disperso: $poco cuenta lo que ocupa"
-    # El motor suma cada nombre: solo lo de Windows se libra de contarse dos veces (es lo que queda).
-    MapaMide @($otras | Where-Object { $_.path -eq $doble }) 300MB "un archivo de 150 MB con dos nombres cuenta por cada uno; $doble"
+    MapaMide @($otras | Where-Object { $_.path -eq $doble }) 150MB "un archivo de 150 MB con dos nombres cuenta una vez: $doble"
     MapaMide @(MapaCapa $d "games" | Where-Object { $_.path -eq $juego }) 200MB "el juego de Steam, en Juegos"
   }
 
@@ -171,8 +171,29 @@ try {
   $ahora = MapaHuellas
   $mal = @($antes.Keys | Where-Object { $antes[$_] -eq "(no está)" -or $ahora[$_] -cne $antes[$_] })
   Comprueba (-not $mal) "disk no cambia nada de lo sembrado $($mal -join ', ')"
+
+  # Qué ha crecido: como si lo de antes se hubiera medido hace diez días.
+  if (Test-Path -LiteralPath $memoria) {
+    $texto = [regex]::Replace([IO.File]::ReadAllText($memoria), '"when":"(\d{4}-\d\d-\d\d)', { param($x) '"when":"' + ([datetime]$x.Groups[1].Value).AddDays(-10).ToString("yyyy-MM-dd") })
+    [IO.File]::WriteAllText($memoria, $texto)
+    Bulto "$mapa\sub\crece.bin" 700MB
+    $d = RaizJson @("disk", "D:") "disk D: después de crecer"
+    if ($d) {
+      Comprueba ($d.past -and ([datetime]::UtcNow - ([datetime]$d.past.when).ToUniversalTime()).TotalDays -gt 9) "se compara con lo de hace diez días ($($d.past.when))"
+      $m = @(MapaCapa $d "other" | Where-Object { $_.path -eq $mapa })
+      $s = @($m.inside | Where-Object { $_.path -eq "$mapa\sub" })
+      foreach ($x in @($m, $mapa), @($s, "$mapa\sub")) { Comprueba ($x[0].Count -eq 1 -and [Math]::Abs($x[0][0].grown - 700MB) -le 20MB) "$($x[1]) ha crecido 700 MB ($($x[0].grown))" }
+      $mas = @($d.strata | ForEach-Object { $_.stones } | Where-Object { $_.grown -and $_.path -ne $mapa })
+      Comprueba (-not $mas) "nada más ha crecido: $($mas.path -join ', ')"
+    }
+    $t = Raiz @("disk", "D:")
+    $dice = @($t.out -split "`n" | Where-Object { $_ -match '^Lo que más ha crecido desde ' })
+    Comprueba ($dice.Count -eq 1 -and $t.out -match 'RaizMapa +\+700.MB +D:\\RaizMapa') "el texto lo dice: $dice"
+  } else { Fallo "Raíz no recuerda cómo estaban los discos: falta $memoria" }
 }
 finally {
+  # Lleva fechas inventadas.
+  Remove-Item -LiteralPath $memoria -Force -ErrorAction SilentlyContinue
   # La unión primero, para no borrar a través de ella.
   if (Test-Path -LiteralPath "$mapa\union") { [IO.Directory]::Delete("$mapa\union") }
   foreach ($x in $mapa, $fuera, $poco, $doble, $juego, "$biblio\steamapps\appmanifest_999001.acf", $steam, $video, $temporal) {
