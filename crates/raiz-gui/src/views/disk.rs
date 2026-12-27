@@ -23,6 +23,8 @@ use crate::theme::{self, Palette, Soil};
 use crate::worker::{self, GroundMsg};
 use crate::{icons, kit};
 
+mod room;
+
 /// Hueco entre el corte y los nombres: por ahí pasan las bandas que los unen.
 const GAP: f32 = 46.0;
 /// Lo menos y lo más que mide el nombre de una capa.
@@ -112,8 +114,8 @@ struct Made {
     room: Rangef,
     root: String,
     spot: Option<Spot>,
-    /// Cambia cada vez que llegan medidas.
-    news: u64,
+    /// Cambia cada vez que llegan medidas o, haciendo sitio, lo que se va.
+    news: (u64, Option<u64>),
     dark: bool,
     feather: f32,
 }
@@ -213,6 +215,10 @@ pub struct DiskState {
     spot: Option<Spot>,
     /// Cambia cada vez que llegan medidas.
     news: u64,
+    /// Haciendo sitio en ese disco.
+    room: Option<room::RoomState>,
+    /// Lo que se ganó la última vez.
+    won: Option<room::Won>,
     cut: Cut,
     /// A qué se le da el foco del teclado, que estaba en algo que ya no está.
     focus: Option<Focus>,
@@ -223,6 +229,8 @@ pub struct DiskState {
 #[derive(Clone, Copy, PartialEq)]
 enum Focus {
     Back,
+    /// El botón «Hacer sitio».
+    Room,
     /// La fila de la que se sale.
     Layer(Layer),
     Stone(u64),
@@ -298,6 +306,7 @@ impl DiskState {
     /// Al disco entero.
     pub fn top(&mut self) {
         self.spot = None;
+        self.room.take_if(|r| !r.busy());
     }
 
     /// Sube un piso.
@@ -312,6 +321,7 @@ impl DiskState {
 }
 
 enum Act {
+    Room(room::Act),
     Drive(String),
     Again,
     Go(Option<Spot>),
@@ -349,8 +359,9 @@ impl RaizApp {
         if !std::mem::replace(&mut st.asked, true) {
             worker::load_drives(self.engine.clone(), self.tx.clone());
         }
-        // De quién es cada carpeta solo se sabe con la lista entera.
-        let Some(drive) = st.drive().filter(|_| self.inv.complete).cloned() else { return };
+        // De quién es cada carpeta solo se sabe con la lista entera. Haciendo sitio, lo que se mida cambia enseguida.
+        let busy = st.room.as_ref().is_some_and(room::RoomState::busy);
+        let Some(drive) = st.drive().filter(|_| self.inv.complete && !busy).cloned() else { return };
         if st.lands.get(&drive.root).is_some_and(|l| l.work.is_some() || !(again || l.old)) {
             return;
         }
@@ -363,15 +374,28 @@ impl RaizApp {
     pub fn ui_disk(&mut self, ui: &mut Ui) {
         self.look_disk(false);
         self.land.step(ui.ctx());
+        let wait = self.look_room();
         let mut st = std::mem::take(&mut self.land);
-        let act = self.disk_page(ui, &mut st);
+        let act = self.disk_page(ui, &mut st, wait.as_ref());
         self.land = st;
         // Volver, como en el Explorador: Escape, Retroceso, Alt+izquierda o el botón del ratón.
         let back = self.confirm.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::NONE, Key::Backspace) || i.consume_key(Modifiers::ALT, Key::ArrowLeft) || i.pointer.button_clicked(PointerButton::Extra1));
         let focused = ui.memory(|m| m.focused().is_some());
         let focus = std::mem::replace(&mut self.land.keyboard, focused) || focused;
+        let act = act.or((back && self.land.room.is_some()).then_some(Act::Room(room::Act::Close)));
         match act {
-            Some(Act::Drive(root)) => (self.land.root, self.land.spot) = (root, None),
+            Some(Act::Room(act)) => {
+                self.room_act(act);
+                match act {
+                    room::Act::Open => self.land.focus = focus.then_some(Focus::Back),
+                    room::Act::Close => self.land.focus = focus.then_some(Focus::Room),
+                    _ => {}
+                }
+            }
+            Some(Act::Drive(root)) => {
+                (self.land.root, self.land.spot) = (root, None);
+                self.land.room.iter_mut().for_each(room::RoomState::restart);
+            }
             Some(Act::Again) => self.look_disk(true),
             Some(Act::Go(spot)) => {
                 (self.land.focus, self.land.spot) = (focus.then_some(Focus::Back), spot);
@@ -409,7 +433,8 @@ impl RaizApp {
         }
     }
 
-    fn disk_page(&self, ui: &mut Ui, st: &mut DiskState) -> Option<Act> {
+    /// `wait`: lo que falta por saber para hacer sitio.
+    fn disk_page(&self, ui: &mut Ui, st: &mut DiskState, wait: Option<&room::Wait>) -> Option<Act> {
         let (r, p, lang) = (ui.max_rect(), Palette::of(ui), self.lang);
         let low = r.height() < LOW;
         let mut act = None;
@@ -426,7 +451,9 @@ impl RaizApp {
         };
         let nothing = Ground::unknown(&drive);
         let land = st.lands.get(&drive.root);
-        let g = land.map_or(&nothing, |l| &l.ground);
+        let real = land.map_or(&nothing, |l| &l.ground);
+        let making = st.room.as_ref();
+        let g = making.and_then(|r| r.after.as_ref()).unwrap_or(real);
 
         // ---- Medidas
         let top = head + if low { 20.0 } else { 34.0 };
@@ -436,7 +463,7 @@ impl RaizApp {
         let feather = kit::feather(ui);
         let now = ui.input(|i| i.time);
         let still = ui.style().animation_time == 0.0;
-        let made = Made { canvas, room: column.y_range(), root: drive.root.clone(), spot: st.spot.clone(), news: st.news, dark: p.dark, feather };
+        let made = Made { canvas, room: column.y_range(), root: drive.root.clone(), spot: st.spot.clone(), news: (st.news, making.map(|r| r.turn)), dark: p.dark, feather };
         st.cut.update(made, g, now, still);
         let shown = st.cut.shown(now);
         if shown.t < 1.0 {
@@ -460,6 +487,10 @@ impl RaizApp {
         let draw = |shown: &Shown| {
             let (mut soil, mut fans) = (Mesh::default(), Mesh::default());
             shown.paint(&mut soil, canvas, &p, free, plants, feather);
+            if making.is_some() {
+                shown.crumble(&mut fans, gap, &p, free, feather);
+                return (Arc::new(soil), Arc::new(fans));
+            }
             shown.pour(&mut fans, gap, &p, back, feather);
             if let Some(s) = &st.spot {
                 // La tierra se deshace hacia la ficha.
@@ -480,6 +511,12 @@ impl RaizApp {
         shown.roots(&mut m, canvas, &p, k, feather);
         if !m.is_empty() {
             ground.add(Shape::mesh(m));
+        }
+
+        if let Some(making) = making {
+            st.focus = None;
+            self.room_ui(ui, &ground, canvas, column, &shown, making, real, wait, &mut act);
+            return act;
         }
 
         // ---- Qué hay bajo el ratón
@@ -549,6 +586,19 @@ impl RaizApp {
                 for name in shown.scene.names.clone() {
                     let rect = Rect::from_x_y_ranges(column.x_range(), name.top..=name.bottom);
                     let row = self.layer_row(&ui, rect, name.what, g, lit_slice == Some(name.what), &p);
+                    if name.what == Slice::Free && land.is_some() {
+                        // Junto al nombre, en su misma línea.
+                        let y = rect.center().y - if rect.height() >= TWO_LINES { 9.5 } else { 0.0 };
+                        let left = rect.left() + 32.0 + kit::galley(ui.painter(), lang.pick("Libre", "Free"), theme::strong(15.0), p.text).size().x;
+                        let slot = Rect::from_min_max(pos2(left, y - 13.0), pos2(rect.right(), y + 13.0));
+                        let open = ui.scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| kit::btn(lang.pick("Hacer sitio", "Make room")).icon(icons::SHOVEL).primary().small().tall(26.0).show(ui)).inner;
+                        if st.focus.take_if(|f| *f == Focus::Room).is_some() {
+                            open.request_focus();
+                        }
+                        if open.clicked() {
+                            act = Some(Act::Room(room::Act::Open));
+                        }
+                    }
                     if let Slice::Layer(l) = name.what {
                         if st.focus.take_if(|f| *f == Focus::Layer(l)).is_some() {
                             row.request_focus();
@@ -581,21 +631,24 @@ impl RaizApp {
             }
         }
 
-        // ---- Letreros sobre la tierra
-        let s = Soil::of(ui);
-        let alpha = if zooming { ((shown.t - 0.55) / 0.45).clamp(0.0, 1.0) } else { 1.0 };
+        self.stone_signs(ui, &ground, &shown, &stone_of, if zooming { ((shown.t - 0.55) / 0.45).clamp(0.0, 1.0) } else { 1.0 });
+        if st.spot.is_none() {
+            self.sky_text(&ground, ui.painter(), canvas, &shown, g, &p, back);
+        }
+        act
+    }
+
+    /// Los letreros sobre las piedras.
+    fn stone_signs<'a>(&self, ui: &Ui, ground: &Painter, shown: &Shown, stone_of: &dyn Fn(&Piece) -> Option<&'a Stone>, alpha: f32) {
+        let (s, lang, dark) = (Soil::of(ui), self.lang, ui.visuals().dark_mode);
         for q in &shown.scene.pieces {
             if let Some(x) = stone_of(q) {
                 let icon = if let What::Program(id) = &x.what { self.inv.icons.get(id).map(Some).or(Some(None)) } else { None };
                 let size = fmt_size(lang, x.bytes);
                 let more = (x.grown > 0).then(|| format!("{size} · {}", plus(lang, x.grown)));
-                sign(&ground, q.rect, &stone_label(lang, x), &[more, Some(size)].into_iter().flatten().collect::<Vec<_>>(), icon, &s, p.dark, alpha);
+                sign(ground, q.rect, &stone_label(lang, x), &[more, Some(size)].into_iter().flatten().collect::<Vec<_>>(), icon, &s, dark, alpha);
             }
         }
-        if st.spot.is_none() {
-            self.sky_text(&ground, ui.painter(), canvas, &shown, g, &p, back);
-        }
-        act
     }
 
     fn disk_head(&self, ui: &mut Ui, st: &DiskState, act: &mut Option<Act>) {
@@ -605,14 +658,16 @@ impl RaizApp {
         let working = land.and_then(|l| l.work);
         // ---- Título, discos y volver a medir, de izquierda a derecha
         ui.horizontal(|ui| {
-            let drives = st.drives.as_deref().unwrap_or_default();
+            let busy = st.room.as_ref().is_some_and(room::RoomState::busy);
+            let drives = st.drives.as_deref().filter(|_| !busy).unwrap_or_default();
             let tabs: Vec<(usize, String)> = if drives.len() > 1 { drives.iter().enumerate().map(|(i, d)| (i, if drives.len() > 3 || low { letter(d) } else { drive_name(d) })).collect() } else { Vec::new() };
             let tabs: Vec<(usize, &str)> = tabs.iter().map(|(i, s)| (*i, s.as_str())).collect();
             let wide: f32 = tabs.iter().map(|(_, s)| kit::galley(ui.painter(), *s, theme::strong(13.5), p.text).size().x + 28.0).sum::<f32>() + if tabs.is_empty() { 0.0 } else { 16.0 };
             let all = ui.available_width();
             ui.vertical(|ui| {
                 ui.set_width((all - wide - 44.0).max(120.0));
-                kit::title(ui, lang.pick("¿En qué se va tu disco?", "What fills your disk?"), if low { 21.0 } else { 27.0 });
+                let title = if st.room.is_some() { lang.pick("¿Cuánto sitio necesitas?", "How much space do you need?") } else { lang.pick("¿En qué se va tu disco?", "What fills your disk?") };
+                kit::title(ui, title, if low { 21.0 } else { 27.0 });
             });
             if !tabs.is_empty() {
                 let mut at = drives.iter().position(|d| d.root == st.root).unwrap_or(0);
@@ -620,16 +675,26 @@ impl RaizApp {
                     *act = Some(Act::Drive(drives[at].root.clone()));
                 }
             }
-            if kit::icon_btn(ui, icons::ARROWS_CLOCKWISE, lang.pick("Volver a medir (F5)", "Measure again (F5)"), self.inv.complete && land.is_some() && working.is_none()).clicked() {
+            if kit::icon_btn(ui, icons::ARROWS_CLOCKWISE, lang.pick("Volver a medir (F5)", "Measure again (F5)"), self.inv.complete && land.is_some() && working.is_none() && !busy).clicked() {
                 *act = Some(Act::Again);
             }
         });
+        if let Some(making) = &st.room {
+            return self.room_head(ui, st, making, act);
+        }
         // ---- Dónde se está, o lo que más ocupa
         if let Some((land, spot, (_, path))) = st.spot.as_ref().zip(land).and_then(|(s, l)| Some((l, s, s.walk(&l.ground)?))) {
             return self.crumbs(ui, st, &land.ground, spot, &path, act);
         }
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), Layout::left_to_right(Align::Center), |ui| {
             let done = working.map_or(0, |(_, k)| (k * 100.0) as u32);
+            if let Some(won) = self.room_won(st) {
+                let p = Palette::of(ui);
+                ui.spacing_mut().item_spacing.x = 6.0;
+                kit::glyph(ui, icons::CHECK_CIRCLE, theme::icon_fill(18.0), p.accent);
+                ui.label(RichText::new(won).font(theme::strong(14.0)).color(p.text));
+                return;
+            }
             let text = match (land, land.and_then(|l| l.done)) {
                 _ if !self.inv.complete => lang.pick("Mirando qué programas tienes…", "Looking at which programs you have…").to_string(),
                 (None, _) => String::new(),
@@ -957,10 +1022,7 @@ impl RaizApp {
     #[allow(clippy::too_many_arguments)]
     fn sky_text(&self, ground: &Painter, page: &Painter, canvas: Rect, shown: &Shown, g: &Ground, p: &Palette, alpha: f32) {
         let lang = self.lang;
-        let line = p.faint.gamma_multiply(0.55 * alpha);
-        page.extend(Shape::dashed_line(&[canvas.left_top() + vec2(28.0, 0.0), canvas.right_top()], Stroke::new(1.0, line), 4.0, 5.0));
-        let full = lang.fill("Lleno: {}", "Full: {}", &[&fmt_size(lang, g.drive.total)]);
-        page.text(pos2(canvas.right(), canvas.top() - 4.0), Align2::RIGHT_BOTTOM, full, theme::body(12.5), p.faint.gamma_multiply(alpha));
+        full_mark(page, canvas, lang, g, p.faint.gamma_multiply(alpha));
         let Some(sky) = shown.scene.band(Slice::Free).filter(|b| b.height() >= 38.0) else { return };
         let color = p.text.lerp_to_gamma(p.danger, strata::alarm(g.drive.free as f32 / g.drive.total.max(1) as f32)).gamma_multiply(alpha);
         let (free, of) = sky_sign(ground, canvas, lang, g, color);
@@ -970,6 +1032,12 @@ impl RaizApp {
         }
         ground.galley_with_override_text_color(at, free, color);
     }
+}
+
+/// Hasta dónde llegaría la tierra con el disco lleno.
+fn full_mark(page: &Painter, canvas: Rect, lang: Lang, g: &Ground, color: egui::Color32) {
+    page.extend(Shape::dashed_line(&[canvas.left_top() + vec2(28.0, 0.0), canvas.right_top()], Stroke::new(1.0, color.gamma_multiply(0.55)), 4.0, 5.0));
+    page.text(pos2(canvas.right(), canvas.top() - 4.0), Align2::RIGHT_BOTTOM, lang.fill("Lleno: {}", "Full: {}", &[&fmt_size(lang, g.drive.total)]), theme::body(12.5), color);
 }
 
 /// «61,4 GB libres» y, si hay cielo de sobra, «13 % de 476 GB».

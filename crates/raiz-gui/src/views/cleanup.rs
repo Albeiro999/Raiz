@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use egui::{Align2, Color32, Context, CursorIcon, Frame, Id, Margin, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use raiz_core::cleanup::{CleanOutcome, JunkGroup, JunkKind};
 use raiz_core::model::{Confidence, LeftoverKind, ScanReport, ScanStage};
+use raiz_core::quarantine::Record;
 
 use crate::app::{Confirm, RaizApp, ToastKind};
 use crate::i18n::{self, Lang, fmt_size, junk_label, stage_label};
@@ -29,16 +30,25 @@ pub struct CleanupState {
     cleaning: Option<(Arc<AtomicBool>, u64)>,
     removing: bool,
     cleaned: Option<CleanOutcome>,
+    /// Cambia cada vez que se encuentra algo.
+    pub turn: u64,
+    /// Haciendo sitio en un disco: mientras, aquí no se toca nada.
+    pub held: bool,
 }
 
 impl CleanupState {
     /// Empieza otra búsqueda: lo de antes ya no vale.
     pub fn start(&mut self, id: u64) {
-        *self = Self { id, cleaned: self.cleaned.take(), ..Self::default() };
+        *self = Self { id, cleaned: self.cleaned.take(), turn: self.turn, ..Self::default() };
     }
 
     pub fn busy(&self) -> bool {
-        self.cleaning.is_some() || self.removing
+        self.cleaning.is_some() || self.removing || self.held
+    }
+
+    /// Lo que se ha encontrado, cuando ya se sabe todo.
+    pub fn seen(&self) -> Option<(&[JunkGroup], &ScanReport)> {
+        Some((self.junk.as_deref()?, self.orphans.as_ref()?))
     }
 
     /// (bytes marcados para quitar, programas que ya no están y dejaron algo).
@@ -133,6 +143,7 @@ impl RaizApp {
             JunkMsg::Found(g) => {
                 self.cleanup.kind = None;
                 self.cleanup.junk = Some(g);
+                self.cleanup.turn += 1;
             }
             JunkMsg::Freed(b) => {
                 if let Some((_, freed)) = &mut self.cleanup.cleaning {
@@ -165,6 +176,7 @@ impl RaizApp {
             OrphanMsg::Report(r) => {
                 self.cleanup.stage = None;
                 self.cleanup.orphans = Some(*r);
+                self.cleanup.turn += 1;
             }
             OrphanMsg::Removed(res) => {
                 self.cleanup.removing = false;
@@ -180,16 +192,20 @@ impl RaizApp {
                             text += &lang.fill("; {} no se pudieron quitar", "; {} could not be removed", &[&failed]);
                         }
                         self.toast(ctx, if ok == 0 && failed > 0 { ToastKind::Error } else { ToastKind::Info }, text + ".");
-                        // Se fue una entrada rota de la lista de programas: la lista cambia.
-                        if rec.items.iter().any(|i| i.kind == LeftoverKind::UninstallEntry) {
-                            self.inv.programs.retain(|p| p.registry_key.as_ref().is_none_or(|k| !rec.items.iter().any(|i| i.location.eq_ignore_ascii_case(&k.display()))));
-                            self.inv.revision += 1;
-                            self.home.settle();
-                        }
+                        self.forget_entries(&rec);
                     }
                     Err(e) => self.toast(ctx, ToastKind::Error, i18n::fail(lang, &e)),
                 }
             }
+        }
+    }
+
+    /// Si se fue una entrada rota de la lista de programas, la lista cambia.
+    pub fn forget_entries(&mut self, rec: &Record) {
+        if rec.items.iter().any(|i| i.kind == LeftoverKind::UninstallEntry) {
+            self.inv.programs.retain(|p| p.registry_key.as_ref().is_none_or(|k| !rec.items.iter().any(|i| i.location.eq_ignore_ascii_case(&k.display()))));
+            self.inv.revision += 1;
+            self.home.settle();
         }
     }
 
@@ -205,6 +221,9 @@ impl RaizApp {
                 self.rescan_cleanup();
             }
             ui.add_space(20.0);
+            if self.cleanup.held {
+                return working(ui, lang.pick("Haciendo sitio en un disco. Al acabar se vuelve a buscar.", "Making room on a drive. It searches again when done."));
+            }
             self.orphans_section(ui);
             ui.add_space(30.0);
             self.junk_section(ui);
@@ -295,7 +314,7 @@ pub(super) fn remove_list(ui: &mut Ui, lang: Lang, report: &mut ScanReport, st: 
 }
 
 /// Cómo se llama en el historial lo que se quita de la lista de sobras.
-fn removed_name(lang: Lang, report: &ScanReport) -> String {
+pub(super) fn removed_name(lang: Lang, report: &ScanReport) -> String {
     let picked = || report.items.iter().filter(|i| i.selected);
     let owners: HashSet<&str> = picked().filter(|i| !i.is_setup()).filter_map(|i| i.owner.as_deref()).collect();
     let setups = picked().filter(|i| i.is_setup()).count();

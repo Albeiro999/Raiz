@@ -19,6 +19,7 @@ use raiz_core::history::HistoryEvent;
 use raiz_core::model::*;
 use raiz_core::quarantine::{Emptied, Record, RestoreReport};
 use raiz_core::rescue::Unsafe;
+use raiz_core::room::{Known, Offer, Thing};
 use raiz_core::startup::StartupEntry;
 use raiz_core::update::Release;
 use raiz_core::usage::UsageIndex;
@@ -74,6 +75,7 @@ pub enum Msg {
     /// Los discos del equipo, el de Windows el primero.
     Drives(Vec<Drive>),
     Ground(u64, GroundMsg),
+    Room(u64, RoomMsg),
     /// `asked`: lo pidió el usuario, así que también se le dice que no hay nada nuevo.
     Update { asked: bool, result: Res<Option<Release>> },
 }
@@ -85,6 +87,30 @@ pub enum GroundMsg {
     Partial(Box<Ground>),
     /// `None`: no se pudo medir entero.
     Done(Option<Box<Ground>>),
+}
+
+/// Hacer sitio en un disco.
+pub enum RoomMsg {
+    /// Lo que se puede quitar.
+    Offers(Vec<Offer>),
+    Doing(Vec<Thing>),
+    Did(Vec<Thing>, Did),
+    /// Ya no queda nada de lo que quita Raíz.
+    Finished,
+}
+
+pub enum Did {
+    Cleaned(Res<CleanOutcome>),
+    Emptied(Res<Emptied>),
+    Removed(Res<Record>),
+}
+
+/// Algo de lo que se hace para tener más sitio.
+pub enum RoomStep {
+    Clean(Vec<JunkGroup>),
+    /// Vaciar lo que hay guardado en ese disco.
+    Empty,
+    Remove { name: String, report: Box<ScanReport> },
 }
 
 pub enum InvMsg {
@@ -337,6 +363,9 @@ fn send_records(engine: &Engine, tx: &Tx) {
 fn send_disk(engine: &Engine, tx: &Tx) {
     if let Ok(Some(d)) = catch(|| engine.disk()) {
         tx.send(Msg::Disk(d));
+    }
+    if let Ok(all) = catch(|| engine.drives()) {
+        tx.send(Msg::Drives(all));
     }
 }
 
@@ -684,6 +713,45 @@ pub fn q_delete_all(engine: Engine, tx: Tx, ids: Vec<String>) {
         tx.send(Msg::Quarantine(QOp::AllDeleted(err.map_or(Ok(total), Err), total)));
         send_records(&engine, &tx);
         send_disk(&engine, &tx);
+    });
+}
+
+// ---------------------------------------------------------------- hacer sitio
+
+/// Qué se puede quitar de un disco. `found`: lo que ha encontrado Limpieza.
+#[allow(clippy::too_many_arguments)]
+pub fn look_room(engine: Engine, tx: Tx, id: u64, ground: Ground, programs: Vec<Program>, stats: HashMap<String, ProgramStats>, found: (Vec<JunkGroup>, ScanReport), permanent: bool) {
+    thread::spawn(move || {
+        let known = Known { programs: &programs, stats: &stats, junk: &found.0, gone: &found.1, permanent };
+        tx.send(Msg::Room(id, RoomMsg::Offers(catch(|| engine.room(&ground, &known)).unwrap_or_default())));
+    });
+}
+
+/// Hace sitio en `root`, paso a paso. Los programas van aparte, después.
+#[allow(clippy::too_many_arguments)]
+pub fn make_room(engine: Engine, tx: Tx, id: u64, root: String, steps: Vec<(Vec<Thing>, RoomStep)>, permanent: bool, cancel: Arc<AtomicBool>) {
+    thread::spawn(move || {
+        for (things, step) in steps {
+            if cancel.load(Ordering::SeqCst) {
+                break;
+            }
+            tx.send(Msg::Room(id, RoomMsg::Doing(things.clone())));
+            let did = match step {
+                RoomStep::Clean(groups) => Did::Cleaned(attempt(|| engine.clean_junk(&groups, &cancel, &|_| {}))),
+                RoomStep::Empty => Did::Emptied(attempt(|| {
+                    let mut total = Emptied::default();
+                    for (id, _) in engine.kept_on(&root) {
+                        total += engine.delete_record(&id)?;
+                    }
+                    Ok(total)
+                })),
+                RoomStep::Remove { name, report } => Did::Removed(attempt(|| engine.execute_orphans(&name, &report, &ExecuteOptions { permanent, forced: false }))),
+            };
+            tx.send(Msg::Room(id, RoomMsg::Did(things, did)));
+        }
+        send_records(&engine, &tx);
+        send_disk(&engine, &tx);
+        tx.send(Msg::Room(id, RoomMsg::Finished));
     });
 }
 

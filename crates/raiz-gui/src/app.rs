@@ -32,8 +32,7 @@ use crate::views::wizard::Wizard;
 use crate::worker::{self, InvMsg, Msg, QOp, Tx};
 use crate::{icons, kit};
 
-/// Meses sin abrirse a partir de los que un programa «no se usa».
-pub const IDLE_DAYS: i64 = 180;
+pub use raiz_core::room::IDLE_DAYS;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -180,6 +179,8 @@ pub enum Confirm {
     /// Borrar ya lo que se acaba de guardar, al terminar con uno o con varios programas.
     EmptyNow { bytes: u64 },
     CleanJunk,
+    /// Hacer sitio en un disco con lo que se ha elegido.
+    Room,
     PermanentOn,
     /// Apagar algo que conviene dejar encendido.
     StartupKeep { id: String, name: String },
@@ -443,6 +444,7 @@ impl RaizApp {
             Msg::Junk(id, m) => self.on_junk(ctx, id, m),
             Msg::Drives(list) => self.on_drives(list),
             Msg::Ground(id, m) => self.land.on_ground(id, m),
+            Msg::Room(id, m) => self.on_room(ctx, id, m),
             Msg::Update { asked, result } => self.on_update(ctx, asked, result),
         }
     }
@@ -917,6 +919,10 @@ impl RaizApp {
                 let (title, body) = self.cleanup.confirm_text(lang);
                 (title, body, lang.pick("Limpiar", "Clean"), cancel, false)
             }
+            Confirm::Room => {
+                let (title, body, danger) = self.room_text();
+                (title, body, lang.pick("Hacer sitio", "Make room"), cancel, danger)
+            }
             Confirm::PermanentOn => (
                 lang.pick("¿Borrar para siempre desde ahora?", "Delete permanently from now on?").to_string(),
                 lang.pick("Raíz dejará de guardar una copia de lo que quita. Si algo falla después, no habrá vuelta atrás.", "Raíz will stop keeping a copy of what it removes. If something breaks later, there is no way back.").to_string(),
@@ -1021,6 +1027,7 @@ impl RaizApp {
             Confirm::EmptyNow { .. } if self.wizard.is_some() => self.wiz_empty(),
             Confirm::EmptyNow { .. } => self.batch_empty(),
             Confirm::CleanJunk => self.clean_junk(),
+            Confirm::Room => self.make_room(),
             Confirm::PermanentOn => self.settings.permanent_delete = true,
             Confirm::StartupKeep { id, .. } => self.set_startup(&id, false),
             Confirm::SelfUninstall { id } => self.uninstall_self(ctx, &id),

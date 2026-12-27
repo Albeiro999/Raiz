@@ -93,6 +93,21 @@ impl Offer {
         self.now > 0 && matches!(self.thing, Thing::Temp | Thing::Caches | Thing::Kept | Thing::Idle(_))
     }
 
+    /// ¿Se va con esto una piedra del mapa?
+    pub fn is_of(&self, s: &Stone) -> bool {
+        match (&s.what, &self.thing) {
+            // Un juego está en la carpeta de Steam, pero no es Steam.
+            (What::Program(of), thing) => matches!(thing, Thing::Idle(id) | Thing::Used(id) if id == of),
+            // Lo que Windows guarda por ahí no es todo Windows.
+            (What::Windows(_), _) => false,
+            (What::Temp, thing) => *thing == Thing::Temp,
+            (what, _) => self.cuts.iter().any(|c| match &c.of {
+                Of::What(of) => of == what,
+                Of::Path(path) => !s.path.is_empty() && winpath::is_within(&s.path, path),
+            }),
+        }
+    }
+
     /// Lo que ocupa.
     pub fn size(&self) -> u64 {
         self.now.saturating_add(self.later)
@@ -303,32 +318,30 @@ fn strata(list: &mut Vec<Stratum>, layer: Layer) -> &mut Stratum {
 
 /// Quita del mapa una cosa. Lo pequeño, que no se ve, se quita de su capa.
 fn remove(strata: &mut [Stratum], cut: &Cut) {
+    /// Cuánto de `path` es la carpeta de esta piedra, si está en ella. Un juego está en la carpeta de Steam, pero en el
+    /// mapa es otra cosa: gana la más larga.
+    fn near(s: &Stone, path: &str) -> Option<usize> {
+        // Sin carpeta son varias de lo mismo.
+        if s.path.is_empty() { s.inside.iter().filter_map(|x| near(x, path)).max() } else { winpath::is_within(path, &s.path).then_some(s.path.len()) }
+    }
+    fn nearest(list: &[Stone], path: &str) -> Option<(usize, usize)> {
+        list.iter().enumerate().filter_map(|(i, s)| Some((near(s, path)?, i))).max()
+    }
     /// Lo que se ha quitado de una de estas, o de lo que tienen dentro.
     fn from(list: &mut Vec<Stone>, path: &str, bytes: u64) -> Option<u64> {
-        let gone = list.iter_mut().find_map(|s| {
-            let gone = if winpath::eq(&s.path, path) {
-                s.bytes
-            } else if s.path.is_empty() {
-                // Varias carpetas de lo mismo.
-                from(&mut s.inside, path, bytes)?
-            } else if winpath::is_within(path, &s.path) {
-                from(&mut s.inside, path, bytes).unwrap_or(bytes).min(s.bytes)
-            } else {
-                return None;
-            };
-            s.bytes = s.bytes.saturating_sub(gone);
-            Some(gone)
-        });
+        let at = nearest(list, path)?.1;
+        let s = &mut list[at];
+        let gone = if winpath::eq(&s.path, path) { s.bytes } else { from(&mut s.inside, path, bytes).unwrap_or(bytes).min(s.bytes) };
+        s.bytes -= gone;
         list.retain(|s| s.bytes > 0);
-        gone
+        Some(gone)
     }
     match &cut.of {
         Of::Path(path) => {
-            for s in &mut *strata {
-                if let Some(gone) = from(&mut s.stones, path, cut.bytes) {
-                    s.bytes = s.bytes.saturating_sub(gone);
-                    return;
-                }
+            let at = strata.iter().enumerate().filter_map(|(i, s)| Some((nearest(&s.stones, path)?.0, i))).max().map(|(_, i)| i);
+            if let Some(s) = at.map(|i| &mut strata[i]) {
+                s.bytes = s.bytes.saturating_sub(from(&mut s.stones, path, cut.bytes).unwrap_or(0));
+                return;
             }
             // No se ve: está entre lo pequeño, y casi seguro de lo que guardan los programas.
             if let Some(s) = strata.iter_mut().find(|s| s.layer == Layer::Data) {

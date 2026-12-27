@@ -24,7 +24,7 @@ fn ground() -> Ground {
     let strata = vec![
         layer(Layer::Yours, vec![stone("Vídeos", r"C:\Users\Ana\Videos", 100, What::Place(crate::disk::Place::Videos))], 0),
         layer(Layer::Programs, vec![stone("Usado", r"C:\Program Files\Usado", 30, app("usado")), two, stone("Olvidado", r"C:\Program Files\Olvidado", 8, app("olvidado"))], 2),
-        layer(Layer::Games, vec![stone("Juego", r"C:\Juegos\Juego", 90, app("juego"))], 0),
+        layer(Layer::Games, vec![stone("Juego", r"C:\Program Files\Usado\Juegos\Juego", 90, app("juego"))], 0),
         layer(Layer::Data, vec![stone("Viejo", r"C:\ProgramData\Viejo", 12, What::Folder), stone("Olvidado", r"C:\Users\Ana\AppData\Roaming\Olvidado", 6, app("olvidado"))], 1),
         layer(Layer::Trash, vec![stone("Temp", r"C:\Users\Ana\AppData\Local\Temp", 5, What::Temp), stone("Papelera", r"C:\$Recycle.Bin", 4, What::Bin)], 0),
         layer(Layer::Kept, vec![stone("", r"C:\ProgramData\Raiz\quarantine", 9, What::Kept)], 0),
@@ -245,11 +245,13 @@ fn se_ve_como_quedara_antes_de_hacerlo() {
     assert_eq!(preview(&g, &offers), g, "sin nada marcado es el mismo disco");
 
     // Cada cosa por su lado, y todas a la vez.
+    let windows = |g: &Ground| g.strata.iter().find(|s| s.layer == Layer::Windows).map(|s| s.bytes);
     for i in 0..offers.len() {
         offers.iter_mut().enumerate().for_each(|(n, o)| o.ticked = n == i);
         let after = preview(&g, &offers);
         square(&after);
         assert_eq!(after.drive.free, g.drive.free + gain(&offers).0, "{:?}", offers[i].thing);
+        assert_eq!(windows(&after), windows(&g), "{:?} sale de donde está", offers[i].thing);
     }
     offers.iter_mut().for_each(|o| o.ticked = true);
     let after = preview(&g, &offers);
@@ -262,6 +264,18 @@ fn se_ve_como_quedara_antes_de_hacerlo() {
     assert_eq!((of(Layer::Data), of(Layer::Windows)), (None, Some(203)), "la caché no estaba a la vista: era de lo pequeño");
     let programs: Vec<_> = after.strata.iter().flat_map(|s| &s.stones).filter(|s| matches!(s.what, What::Program(_))).collect();
     assert!(programs.is_empty(), "{programs:?}");
+}
+
+#[test]
+fn de_quien_es_una_piedra() {
+    let (g, offers) = (ground(), pc().offers(&ground(), 9));
+    let whose = |name: &str| stones(&g).find(|(_, s)| s.name == name).and_then(|(_, s)| offers.iter().find(|o| o.is_of(s))).map(|o| o.thing.clone());
+    assert_eq!(whose("Juego"), Some(Thing::Idle(id("juego"))), "no es de la tienda que lo tiene dentro");
+    assert_eq!(whose("Usado"), Some(Thing::Used(id("usado"))));
+    assert_eq!(whose("Dos sitios"), Some(Thing::Used(id("dos"))));
+    assert_eq!((whose("Viejo"), whose("Papelera")), (Some(Thing::Gone), Some(Thing::Bin)));
+    assert_eq!((whose("Vídeos"), whose("Windows")), (None, None));
+    assert_eq!(whose("Temp"), Some(Thing::Temp), "aunque no se vaya entera");
 }
 
 #[test]
@@ -291,6 +305,16 @@ fn en_el_equipo_de_la_demostracion() {
         square(&g);
         let mut offers = e.room(&g, &Known { programs: &programs, stats: &stats, junk: &junk, gone: &gone, permanent: false });
         assert!(!offers.is_empty(), "{}", drive.root);
+        // Un programa sale de sus piedras, y ninguna de otro se toca: tampoco la de la tienda que lo tiene dentro.
+        let others = |g: &Ground, id: &str| stones(g).filter(|(l, s)| *l != Layer::Windows && s.what != What::Kept && s.what != What::Program(id.into())).map(|(_, s)| (s.path.clone(), s.bytes)).collect::<Vec<_>>();
+        for i in 0..offers.len() {
+            let (Thing::Idle(id) | Thing::Used(id)) = offers[i].thing.clone() else { continue };
+            offers.iter_mut().enumerate().for_each(|(n, o)| o.ticked = n == i);
+            let after = preview(&g, &offers);
+            assert_eq!(others(&after, &id), others(&g, &id), "{id}");
+            assert!(!stones(&after).any(|(l, s)| matches!(l, Layer::Programs | Layer::Games) && offers[i].is_of(s)), "{id}");
+            assert!(stones(&g).any(|(_, s)| offers[i].is_of(s)), "{id}");
+        }
         for goal in goals(g.drive.free, &offers) {
             let enough = choose(&mut offers, goal - g.drive.free);
             let after = preview(&g, &offers);

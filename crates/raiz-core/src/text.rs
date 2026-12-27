@@ -593,7 +593,7 @@ pub fn offer_text(lang: Lang, o: &Offer, programs: &[Program]) -> (String, Strin
         Thing::Bin => (("Papelera", "Lo que ya tiraste, en todos los discos."), ("Recycle Bin", "What you already threw away, on every drive.")),
         Thing::Gone => (("Sobras de programas que ya no están", "No le hacen falta a nadie."), ("Leftovers of programs that are gone", "Nobody needs them.")),
         Thing::Setups => (("Instaladores que siguen en Descargas", "Si te hacen falta, los descargas otra vez."), ("Installers still in Downloads", "If you need them, you can download them again.")),
-        Thing::Maybe(who) => return (who.clone(), lang.pick("Parece una sobra suya, pero no es seguro: míralo antes.", "It looks like a leftover of it, but it is not certain: check it first.").into()),
+        Thing::Maybe(who) => return (who.clone(), lang.pick("Parece una sobra suya, pero no es seguro.", "It looks like a leftover of it, but it is not certain.").into()),
         Thing::Idle(id) | Thing::Used(id) => {
             let name = programs.iter().find(|p| p.id == *id).map(|p| p.name.clone()).unwrap_or_default();
             let note = match o.days {

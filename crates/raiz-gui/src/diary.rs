@@ -6,7 +6,7 @@ use raiz_core::quarantine::{Emptied, Record, RestoreReport};
 
 use crate::crash::log;
 use crate::i18n::{Lang, fmt_size, personal_things};
-use crate::worker::{BatchMsg, BatchStatus, QOp, WizMsg, WizNote};
+use crate::worker::{BatchMsg, BatchStatus, Did, QOp, RoomMsg, WizMsg, WizNote};
 
 /// Cuántos fallos se cuentan uno a uno.
 const FEW: usize = 5;
@@ -56,6 +56,16 @@ pub fn junk(res: &Result<CleanOutcome, String>) {
         Ok(o) => format!("Limpieza: {} archivos temporales borrados ({}); {} en uso o sin permiso.", o.removed, size(o.freed), o.skipped),
         Err(e) => format!("Limpieza: no se pudo borrar lo temporal: {e}."),
     });
+}
+
+pub fn room(m: &RoomMsg) {
+    match m {
+        RoomMsg::Did(_, Did::Cleaned(res)) => junk(res),
+        RoomMsg::Did(_, Did::Emptied(res)) => log(&format!("Hacer sitio: {}", emptied(res))),
+        RoomMsg::Did(_, Did::Removed(res)) => orphans(res),
+        RoomMsg::Finished => log("Hacer sitio: terminado."),
+        RoomMsg::Offers(_) | RoomMsg::Doing(_) => {}
+    }
 }
 
 pub fn startup(name: &str, on: bool, res: &Result<(), String>) {

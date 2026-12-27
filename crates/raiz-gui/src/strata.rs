@@ -453,6 +453,12 @@ pub fn alarm(free: f32) -> f32 {
     ((0.14 - free) / 0.1).clamp(0.0, 1.0)
 }
 
+/// La luz del cielo a ras de tierra.
+fn glow(p: &Palette, free: f32) -> Color32 {
+    let alarm = alarm(free);
+    p.accent.lerp_to_gamma(p.danger, alarm).gamma_multiply(if p.dark { 0.07 } else { 0.13 } + 0.12 * alarm)
+}
+
 /// Dónde queda `r` si `a` pasa a ocupar el sitio de `b`.
 fn zoom(r: Rect, a: Rect, b: Rect) -> Rect {
     let k = b.size() / a.size().max(Vec2::splat(0.5));
@@ -531,6 +537,11 @@ impl Shift {
         let e = ease_out(t);
         let mut scene = Scene::blend(&self.from, to, self.lens.as_ref(), e);
         let (mut ghosts, mut cover, mut into) = (Vec::new(), None, true);
+        if self.lens.is_none() {
+            // Lo que ya no está se encoge en su sitio.
+            let gone = self.from.pieces.iter().filter(|p| !to.pieces.iter().any(|q| q.key == p.key));
+            ghosts = gone.map(|p| Piece { rect: scene.keep(p.layer, Rect::from_center_size(p.rect.center(), p.rect.size() * (1.0 - e))), ..*p }).collect();
+        }
         if let Some(l) = self.lens {
             into = l.into;
             let gone = self.from.pieces.iter().filter(|p| !to.pieces.iter().any(|q| q.key == p.key) && l.stone.is_none_or(|s| s.key != p.key));
@@ -565,8 +576,7 @@ impl Shown {
     pub fn paint(&self, mesh: &mut Mesh, canvas: Rect, p: &Palette, free: f32, plants: f32, feather: f32) {
         let (s, soil) = (&self.scene, Soil::get(p.dark));
         if let Some(sky) = s.bands.first() {
-            let alarm = alarm(free);
-            let glow = p.accent.lerp_to_gamma(p.danger, alarm).gamma_multiply(if p.dark { 0.07 } else { 0.13 } + 0.12 * alarm);
+            let glow = glow(p, free);
             let base = mesh.vertices.len() as u32;
             for (y, c) in [(sky.top, Color32::TRANSPARENT), (sky.bottom + 6.0, glow)] {
                 mesh.vertices.push(Vertex::untextured(pos2(canvas.left(), y), c));
@@ -679,6 +689,22 @@ impl Shown {
     pub fn pour(&self, mesh: &mut Mesh, x: Rangef, p: &Palette, alpha: f32, feather: f32) {
         for n in &self.scene.names {
             self.pour_one(mesh, x, n.what, p, 0.0, alpha, feather);
+        }
+    }
+
+    /// Sin nombres al lado, el cielo y la tierra se deshacen en el hueco.
+    pub fn crumble(&self, mesh: &mut Mesh, x: Rangef, p: &Palette, free: f32, feather: f32) {
+        let s = &self.scene;
+        if let Some(sky) = s.bands.first() {
+            let base = mesh.vertices.len() as u32;
+            for (at, y, c) in [(x.min, sky.top, Color32::TRANSPARENT), (x.max, sky.top, Color32::TRANSPARENT), (x.min, s.edge(1, x.min), glow(p, free)), (x.max, s.edge(1, x.min), Color32::TRANSPARENT)] {
+                mesh.vertices.push(Vertex::untextured(pos2(at, y), c));
+            }
+            mesh.indices.extend([0, 1, 2, 2, 1, 3].map(|i| base + i));
+        }
+        for (i, b) in s.bands.iter().enumerate().skip(1) {
+            let y = Rangef::new(s.edge(i, x.min), s.edge(i + 1, x.min));
+            fan(mesh, x, y, y, b.what.tone(p.dark).earth.gamma_multiply(0.8), Color32::TRANSPARENT, feather);
         }
     }
 

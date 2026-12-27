@@ -159,6 +159,11 @@ impl<'a> Btn<'a> {
         self
     }
 
+    pub fn tall(mut self, h: f32) -> Self {
+        self.height = h;
+        self
+    }
+
     fn colors(&self, p: &Palette) -> (Color32, Color32, Color32, Color32) {
         // (fondo, fondo al pasar, texto, borde)
         match self.look {
