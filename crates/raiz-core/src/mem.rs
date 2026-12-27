@@ -538,6 +538,8 @@ pub struct NullSystem {
     pub disk: Mutex<Option<DiskSpace>>,
     /// Los discos del equipo.
     pub drives: Vec<Drive>,
+    /// Lo que ocupan los puntos de restauración del de Windows.
+    pub points: Option<u64>,
     /// Lo que guarda Windows para pasar actualizaciones a otros equipos.
     pub delivery: Mutex<Option<u64>>,
     /// Lo que hacen los desinstaladores, y Windows al quitar una aplicación de la Store.
@@ -576,6 +578,9 @@ impl System for NullSystem {
     }
     fn drives(&self) -> Vec<Drive> {
         self.drives.clone()
+    }
+    fn restore_points_size(&self, drive: &str) -> Option<u64> {
+        self.points.filter(|_| drive == r"C:\")
     }
     fn delivery_cache(&self) -> Option<u64> {
         *self.delivery.lock().unwrap()

@@ -13,12 +13,15 @@ struct Pc {
     fs: Arc<MemFs>,
     reg: Arc<MemRegistry>,
     drives: Vec<Drive>,
+    points: Option<u64>,
+    /// Lo que dice Windows al acabar de medir.
+    now: Option<DiskSpace>,
 }
 
 impl Pc {
     fn new() -> Self {
         let drive = |root: &str, total, free| Drive { root: root.into(), label: String::new(), total: total * GB, free: free * GB };
-        Self { fs: Arc::default(), reg: Arc::new(MemRegistry::new()), drives: vec![drive(r"C:\", 500, 100), drive(r"D:\", 1000, 900)] }
+        Self { fs: Arc::default(), reg: Arc::new(MemRegistry::new()), drives: vec![drive(r"C:\", 500, 100), drive(r"D:\", 1000, 900)], points: None, now: None }
     }
 
     fn put(&self, path: &str, gb: u64) -> &Self {
@@ -35,7 +38,7 @@ impl Pc {
 
     fn engine(&self) -> Engine {
         let dirs = KnownDirs::standard("Ana");
-        let sys = NullSystem { drives: self.drives.clone(), ..Default::default() };
+        let sys = NullSystem { drives: self.drives.clone(), points: self.points, disk: Mutex::new(self.now), ..Default::default() };
         Engine::new(Platform { reg: self.reg.clone(), fs: self.fs.clone(), sys: Arc::new(sys), env: Arc::new(dirs.env_map()), dirs, demo: false })
     }
 
@@ -118,7 +121,7 @@ fn cada_cosa_en_su_capa() {
 #[test]
 fn lo_de_dentro() {
     let pc = pc();
-    pc.put(r"C:\ProgramData\Discord\registro.bin", 3).put(r"C:\Users\Ana\Documents\Tesis\fotos\1.tif", 2);
+    pc.put(r"C:\ProgramData\Discord\registro.bin", 3).put(r"C:\Users\Ana\.discord\x", 1).put(r"C:\Users\Ana\Documents\Tesis\fotos\1.tif", 2);
     let g = pc.ground(0);
     check(&g);
     let all = |layer: Layer| &g.strata.iter().find(|s| s.layer == layer).unwrap().stones;
@@ -129,12 +132,13 @@ fn lo_de_dentro() {
     let mods = &steam.inside[0].inside[0].inside[0].inside[0].inside[0];
     assert_eq!((mods.path.as_str(), mods.what.clone(), mods.bytes), (r"C:\Program Files (x86)\Steam\steamapps\workshop\content\730\a.vpk", What::File, 6 * GB));
 
-    // Un programa con dos carpetas es una sola cosa, y dentro se ve cada una.
+    // Un programa con varias carpetas es una sola cosa, y dentro se ve cada una.
     let discord = stone(all(Layer::Data), "Discord");
-    assert_eq!((discord.bytes, discord.path.as_str()), (5 * GB, ""));
-    assert_eq!(discord.inside.iter().map(|s| (s.path.as_str(), s.inside[0].name.as_str())).collect::<Vec<_>>(), [(r"C:\ProgramData\Discord", "registro.bin"), (r"C:\Users\Ana\AppData\Roaming\Discord", "Cache")]);
+    assert_eq!((discord.bytes, discord.path.as_str()), (6 * GB, ""));
+    assert_eq!(discord.inside.iter().map(|s| (s.path.as_str(), s.inside[0].name.as_str())).collect::<Vec<_>>(), [(r"C:\ProgramData\Discord", "registro.bin"), (r"C:\Users\Ana\AppData\Roaming\Discord", "Cache"), (r"C:\Users\Ana\.discord", "x")]);
     assert_eq!(stone(all(Layer::Yours), "Documents").what, What::Place(Place::Documents));
     assert_eq!(brief(&stone(all(Layer::Yours), "Documents").inside[0]), [("datos.csv".into(), 5, What::File), ("fotos".into(), 2, What::Folder)]);
+    assert_eq!(stone(all(Layer::Yours), "OneDrive - Casa").what, What::Place(Place::OneDrive));
     let part = |name: &str| stone(all(Layer::Windows), name).what.clone();
     assert_eq!((part("Windows"), part("hiberfil.sys"), part("Windows.old")), (What::Windows(Part::System), What::Windows(Part::Hibernation), What::Windows(Part::OldWindows)));
 }
@@ -146,7 +150,7 @@ fn los_juegos_de_cada_tienda() {
     pc.reg.set_value(Hive::CurrentUser, r"Software\Valve\Steam", &RegValue::sz("SteamPath", "c:/program files (x86)/steam")).unwrap();
     pc.fs.add_file_bytes(r"C:\Program Files (x86)\Steam\steamapps\libraryfolders.vdf", br#""libraryfolders" { "0" { "path" "C:\\Program Files (x86)\\Steam" } "1" { "path" "D:\\SteamLibrary" } }"#.to_vec(), SystemTime::now());
     pc.put(r"D:\SteamLibrary\steamapps\common\Suelto\x.pak", 5).put(r"D:\SteamLibrary\steamapps\shadercache\1\x", 2);
-    pc.put(r"D:\XboxGames\Halo Infinite\Content\x.pak", 50).put(r"D:\XboxGames\Sin dueño\Content\x.pak", 3).put(r"C:\Users\Ana\AppData\Local\Packages\Halo_8wekyb3d8bbwe\SystemAppData\wgs\1", 1);
+    pc.put(r"D:\XboxGames\Halo Infinite\Content\x.pak", 49).put(r"D:\XboxGames\Halo Infinite\x.xvc", 1).put(r"D:\XboxGames\Sin dueño\Content\x.pak", 3).put(r"C:\Users\Ana\AppData\Local\Packages\Halo_8wekyb3d8bbwe\SystemAppData\wgs\1", 1);
     let e = pc.engine();
     let mut all = e.programs();
     let store = StoreInfo { full_name: "Halo_1_x64__8wekyb3d8bbwe".into(), family_name: "Halo_8wekyb3d8bbwe".into() };
@@ -156,14 +160,31 @@ fn los_juegos_de_cada_tienda() {
     assert!(layer(&ground(0), Layer::Data).contains(&("Halo", 1)));
 }
 
-/// Lo que no se deja leer no se pierde: cuenta en lo que queda, y se dice.
+/// Lo que no se deja leer no se pierde: cuenta en lo que queda, y se dice. Por los enlaces no se pasa.
 #[test]
 fn lo_que_no_se_deja_leer() {
     let pc = pc();
-    *pc.fs.unknown.lock().unwrap() = vec![r"C:\máquinas".into(), r"C:\Users\Luis".into()];
+    pc.fs.add_link(r"C:\Users\Ana\Mi música", SystemTime::now());
+    *pc.fs.unknown.lock().unwrap() = vec![r"C:\máquinas".into(), r"C:\Users\Luis".into(), r"C:\Users\Ana\Mi música".into()];
     let g = pc.ground(0);
     check(&g);
     assert_eq!((g.unseen, layer(&g, Layer::Other), layer(&g, Layer::Windows)[0]), (2, vec![("juego.iso", 6)], ("Windows", 225)));
+}
+
+/// Lo pequeño no se enseña, pero se suma.
+#[test]
+fn lo_pequeno_tambien_suma() {
+    let pc = pc();
+    let before = pc.ground(0).strata[0].bytes;
+    for file in [r"C:\Users\Ana\nota.txt", r"C:\Users\Ana\Documents\carta.docx", r"C:\Users\Ana\Documents\Recetas\pan.txt", r"C:\Users\Ana\Música\1.mp3"] {
+        pc.fs.add_file(file, 10 << 20, SystemTime::now());
+    }
+    let g = pc.ground(0);
+    check(&g);
+    assert_eq!(g.strata[0].bytes, before + (40 << 20));
+    assert_eq!(g.strata[0].stones.len(), 6);
+    let docs = stone(&g.strata[0].stones, "Documents");
+    assert_eq!((docs.bytes, docs.inside.len()), (5 * GB + (20 << 20), 1));
 }
 
 /// Si se cambia de página se deja a medias.
@@ -183,6 +204,20 @@ fn se_puede_dejar() {
     let g = pc.ground(0);
     check(&g);
     assert_eq!((layer(&g, Layer::Other), g.strata[0].stones[0].inside.len()), (vec![("muchas", 19)], 100));
+}
+
+/// Mientras se mide el equipo sigue trabajando: mandan las cifras del final. De los puntos de restauración
+/// se cree a Windows, sin pasar de lo que queda.
+#[test]
+fn lo_que_dice_windows_al_acabar() {
+    let mut pc = pc();
+    pc.now = Some(DiskSpace { total: 500 * GB, free: 90 * GB });
+    for (points, want) in [(20, vec![("Windows", 175), ("", 20)]), (999, vec![("", 195)])] {
+        pc.points = Some(points * GB);
+        let g = pc.ground(0);
+        check(&g);
+        assert_eq!((g.drive.free, &layer(&g, Layer::Windows)[..want.len()]), (90 * GB, &want[..]));
+    }
 }
 
 /// Un disco del que se ha borrado mientras se medía: las cuentas no pueden dar menos que cero.
