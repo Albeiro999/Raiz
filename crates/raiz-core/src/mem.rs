@@ -172,6 +172,8 @@ pub struct MemFs {
     pub unknown: Mutex<Vec<String>>,
     /// Rutas que puso un usuario sin permisos de administrador.
     pub foreign: Mutex<Vec<String>>,
+    /// Los permisos de cada carpeta que los tiene propios.
+    pub rules: Mutex<BTreeMap<String, String>>,
 }
 
 impl MemFs {
@@ -346,6 +348,16 @@ impl FileSystem for MemFs {
         self.create_dir_all(path)
     }
 
+    fn permissions(&self, path: &str) -> Option<String> {
+        self.rules.lock().unwrap().get(&winpath::norm(path)).cloned()
+    }
+
+    fn create_dir_as(&self, path: &str, permissions: &str) -> io::Result<()> {
+        self.create_dir(path)?;
+        self.rules.lock().unwrap().insert(winpath::norm(path), permissions.into());
+        Ok(())
+    }
+
     fn missing(&self, path: &str) -> bool {
         let n = winpath::norm(path);
         !self.exists(path) && !self.unknown.lock().unwrap().iter().any(|u| winpath::within_norm(&n, &winpath::norm(u)))
@@ -475,6 +487,7 @@ impl FileSystem for MemFs {
         for key in subtree_keys(&nodes, &base) {
             nodes.remove(&key);
         }
+        self.rules.lock().unwrap().retain(|dir, _| !winpath::within_norm(dir, &base));
         Ok(())
     }
 
@@ -522,7 +535,7 @@ pub struct NullSystem {
     pub drives: Vec<Drive>,
     /// Lo que guarda Windows para pasar actualizaciones a otros equipos.
     pub delivery: Mutex<Option<u64>>,
-    /// Lo que hacen los desinstaladores.
+    /// Lo que hacen los desinstaladores, y Windows al quitar una aplicación de la Store.
     pub job: Job,
     /// Se deja de esperarlos antes de que acaben.
     pub left: AtomicBool,
@@ -627,6 +640,10 @@ impl System for NullSystem {
     }
     fn remove_store_app(&self, full_name: &str, last: bool) -> io::Result<()> {
         self.log(format!("store-remove{} {full_name}", if last { "-last" } else { "" }));
+        if self.broken {
+            return Err(io::Error::other("Windows no ha querido"));
+        }
+        self.job.0.iter().for_each(|work| work());
         Ok(())
     }
     fn store_app_users(&self, _: &str) -> io::Result<Vec<String>> {

@@ -519,7 +519,7 @@ fn batch_one(engine: &Engine, prog: &Program, ctl: &BatchControl, permanent: boo
         return set(BatchStatus::Yours(kind));
     }
     match run_uninstaller(engine, prog, silent, false, &ctl.skip) {
-        Err(e) => return set(e.downcast_ref::<Unsafe>().map_or_else(|| BatchStatus::Error(format!("{e:#}")), |u| BatchStatus::Yours(u.0))),
+        Err(e) => return set(e.downcast_ref::<Unsafe>().map_or_else(|| BatchStatus::Error(format!("{e:#}")), |u| BatchStatus::Yours(u.kind))),
         Ok(UninstallOutcome::Cancelled) => return set(if ctl.stopping() { BatchStatus::Cancelled } else { BatchStatus::Skipped }),
         Ok(UninstallOutcome::NoUninstaller) => return set(BatchStatus::NoUninstaller),
         Ok(UninstallOutcome::NeedsAdmin { .. }) => return set(BatchStatus::NeedsAdmin),

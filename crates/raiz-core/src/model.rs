@@ -295,7 +295,7 @@ pub enum Evidence {
     SameAsFolder { dir: String },
     /// Se sabe de antemano que guarda lo suyo ahí. `shared`: y puede que otros también.
     KnownPlace { shared: bool },
-    /// Su desinstalador lo borró sin preguntar y Raíz lo ha devuelto a su sitio.
+    /// Al desinstalar se borró sin preguntar y Raíz lo ha devuelto a su sitio.
     PutBack,
     /// Con esto sabe ese lanzador que el juego está instalado.
     LauncherNote { store: String },

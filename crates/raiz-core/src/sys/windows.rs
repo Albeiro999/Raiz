@@ -373,6 +373,14 @@ impl FileSystem for WinFs {
         guard::create_private_dir(path)
     }
 
+    fn permissions(&self, path: &str) -> Option<String> {
+        guard::permissions(trim_trailing_sep(path))
+    }
+
+    fn create_dir_as(&self, path: &str, permissions: &str) -> io::Result<()> {
+        guard::create_dir_as(path, permissions)
+    }
+
     fn is_trusted(&self, path: &str) -> bool {
         guard::owned_by_admin(path)
     }

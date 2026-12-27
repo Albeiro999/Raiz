@@ -1,6 +1,6 @@
 //! Fachada del motor: la única API que usan la interfaz y la CLI.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -441,13 +441,12 @@ impl Engine {
     /// Lo del usuario que se iría con el programa: Windows borra los datos de una app de la Store, y
     /// hay desinstaladores que se llevan su carpeta entera.
     fn yours<'a>(&self, prog: &Program, dirs: impl Iterator<Item = &'a String>) -> Option<(String, Personal)> {
-        let places: Vec<String> = match &prog.store {
-            Some(s) => vec![winpath::join(&winpath::join(&self.p.dirs.local_app_data, "Packages"), &s.family_name)],
-            // Steam solo quita lo que descargó: las partidas se quedan. Raíz hace lo mismo con los de Epic.
-            None if prog.is_epic() || self.launcher_of(prog, false).as_deref() == Some("Steam") => return None,
-            None => dirs.cloned().collect(),
-        };
-        places.into_iter().filter_map(|d| crate::personal::inspect(&self.p, &d).map(|k| (d, k))).max_by_key(|(_, k)| *k)
+        // Steam solo quita lo que descargó: las partidas se quedan. Raíz hace lo mismo con los de Epic, y con
+        // las de la Store guarda antes lo del usuario.
+        if prog.is_store() || prog.is_epic() || self.launcher_of(prog, false).as_deref() == Some("Steam") {
+            return None;
+        }
+        dirs.filter_map(|d| crate::personal::inspect(&self.p, d).map(|k| (d.clone(), k))).max_by_key(|(_, k)| *k)
     }
 
     /// Guarda dónde vive el programa y cuánto ocupa ANTES de desinstalarlo (la carpeta
@@ -532,16 +531,29 @@ impl Engine {
         if cancel.load(Ordering::Relaxed) {
             return Ok(UninstallOutcome::Cancelled);
         }
-        if let Some(store) = &prog.store {
-            // Windows guarda los archivos mientras la tenga otra cuenta, aunque ya se borrara, y
-            // de las que trae de fábrica guarda una copia para las que se creen.
-            let last = inventory::others_have(&self.p, &store.full_name) == Some(false);
-            self.p.sys.remove_store_app(&store.full_name, last)?;
-            self.invalidate();
-            return Ok(UninstallOutcome::Finished { exit_code: Some(0) });
-        }
         if let Some(game) = &prog.epic {
             return self.remove_game(prog, game, cancel);
+        }
+        // Si se vuelve a quitar el mismo, lo que falte de la otra vez vuelve antes de empezar. Aquella
+        // red sigue puesta, aunque esta vez sea con ventanas: su desinstalador puede seguir trabajando.
+        self.put_back.lock().unwrap_or_else(|e| e.into_inner()).remove(&prog.id);
+        let before = self.nets.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.net.program() == prog.id).map(|c| c.net.dir.clone());
+        before.iter().for_each(|net| self.pull(net, false));
+        if let Some(store) = &prog.store {
+            // Windows borra su carpeta entera, también lo que haya hecho el usuario con ella.
+            let net = self.cast_net(prog, &[])?;
+            let removed = (!cancel.load(Ordering::Relaxed)).then(|| {
+                // Windows guarda los archivos mientras la tenga otra cuenta, aunque ya se borrara, y
+                // de las que trae de fábrica guarda una copia para las que se creen.
+                let last = inventory::others_have(&self.p, &store.full_name) == Some(false);
+                self.p.sys.remove_store_app(&store.full_name, last)
+            });
+            self.invalidate();
+            net.iter().for_each(|net| self.pull(net, true));
+            return match removed {
+                None => Ok(UninstallOutcome::Cancelled),
+                Some(done) => done.map(|()| UninstallOutcome::Finished { exit_code: Some(0) }).map_err(Into::into),
+            };
         }
         let Some(cmd) = self.uninstall_command(prog, silent) else {
             return Ok(UninstallOutcome::NoUninstaller);
@@ -549,11 +561,6 @@ impl Engine {
         // Carpetas del programa (validadas: nunca las de otro programa, como la de Steam).
         let dirs = self.program_dirs(prog, &self.programs());
         let gone = || self.gone(prog, &dirs);
-        // Si se vuelve a quitar el mismo, lo que falte de la otra vez vuelve antes de empezar. Aquella
-        // red sigue puesta, aunque esta vez sea con ventanas: su desinstalador puede seguir trabajando.
-        self.put_back.lock().unwrap_or_else(|e| e.into_inner()).remove(&prog.id);
-        let before = self.nets.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|c| c.net.program() == prog.id).map(|c| c.net.dir.clone());
-        before.iter().for_each(|net| self.pull(net, false));
         // Sin ventanas no puede preguntar si se lleva también lo del usuario: se pone una red debajo.
         let net = match cmd.silent && cmd.url.is_none() {
             false => None,
@@ -617,7 +624,7 @@ impl Engine {
         let others: Vec<Program> = self.programs().into_iter().filter(|o| o.id != prog.id).collect();
         let items = scan::yours(&self.p, prog, &others);
         let net = rescue::cast(&self.p, &prog.id, &items, dirs, wait::is_game(prog)).map_err(|e| match items.iter().filter_map(|i| i.personal).max() {
-            Some(kind) => rescue::Unsafe(kind).into(),
+            Some(kind) => rescue::Unsafe { kind, store: prog.is_store() }.into(),
             None => anyhow::Error::from(e),
         })?;
         let Some(net) = net else { return Ok(None) };
@@ -629,8 +636,8 @@ impl Engine {
     /// Devuelve lo del usuario que falte. `over`: su desinstalador ha acabado.
     ///
     /// Si se ha vuelto a quitar el mismo programa hay varias redes. Se quitan juntas, cuando ya no
-    /// trabaja nadie, y de lo que tengan dos vuelve lo de la última. Si algo no puede volver, las que lo
-    /// tienen se quedan hasta que se abra Raíz otra vez.
+    /// trabaja nadie, y de lo que tengan dos vuelve lo de la última, aunque sea la de otro programa. Si
+    /// algo no puede volver, las que lo tienen se quedan hasta que se abra Raíz otra vez.
     fn pull(&self, net: &str, over: bool) {
         let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
         let Some(cast) = nets.iter_mut().find(|c| c.net.dir == net) else { return };
@@ -638,23 +645,25 @@ impl Engine {
             cast.job = Job::Over;
         }
         let program = cast.net.program().to_string();
-        let last = nets.iter().all(|c| c.job == Job::Over || c.net.program() != program);
-        let mut back = Vec::new();
-        for i in (0..nets.len()).rev().collect::<Vec<_>>() {
-            if nets[i].net.program() == program {
-                let newer: Vec<&rescue::Net> = nets[i + 1..].iter().rev().map(|c| &c.net).filter(|n| n.program() == program).collect();
-                let (targets, gone) = nets[i].net.pull(&self.p, last, &newer);
-                back.extend(targets);
-                if gone {
-                    nets.remove(i);
-                }
-            }
-        }
+        let busy: HashSet<String> = nets.iter().filter(|c| c.job != Job::Over).map(|c| c.net.program().to_string()).collect();
         let mut all = self.put_back.lock().unwrap_or_else(|e| e.into_inner());
-        let known = all.entry(program).or_default();
-        for t in back {
-            if !known.contains(&t) {
-                known.push(t);
+        for i in (0..nets.len()).rev() {
+            let owner = nets[i].net.program().to_string();
+            // Las de otros que ya acabaron siguen puestas porque algo suyo lo tiene una más nueva, o no pudo volver.
+            let last = !busy.contains(&owner);
+            if owner != program && !last {
+                continue;
+            }
+            let newer: Vec<&rescue::Net> = nets[i + 1..].iter().rev().map(|c| &c.net).collect();
+            let (targets, gone) = nets[i].net.pull(&self.p, last, &newer);
+            if gone {
+                nets.remove(i);
+            }
+            let known = all.entry(owner).or_default();
+            for t in targets {
+                if !known.contains(&t) {
+                    known.push(t);
+                }
             }
         }
     }
@@ -1409,7 +1418,7 @@ mod tests {
         assert_eq!(icon("https://example.com", ico), None);
     }
 
-    /// Lo del usuario que se borraría con el programa se avisa antes: después no hay vuelta atrás.
+    /// Lo del usuario que se podría borrar con el programa se avisa antes: después no hay vuelta atrás.
     #[test]
     fn avisa_de_lo_tuyo_que_se_iria_con_el() {
         let e = Engine::demo();
@@ -1423,9 +1432,9 @@ mod tests {
         assert_eq!(e.prepare(app).yours, None);
         assert_eq!(e.prepare(steam).yours, None);
 
-        let data = format!(r"C:\Users\Ana\AppData\Local\Packages\{}", app.store.as_ref().unwrap().family_name);
-        put(&format!(r"{data}\LocalState\plum.sqlite"));
-        assert_eq!(e.prepare(app).yours, Some((data, Personal::Documents)));
+        // Windows borraría también lo que hay en una de la Store, pero antes se guarda.
+        put(&format!(r"C:\Users\Ana\AppData\Local\Packages\{}\LocalState\plum.sqlite", app.store.as_ref().unwrap().family_name));
+        assert_eq!(e.prepare(app).yours, None);
 
         // Steam solo quita de un juego lo que descargó. Al quitar Steam sí se va todo.
         let at = r"C:\Program Files (x86)\Steam";

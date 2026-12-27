@@ -14,10 +14,10 @@ use std::time::{Duration, SystemTime};
 
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_NO_MORE_FILES, ERROR_SUCCESS, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
 };
 use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, IsWellKnownSid, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
     PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -139,11 +139,30 @@ pub(super) fn owned_by_admin(path: &str) -> bool {
     }
 }
 
+/// Quién puede entrar en una carpeta y su nivel de confianza, en texto. Si es un enlace, los del enlace.
+pub(super) fn permissions(path: &str) -> Option<String> {
+    const WHAT: u32 = DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
+    let h = open(path, READ_CONTROL, SHARE_ALL).ok()?;
+    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    let (mut text, mut len) = (std::ptr::null_mut(), 0u32);
+    // SAFETY: `sd` y `text` los reserva Windows y se liberan después de usarlos; `text` tiene `len` letras.
+    unsafe {
+        if GetSecurityInfo(h.0, SE_FILE_OBJECT, WHAT, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut sd) != ERROR_SUCCESS {
+            return None;
+        }
+        let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, WHAT, &mut text, &mut len) != 0 && !text.is_null();
+        let out = ok.then(|| from_wide(std::slice::from_raw_parts(text, len as usize)));
+        LocalFree(text.cast());
+        LocalFree(sd);
+        out
+    }
+}
+
 struct Descriptor(PSECURITY_DESCRIPTOR);
 
 impl Descriptor {
-    fn private() -> io::Result<Self> {
-        let w = to_wide(PRIVATE_SDDL);
+    fn new(sddl: &str) -> io::Result<Self> {
+        let w = to_wide(sddl);
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: texto terminado en NUL; `sd` se libera en `drop`.
         let ok = unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(w.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) };
@@ -156,6 +175,11 @@ impl Descriptor {
         // SAFETY: descriptor válido; `acl` apunta dentro de él.
         let ok = unsafe { GetSecurityDescriptorDacl(self.0, &mut present, &mut acl, &mut defaulted) };
         if ok == 0 || present == 0 || acl.is_null() { Err(last_error()) } else { Ok(acl) }
+    }
+
+    /// Vale mientras viva el descriptor.
+    fn attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: self.0, bInheritHandle: 0 }
     }
 }
 
@@ -171,8 +195,8 @@ impl Drop for Descriptor {
 /// Crea una carpeta que solo pueden abrir los administradores, o le devuelve esos permisos si
 /// ya era suya. Si la puso otra cuenta (o es un enlace), la aparta con otro nombre.
 pub(super) fn create_private_dir(path: &str) -> io::Result<()> {
-    let sd = Descriptor::private()?;
-    let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: 0 };
+    let sd = Descriptor::new(PRIVATE_SDDL)?;
+    let sa = sd.attributes();
     let w = to_wide(exact(path));
     for n in 0..20 {
         // SAFETY: `w` termina en NUL; `sa` y su descriptor viven durante la llamada.
@@ -372,6 +396,15 @@ pub(super) fn create_dir(path: &str) -> io::Result<()> {
     std::fs::create_dir(path)
 }
 
+/// Crea una carpeta con unos permisos de [`permissions`].
+pub(super) fn create_dir_as(path: &str, sddl: &str) -> io::Result<()> {
+    let sd = Descriptor::new(sddl)?;
+    let (_p, path) = pinned(path)?;
+    let w = to_wide(path);
+    // SAFETY: `w` termina en NUL; `sd` vive durante la llamada.
+    if unsafe { CreateDirectoryW(w.as_ptr(), &sd.attributes()) } == 0 { Err(last_error()) } else { Ok(()) }
+}
+
 pub(super) fn create_dir_all(path: &str) -> io::Result<()> {
     let mut missing: Vec<&str> = Vec::new();
     let mut cur = path;
@@ -517,6 +550,23 @@ mod tests {
 
     fn text(p: &Path) -> String {
         p.to_string_lossy().into_owned()
+    }
+
+    /// Una carpeta se vuelve a hacer con los permisos que tenía. Los de la de encima los hereda, y los
+    /// suyos los hereda lo que tenga dentro.
+    #[test]
+    fn permisos_de_ida_y_vuelta() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = format!(r"{}\app", long_name(&text(t.path())).unwrap());
+        create_dir_as(&dir, "D:AI(A;OICI;FA;;;S-1-15-3-1-2-3-4)S:AI(ML;OICI;NW;;;LW)").unwrap();
+        let own = permissions(&dir).unwrap();
+        assert!(own.contains("(A;OICI;FA;;;S-1-15-3-1-2-3-4)") && own.contains("(ML;OICI;NW;;;LW)") && own.contains("ID;FA;;;"), "{own}");
+        create_dir_all(&format!(r"{dir}\fotos")).unwrap();
+        let inside = permissions(&format!(r"{dir}\fotos")).unwrap();
+        assert!(inside.contains("(A;OICIID;FA;;;S-1-15-3-1-2-3-4)"), "{inside}");
+        assert!(create_dir_as(&dir, "D:AI(A;;FA;;;WD)").is_err(), "ya existe");
+        assert!(create_dir_as(&format!(r"{dir}\mal"), "esto no son permisos").is_err());
+        assert_eq!(permissions(&format!(r"{dir}\mal")), None);
     }
 
     /// Une dos carpetas (`mklink /J`). `false` si aquí no se puede (Wine).

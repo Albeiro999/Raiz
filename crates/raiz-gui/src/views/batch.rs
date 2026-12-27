@@ -603,7 +603,7 @@ fn status_text(lang: Lang, s: &BatchStatus, left: usize) -> String {
                 n => t += &lang.fill(" Se han quedado {} cosas.", " {} things stayed.", &[&lang.number(n as u64)]),
             }
             if rest.iter().any(|i| i.evidence.contains(&Evidence::PutBack)) {
-                t += lang.pick(" Su desinstalador borró cosas tuyas y Raíz las ha devuelto.", " Its uninstaller deleted things of yours and Raíz put them back.");
+                t += lang.pick(" Se borraron cosas tuyas y Raíz las ha devuelto.", " Things of yours were deleted and Raíz put them back.");
             }
             t
         }

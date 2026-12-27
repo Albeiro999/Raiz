@@ -690,13 +690,14 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        // 3. Microsoft Store: datos del paquete.
-        if let Some(fam) = &self.anchors.store_family
-            && !d.local_app_data.is_empty() {
-            let path = winpath::join(&winpath::join(&d.local_app_data, "Packages"), fam);
-            if self.p.fs.exists(&path) {
-                self.add(LeftoverKind::Folder, Target::Path { path, is_dir: true }, Confidence::High, Evidence::StoreFamily { family: fam.clone() });
-            }
+        self.scan_package();
+    }
+
+    /// Lo que guarda una aplicación de la Store.
+    fn scan_package(&mut self) {
+        if let Some(family) = self.anchors.store_family.clone()
+            && let Some(path) = package_dir(self.p, &family) {
+            self.add(LeftoverKind::Folder, Target::Path { path, is_dir: true }, Confidence::High, Evidence::StoreFamily { family });
         }
     }
 
@@ -1682,13 +1683,24 @@ fn set_apart(p: &Platform, it: &mut Leftover) -> Vec<Leftover> {
     out
 }
 
+/// La carpeta en la que una aplicación de la Store guarda sus cosas, si la hay.
+fn package_dir(p: &Platform, family: &str) -> Option<String> {
+    let dir = winpath::join(&winpath::join(&p.dirs.local_app_data, "Packages"), family);
+    (!p.dirs.local_app_data.is_empty() && p.fs.exists(&dir)).then_some(dir)
+}
+
 /// Lo del usuario que el programa tiene ahora en sus carpetas y en el registro, antes de quitarlo.
 pub(crate) fn yours(p: &Platform, prog: &Program, others: &[Program]) -> Vec<Leftover> {
     let (anchors, quiet) = (prepare(p, prog), |_: ScanEvent| {});
     let mut ctx = Ctx::new(p, prog, &anchors, others, &quiet);
-    ctx.scan_files();
-    ctx.scan_registry_names();
-    ctx.scan_known();
+    if prog.is_store() {
+        // Windows solo borra esa carpeta.
+        ctx.scan_package();
+    } else {
+        ctx.scan_files();
+        ctx.scan_registry_names();
+        ctx.scan_known();
+    }
     let mut items = ctx.finish(ScanMode::Forced, Instant::now()).items;
     items.retain(|i| i.personal.is_some() && i.confidence >= Confidence::Medium);
     items
@@ -1698,8 +1710,7 @@ pub(crate) fn yours(p: &Platform, prog: &Program, others: &[Program]) -> Vec<Lef
 /// ninguna duda. Lo que podría ser de otro no sale. Es para medir: dentro puede vivir otro programa.
 pub(crate) fn data_dirs(p: &Platform, prog: &Program, rivals: &Rivals) -> Vec<String> {
     if let Some(s) = &prog.store {
-        let dir = winpath::join(&winpath::join(&p.dirs.local_app_data, "Packages"), &s.family_name);
-        return if p.fs.exists(&dir) { vec![dir] } else { Vec::new() };
+        return package_dir(p, &s.family_name).into_iter().collect();
     }
     let (anchors, quiet) = (Anchors { dirs: raw_anchor_dirs(p, prog), ..Default::default() }, |_: ScanEvent| {});
     let mut ctx = Ctx::among(p, prog, &anchors, &[], rivals, &quiet);

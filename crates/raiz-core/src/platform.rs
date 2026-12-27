@@ -227,6 +227,14 @@ pub trait FileSystem: Send + Sync {
     fn create_dir_all(&self, path: &str) -> io::Result<()>;
     /// Crea una carpeta nueva. Falla si ya existe (así dos copias de Raíz nunca comparten una).
     fn create_dir(&self, path: &str) -> io::Result<()>;
+    /// Los permisos de una carpeta, en el texto con el que los escribe Windows (SDDL).
+    fn permissions(&self, _path: &str) -> Option<String> {
+        None
+    }
+    /// Crea una carpeta nueva con unos permisos de [`FileSystem::permissions`].
+    fn create_dir_as(&self, path: &str, _permissions: &str) -> io::Result<()> {
+        self.create_dir(path)
+    }
     fn write_file(&self, path: &str, data: &[u8]) -> io::Result<()>;
     /// Mueve un archivo o carpeta dentro de la misma unidad. La carpeta de destino debe existir.
     fn rename(&self, from: &str, to: &str) -> io::Result<()>;

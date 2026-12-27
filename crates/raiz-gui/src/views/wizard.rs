@@ -639,7 +639,7 @@ impl RaizApp {
                 kit::notice(ui, icons::WARNING, p.warn, &lang.fill("Dentro de su carpeta viven otros programas: {}. Su desinstalador puede llevárselos también.", "Other programs live inside its folder: {}. Its uninstaller may take them too.", &[&list]));
             }
             if let Some((_, kind)) = wz.anchors.as_ref().and_then(|a| a.yours.as_ref())
-                && kit::offer(ui, icons::WARNING, p.warn, &i18n::yours_warning(lang, *kind, wz.prog.is_store()), lang.pick("Abrir carpeta", "Open folder"))
+                && kit::offer(ui, icons::WARNING, p.warn, &i18n::yours_warning(lang, *kind), lang.pick("Abrir carpeta", "Open folder"))
             {
                 *act = Some(Act::Folder);
             }
@@ -654,7 +654,7 @@ impl RaizApp {
             ui.add_space(4.0);
             let first = match (&wz.launcher, wz.prog.is_store(), wz.silent && wz.can_silent) {
                 (Some(l), ..) => lang.fill("{} lo desinstala: se abrirá su ventana y tendrás que confirmar ahí.", "{} uninstalls it: its window will open and you will have to confirm there.", &[l]),
-                (_, true, _) => lang.pick("Windows quita la aplicación y borra lo que guardaba.", "Windows removes the app and deletes what it kept.").into(),
+                (_, true, _) => lang.pick("Windows quita la aplicación y borra lo que guardaba. Si hay cosas tuyas, como notas o partidas, Raíz las pone antes a salvo.", "Windows removes the app and deletes what it kept. If there are things of yours, such as notes or saved games, Raíz saves them first.").into(),
                 (.., true) => lang.pick("Su propio desinstalador trabaja sin hacer preguntas.", "Its own uninstaller works without asking anything.").into(),
                 _ => lang.pick("Se abre su propio desinstalador. Sigue sus pasos.", "Its own uninstaller opens. Follow its steps.").into(),
             };
@@ -825,7 +825,7 @@ impl RaizApp {
             self.scan_note(ui, wz);
             if let Some(kind) = put_back {
                 ui.add_space(6.0);
-                let text = lang.fill("Su desinstalador borró sin preguntar cosas tuyas ({}). Raíz las había guardado antes y las ha devuelto a su sitio.", "Its uninstaller deleted things of yours without asking ({}). Raíz had saved them first and put them back.", &[&i18n::personal_things(lang, kind)]);
+                let text = lang.fill("Al desinstalar se borraron sin preguntar cosas tuyas ({}). Raíz las había guardado antes y las ha devuelto a su sitio.", "The uninstall deleted things of yours without asking ({}). Raíz had saved them first and put them back.", &[&i18n::personal_things(lang, kind)]);
                 kit::notice(ui, icons::SHIELD_CHECK, p.accent, &text);
             }
             if let Some(e) = &exec_error {

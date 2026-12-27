@@ -1,7 +1,8 @@
 //! La red: lo del usuario, a salvo mientras trabaja un desinstalador que no puede preguntar.
 //!
 //! Sin ventanas, hay desinstaladores que se llevan también las notas, las partidas o los ajustes: el
-//! de Notepad++ borra hasta las notas sin guardar. Antes de abrirlo, cada archivo de esas carpetas
+//! de Notepad++ borra hasta las notas sin guardar. Con las aplicaciones de la Store lo hace el propio
+//! Windows, que borra su carpeta entera. Antes de empezar, cada archivo de esas carpetas
 //! recibe un segundo nombre en la de Raíz (un enlace duro: ni se copia ni ocupa) y se apunta lo que
 //! hay en el registro. Al acabar, si falta algo del usuario vuelve a su sitio y la red se quita.
 //!
@@ -10,7 +11,7 @@
 //! falte vuelve al abrir Raíz otra vez. Si entretanto se vuelve a quitar lo mismo hay dos: se recogen
 //! juntas, y de lo que tengan las dos vuelve lo de la última.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::time::Duration;
 
@@ -43,6 +44,10 @@ struct Sheet {
     program: String,
     folders: Vec<Folder>,
     keys: Vec<Key>,
+    /// Los permisos propios de cada carpeta por la que se llega a los archivos. Sin ellos, la
+    /// aplicación de la Store que se vuelva a instalar no puede abrir lo que le devolvió Raíz.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    rules: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -69,19 +74,24 @@ struct Key {
     tree: RegTree,
 }
 
-/// No se ha abierto un desinstalador en silencio porque no se ha podido poner a salvo lo del usuario.
+/// No se ha empezado a quitar un programa porque no se ha podido poner a salvo lo del usuario.
 #[derive(Clone, Copy, Debug)]
-pub struct Unsafe(pub Personal);
+pub struct Unsafe {
+    pub kind: Personal,
+    /// La quita Windows: no tiene unas ventanas que pregunten.
+    pub store: bool,
+}
 
 impl std::fmt::Display for Unsafe {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str(UNSAFE)
+        f.write_str(if self.store { UNSAFE_STORE } else { UNSAFE })
     }
 }
 
 impl std::error::Error for Unsafe {}
 
 pub(crate) const UNSAFE: &str = "podría llevarse cosas tuyas y no se han podido poner a salvo. Quítalo con sus ventanas";
+pub(crate) const UNSAFE_STORE: &str = "Windows borraría cosas tuyas y no se han podido poner a salvo. Cópialas a otro sitio y quítala desde la Configuración de Windows";
 
 /// Una red puesta. Si se pierde sin recogerla, la recoge [`recover`].
 pub(crate) struct Net {
@@ -154,8 +164,12 @@ impl Net {
     }
 
     fn fill(&mut self, p: &Platform, found: Vec<(Target, Vec<(FsEntry, bool)>)>) -> io::Result<()> {
-        let (mut count, mut room) = (0usize, MAX_COPY);
+        let (mut count, mut room, mut seen) = (0usize, MAX_COPY, HashSet::new());
         for (target, files) in found {
+            let top = match &target {
+                Target::Path { path, is_dir: true } => path.clone(),
+                _ => String::new(),
+            };
             let mut folder = Folder { target, files: Vec::new() };
             for (e, yours) in files {
                 count += 1;
@@ -171,6 +185,13 @@ impl Net {
                         Err(e) if yours => return Err(e),
                         Err(_) => continue,
                     }
+                }
+                let mut dir = winpath::parent(&e.path);
+                while let Some(d) = dir.filter(|d| !top.is_empty() && winpath::is_within(d, &top) && seen.insert(winpath::norm(d))) {
+                    if let Some(rules) = p.fs.permissions(&d).and_then(|r| own_rules(&r)) {
+                        self.sheet.rules.insert(winpath::norm(&d), rules);
+                    }
+                    dir = winpath::parent(&d);
                 }
                 folder.files.push(File { stored, path: e.path, yours, copied });
             }
@@ -243,7 +264,7 @@ impl Net {
             return true;
         }
         let Some(parent) = winpath::parent(&f.path) else { return false };
-        if p.fs.create_dir_all(&parent).is_err() {
+        if self.make_dir(p, &parent).is_err() {
             return false;
         }
         // De un corte de luz a media copia queda un trozo.
@@ -255,6 +276,20 @@ impl Net {
         let back = || if last { p.fs.rename(&from, &f.path) } else { p.fs.link_file(&from, &f.path) };
         // El enlace conserva sus permisos; una copia toma los de su sitio.
         (!f.copied && back().is_ok()) || quarantine::copy_missing(p, &from, &f.path).is_ok()
+    }
+
+    /// Vuelve a hacer la carpeta de un archivo, y las de encima que falten, con los permisos que tenían.
+    fn make_dir(&self, p: &Platform, dir: &str) -> io::Result<()> {
+        if self.sheet.rules.is_empty() || p.fs.exists(dir) {
+            return p.fs.create_dir_all(dir);
+        }
+        if let Some(up) = winpath::parent(dir) {
+            self.make_dir(p, &up)?;
+        }
+        match self.sheet.rules.get(&winpath::norm(dir)) {
+            Some(rules) if p.fs.create_dir_as(dir, rules).is_ok() => Ok(()),
+            _ => p.fs.create_dir_all(dir),
+        }
     }
 
     /// Se olvida de lo que el usuario quita a propósito: eso ya no vuelve. `true` si no queda nada
@@ -287,6 +322,25 @@ impl Net {
         let _ = p.fs.remove_file(&winpath::join(&self.dir, SHEET));
         let _ = p.fs.remove_dir_all(&self.dir);
     }
+}
+
+/// De los permisos de una carpeta, los que se le dieron a ella: los que hereda vuelven solos. `None` si
+/// no tiene ninguno propio.
+fn own_rules(sddl: &str) -> Option<String> {
+    let (mut out, mut rest, mut own) = (String::new(), sddl, false);
+    while let Some(open) = rest.find('(') {
+        let mut depth = 0i32;
+        let close = open + rest[open..].find(|c| {
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            depth == 0
+        })?;
+        // `(A;OICIID;FA;;;SY)`: qué hace, cómo se hereda (`ID`: le viene de la de encima), qué deja y a quién.
+        let inherited = rest[open..close].split(';').nth(1).is_some_and(|f| f.as_bytes().chunks(2).any(|c| c == b"ID"));
+        out += &rest[..if inherited { open } else { close + 1 }];
+        own |= !inherited;
+        rest = &rest[close + 1..];
+    }
+    own.then(|| out + rest)
 }
 
 /// ¿Falta en `now` algo del usuario que había en `then`?
@@ -758,9 +812,113 @@ mod tests {
         pc.fs.add_file(r"D:\Datos\Notepad++\backup\new 2@2026-12-26_111111", MAX_COPY + 1, SystemTime::now());
         let prog = e.programs().into_iter().find(|p| p.name.starts_with("Notepad++")).unwrap();
         let why = e.run_uninstaller(&prog, true, false, &AtomicBool::new(false)).unwrap_err();
-        assert_eq!(why.downcast_ref::<Unsafe>().map(|u| u.0), Some(Personal::Documents));
+        assert_eq!(why.downcast_ref::<Unsafe>().map(|u| (u.kind, u.store)), Some((Personal::Documents, false)));
         assert_eq!(nets(&e), 0);
         let english = crate::text::reason(crate::text::Lang::En, &why.to_string());
         assert!(english.starts_with("it could take"), "{english}");
+    }
+
+    const NOTES_APP: &str = r"C:\Users\Ana\AppData\Local\Packages\Notas_8wekyb3d8bbwe";
+
+    /// Una aplicación de notas de la Store, con permisos propios en la carpeta donde las guarda.
+    fn store_app(pc: &Pc) -> Program {
+        for (file, data) in [(r"LocalState\plum.sqlite", "la lista"), (r"LocalState\fotos\1.png", "foto"), (r"LocalCache\Cache\x.bin", "caché"), (r"Settings\settings.dat", "ajustes")] {
+            pc.fs.add_file_bytes(&format!(r"{NOTES_APP}\{file}"), data.as_bytes().to_vec(), SystemTime::now());
+        }
+        for (dir, rules) in [("", "D:AI(A;OICIID;FA;;;SY)"), (r"\LocalState", "D:AI(A;;FA;;;S-1-15-3-7)(A;OICIID;FA;;;SY)"), (r"\LocalState\fotos", "D:AI(A;ID;FA;;;S-1-15-3-7)")] {
+            pc.fs.rules.lock().unwrap().insert(winpath::norm(&format!("{NOTES_APP}{dir}")), rules.into());
+        }
+        let store = StoreInfo { full_name: "Notas_1_x64__8wekyb3d8bbwe".into(), family_name: "Notas_8wekyb3d8bbwe".into() };
+        Program { id: format!("store:{}", store.full_name), name: "Notas".into(), source: ProgramSource::Store, store: Some(store), ..Default::default() }
+    }
+
+    /// Windows borra la carpeta entera de una de la Store. Vuelve lo del usuario, y con permisos para que
+    /// la aplicación lo encuentre si se vuelve a instalar.
+    #[test]
+    fn con_las_de_la_store_tambien() {
+        let pc = pc();
+        let prog = store_app(&pc);
+        let e = pc.raiz(|fs, _| fs.remove_dir_all(NOTES_APP).unwrap());
+        let anchors = e.prepare(&prog);
+        assert!(anchors.yours.is_none(), "no hay de qué avisar");
+        assert_eq!(e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).unwrap(), UninstallOutcome::Finished { exit_code: Some(0) });
+        assert_eq!((pc.text(&format!(r"{NOTES_APP}\LocalState\plum.sqlite")).as_deref(), pc.text(&format!(r"{NOTES_APP}\LocalState\fotos\1.png")).as_deref()), (Some("la lista"), Some("foto")));
+        assert!(!pc.fs.exists(&format!(r"{NOTES_APP}\LocalCache\Cache")), "eso se vuelve a hacer solo");
+        let rules = pc.fs.rules.lock().unwrap().clone();
+        assert_eq!(rules.into_iter().collect::<Vec<_>>(), [(winpath::norm(&format!(r"{NOTES_APP}\LocalState")), "D:AI(A;;FA;;;S-1-15-3-7)".to_string())], "los que hereda vuelven solos");
+        assert_eq!(nets(&e), 0);
+        let r = e.scan(&prog, &anchors, ScanMode::AfterUninstall, &|_| {});
+        let it = r.items.iter().find(|i| i.location() == NOTES_APP).unwrap();
+        assert_eq!((it.personal, it.selected, &it.evidence[0]), (Some(Personal::Documents), false, &Evidence::PutBack));
+    }
+
+    /// Windows no quiere quitarla, o se dice que no a tiempo: todo sigue igual.
+    #[test]
+    fn la_de_la_store_que_no_se_quita() {
+        let pc = pc();
+        let prog = store_app(&pc);
+        let e = pc.raiz(|_, _| panic!("se ha quitado"));
+        assert_eq!(e.run_uninstaller(&prog, false, false, &AtomicBool::new(true)).unwrap(), UninstallOutcome::Cancelled);
+        let sys = Arc::new(NullSystem { broken: true, ..Default::default() });
+        let e = Engine::new(Platform { sys: sys.clone(), ..e.p.clone() });
+        assert!(e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).is_err());
+        assert_eq!(sys.calls.lock().unwrap().len(), 1);
+        assert!(pc.fs.exists(&format!(r"{NOTES_APP}\LocalCache\Cache\x.bin")) && nets(&e) == 0);
+    }
+
+    /// Lo suyo no se puede guardar: ni se empieza, y se dice qué hacer.
+    #[test]
+    fn sin_red_tampoco_se_quita_la_de_la_store() {
+        let pc = pc();
+        let prog = store_app(&pc);
+        let mut e = pc.raiz(|_, _| panic!("se ha quitado"));
+        e.p.dirs.local_app_data = r"D:\Local".into();
+        pc.fs.add_file(r"D:\Local\Packages\Notas_8wekyb3d8bbwe\LocalState\ext4.vhdx", MAX_COPY + 1, SystemTime::now());
+        let why = e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).unwrap_err();
+        assert_eq!(why.downcast_ref::<Unsafe>().map(|u| (u.kind, u.store)), Some((Personal::Documents, true)));
+        assert!(crate::text::reason(crate::text::Lang::En, &why.to_string()).starts_with("Windows would delete"));
+        assert_eq!(nets(&e), 0);
+    }
+
+    #[test]
+    fn de_los_permisos_solo_los_propios() {
+        for (all, own) in [
+            ("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", Some("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")),
+            ("D:AI(A;OICIID;FA;;;SY)(A;ID;FA;;;BA)", None),
+            ("D:AI(A;;FA;;;S-1-15-3-7)(A;OICIIOID;FA;;;SY)S:AI(ML;OICI;NW;;;LW)", Some("D:AI(A;;FA;;;S-1-15-3-7)S:AI(ML;OICI;NW;;;LW)")),
+            (r#"D:(XA;;FX;;;S-1-1-0;(WIN://SYSAPPID Contains "a(b)"))(A;ID;FA;;;SY)"#, Some(r#"D:(XA;;FX;;;S-1-1-0;(WIN://SYSAPPID Contains "a(b)"))"#)),
+            // Sin límites, o sin nadie: no se copia.
+            ("D:NO_ACCESS_CONTROL", None),
+            ("D:P", None),
+            ("", None),
+            // Cortado por la mitad: no se sabe.
+            ("D:AI(A;;FA;;;SY", None),
+        ] {
+            assert_eq!(own_rules(all).as_deref(), own, "{all}");
+        }
+    }
+
+    /// Dos programas con el mismo sitio: cuando el primero ya no está apuntado, sus cosas parecen del otro.
+    /// El primero en acabar no devuelve lo suyo por encima de lo del último.
+    #[test]
+    fn dos_programas_con_el_mismo_sitio() {
+        let pc = pc();
+        let e = pc.raiz(|_, _| {});
+        leave(&pc, &e);
+        pc.reg.delete_key_tree(Hive::LocalMachine, KEY).unwrap();
+        for (name, data) in [("DisplayName", "Notepad++ de Ana"), ("Publisher", "Notepad++ Team"), ("InstallLocation", r"C:\Notas\Notepad++"), ("QuietUninstallString", r#""C:\Notas\Notepad++\uninstall.exe" /S"#)] {
+            pc.reg.set_value(Hive::CurrentUser, KEY, &RegValue::sz(name, data)).unwrap();
+        }
+        pc.fs.add_file(r"C:\Notas\Notepad++\uninstall.exe", 9, SystemTime::now());
+        pc.fs.remove_file(NOTE).unwrap();
+        pc.fs.add_file_bytes(NOTE, b"otra lista".to_vec(), SystemTime::now());
+        e.invalidate();
+        leave(&pc, &e);
+        pc.fs.remove_dir_all(DATA).unwrap();
+        pc.ends(0);
+        assert!(pc.text(NOTE).is_none() && nets(&e) == 2, "la última la tiene la red del segundo");
+        pc.ends(0);
+        assert_eq!(pc.text(NOTE).as_deref(), Some("otra lista"));
+        assert!(nets(&e) == 0 && !e.unfinished(), "la del primero ya no hace falta");
     }
 }

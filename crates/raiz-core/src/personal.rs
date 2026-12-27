@@ -88,6 +88,7 @@ const YOURS: &[(Personal, &str)] = &[
         dolphin emulator\wii\title\00010000\
         dolphin emulator\wii\title\00010004\
         dolphin emulator\statesaves\
+        systemappdata\wgs\
         desmume\battery\
         saveram\
         vmu_save_*.bin
@@ -657,6 +658,7 @@ mod tests {
         for (file, want) in [
             (r"Juego\Saves\partida1.dat", Personal::SavedGames),
             (r"Juego\Saved\SaveGames\slot0.sav", Personal::SavedGames),
+            (r"Juego_8wekyb3d8bbwe\SystemAppData\wgs\0009_7A2B\1F\D3A1", Personal::SavedGames),
             (r".minecraft\saves\Mundo\level.dat", Personal::SavedGames),
             (r"Mozilla\Firefox\Profiles\x.default\places.sqlite", Personal::BrowserProfile),
             (r"Chromium\User Data\Default\Login Data", Personal::BrowserProfile),

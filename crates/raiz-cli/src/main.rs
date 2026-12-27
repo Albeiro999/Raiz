@@ -559,9 +559,9 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
     }
 
     if let Some((dir, kind)) = &anchors.yours {
-        let warning = format!("{}\n  {dir}", text::yours_warning(cx.lang, *kind, prog.is_store()));
-        // Windows, y un desinstalador sin ventanas, se lo llevan sin preguntar: se pregunta aquí.
-        if (prog.is_store() || a.silent) && !a.yes && !a.dry_run {
+        let warning = format!("{}\n  {dir}", text::yours_warning(cx.lang, *kind));
+        // Sin ventanas, se lo llevaría sin preguntar: se pregunta aquí.
+        if a.silent && !a.yes && !a.dry_run {
             eprintln!("{warning}");
             if !cx.confirm(cx.lang.pick("¿Seguir de todas formas?", "Go on anyway?"))? {
                 return Err(cx.cancelled());
@@ -760,8 +760,8 @@ fn print_outcome(cx: &Ctx, report: &ScanReport, record: Option<&Record>) {
     if let Some(kind) = report.put_back().filter_map(|i| i.personal).max() {
         let what = text::personal_things(cx.lang, kind);
         say!(cx, "{}", cx.t(
-            format!("Su desinstalador borró sin preguntar cosas tuyas ({what}). Raíz las había guardado antes y las ha devuelto a su sitio."),
-            format!("Its uninstaller deleted things of yours without asking ({what}). Raíz had saved them first and put them back."),
+            format!("Al desinstalar se borraron sin preguntar cosas tuyas ({what}). Raíz las había guardado antes y las ha devuelto a su sitio."),
+            format!("The uninstall deleted things of yours without asking ({what}). Raíz had saved them first and put them back."),
         ));
     }
     let mut mine: Vec<&str> = report.items.iter().filter_map(|i| i.personal).map(|p| text::personal_label(cx.lang, p)).collect();
