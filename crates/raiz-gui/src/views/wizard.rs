@@ -606,12 +606,21 @@ impl RaizApp {
                 }
             }
             Step::StillThere => {
-                put(kit::btn(lang.pick("Volver a intentarlo", "Try again")).icon(icons::ARROWS_CLOCKWISE).primary().show(ui), Act::Run);
-                if !wz.prog.is_store() {
-                    let (full, short) = force_label(lang, &wz.prog, self.settings.permanent_delete);
-                    put(kit::btn(full).short(short).icon(icons::SHOVEL).show(ui), Act::Force);
+                // Caben los tres aun con letra muy grande: cada uno deja sitio a los que van detrás.
+                if ui.available_width() < 400.0 {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                 }
-                put(kit::btn(lang.pick("Dejarlo", "Leave it")).ghost().show(ui), Act::Close);
+                let gap = ui.spacing().item_spacing.x;
+                let leave = || kit::btn(lang.pick("Dejarlo", "Leave it")).ghost();
+                let force = (!wz.prog.is_store()).then(|| force_label(lang, &wz.prog, self.settings.permanent_delete));
+                let after = gap + leave().measure(ui);
+                let rest = after + force.map_or(0.0, |(_, short)| gap + kit::btn(short).icon(icons::SHOVEL).measure(ui));
+                let again = kit::btn(lang.pick("Volver a intentarlo", "Try again")).short(lang.pick("Otra vez", "Retry")).leave(rest);
+                put(again.icon(icons::ARROWS_CLOCKWISE).primary().show(ui), Act::Run);
+                if let Some((full, short)) = force {
+                    put(kit::btn(full).short(short).leave(after).icon(icons::SHOVEL).show(ui), Act::Force);
+                }
+                put(leave().show(ui), Act::Close);
             }
             Step::Done => {
                 let working = matches!(wz.done, DoneState::Working);

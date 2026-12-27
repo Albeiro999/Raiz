@@ -84,7 +84,8 @@ pub fn glyph(ui: &mut Ui, icon: &str, font: FontId, color: Color32) -> Response 
 /// final del contenido de cada zona que se desplaza (egui no lo hace solo).
 pub fn follow_focus(ui: &Ui) {
     let Some(r) = ui.memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id)) else { return };
-    if r.gained_focus() && r.layer_id == ui.layer_id() && ui.min_rect().contains(r.rect.center()) && !ui.clip_rect().contains_rect(r.rect) {
+    // Lo que empieza más a la izquierda no es de aquí: es lo que tapa la ficha.
+    if r.gained_focus() && r.layer_id == ui.layer_id() && ui.min_rect().contains(r.rect.center()) && ui.clip_rect().x_range().contains(r.rect.left()) && !ui.clip_rect().contains_rect(r.rect) {
         ui.scroll_to_rect(r.rect.expand(12.0), None);
     }
 }

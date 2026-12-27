@@ -102,6 +102,8 @@ pub struct ListState {
     made: Option<(OrderKey, u64, bool)>,
     made_at: f64,
     over: bool,
+    /// Lo que tapa la ficha cuando va por encima de la lista.
+    covered: Option<Rect>,
     pub want_search: bool,
     want_focus: bool,
     /// Se está moviendo con el teclado: solo entonces se enseña el foco.
@@ -301,6 +303,7 @@ impl RaizApp {
         // La ficha, al lado si cabe; si no, por encima de la lista.
         let beside = full.width() > 960.0;
         let card_w = if beside && chosen.is_some() { DETAILS } else { 0.0 };
+        st.covered = (!beside && chosen.is_some()).then(|| Rect::from_min_max(pos2(body.right() - DETAILS, body.top()), body.max));
         ui.scope_builder(egui::UiBuilder::new().max_rect(body.with_max_x(body.right() - card_w)), |ui| {
             CentralPanel::default().frame(Frame::new().fill(p.bg)).show(ui, |ui| {
                 Frame::new().inner_margin(Margin { left: 28, right: 22, top: 22, bottom: 0 }).show(ui, |ui| {
@@ -311,7 +314,7 @@ impl RaizApp {
             });
         });
         if let Some(prog) = chosen.as_ref() {
-            let rect = Rect::from_min_max(pos2(body.right() - DETAILS, body.top()), body.max);
+            let rect = st.covered.unwrap_or_else(|| Rect::from_min_max(pos2(body.right() - DETAILS, body.top()), body.max));
             if !beside {
                 // Tapa la lista: lo de debajo no recibe el ratón.
                 ui.interact(rect, Id::unique("ficha-fondo"), Sense::click());
@@ -491,6 +494,10 @@ impl RaizApp {
             } else if top + ROW > offset + view.height() {
                 scroll = scroll.vertical_scroll_offset(top + ROW * 1.5 - view.height());
             }
+        }
+        // La rueda sobre la ficha es suya: la lista, que se pinta antes, se la quedaría.
+        if st.covered.zip(ui.ctx().pointer_hover_pos()).is_some_and(|(r, at)| r.contains(at)) {
+            scroll = scroll.scroll_source(egui::scroll_area::ScrollSource { mouse_wheel: false, ..Default::default() });
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         let order = std::mem::take(&mut st.order);

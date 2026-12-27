@@ -17,6 +17,7 @@ struct Ui {
     nodes: Vec<(NodeId, Node)>,
     focus: NodeId,
     shapes: Vec<egui::epaint::ClippedShape>,
+    size: egui::Vec2,
 }
 
 impl Ui {
@@ -34,7 +35,7 @@ impl Ui {
         app.shot = shot.map(Into::into);
         ctx.all_styles_mut(|s| s.animation_time = 0.0);
         ctx.set_zoom_factor(1.0);
-        let mut ui = Ui { ctx, app, time: 0.0, nodes: Vec::new(), focus: NodeId(0), shapes: Vec::new() };
+        let mut ui = Ui { ctx, app, time: 0.0, nodes: Vec::new(), focus: NodeId(0), shapes: Vec::new(), size: vec2(1240.0, 800.0) };
         let start = Instant::now();
         loop {
             ui.run(Vec::new());
@@ -51,7 +52,7 @@ impl Ui {
 
     fn run(&mut self, events: Vec<Event>) {
         self.time += 0.1;
-        let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1240.0, 800.0))), time: Some(self.time), focused: true, events, ..Default::default() };
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)), time: Some(self.time), focused: true, events, ..Default::default() };
         let mut frame = eframe::Frame::_new_kittest();
         eframe::App::logic(&mut self.app, &self.ctx, &mut frame);
         let app = &mut self.app;
@@ -280,6 +281,56 @@ fn la_ficha_parte_lo_que_ocupa_y_abre_sus_carpetas() {
     assert_eq!(ui.find("y 3 más").len(), 1);
     assert_eq!(ui.find("No estaba ayer, la última vez que abriste Raíz.").len(), 1, "{}", ui.dump());
     ui.tab_to(r"Abrir C:\Datos\4");
+}
+
+/// En una ventana estrecha la ficha va encima de la lista: la rueda es de la ficha, no de lo que tapa.
+#[test]
+fn la_rueda_sobre_la_ficha_no_mueve_la_lista_de_debajo() {
+    let mut ui = Ui::new(Page::Programs);
+    // La ventana mínima con letra muy grande.
+    ui.size = vec2(643.0, 443.0);
+    let id = ui.app.inv.programs.iter().find(|p| p.name == "Discord").expect("en la demo").id.clone();
+    ui.app.focus_program(&id);
+    ui.settle();
+    let y = |ui: &Ui, start: &str| ui.find(start)[0].bounds().unwrap().y0;
+    let size = y(&ui, "Ocupa: ");
+    let rows = |ui: &Ui| ui.nodes.iter().filter(|(_, n)| !n.is_hidden() && n.role() == Role::ListItem).map(|(_, n)| Ui::name(n).to_string()).collect::<Vec<_>>();
+    let before = rows(&ui);
+    ui.run(vec![Event::PointerMoved(pos2(540.0, 300.0))]);
+    let wheel = |ui: &mut Ui, by: f32| {
+        ui.run(vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, by), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Modifiers::NONE }]);
+        for _ in 0..3 {
+            ui.settle();
+        }
+    };
+    // Se abre por arriba: el foco de la fila, que queda debajo, no la desplaza.
+    wheel(&mut ui, 900.0);
+    assert_eq!(y(&ui, "Ocupa: "), size, "la ficha se abrió desplazada");
+    wheel(&mut ui, -200.0);
+    assert_eq!(rows(&ui), before, "se ha movido la lista de debajo");
+    assert!(y(&ui, "Ocupa: ") < size, "la ficha no se ha movido");
+}
+
+/// Las tres salidas de «sigue instalado» caben, con letra muy grande en la ventana mínima.
+#[test]
+fn las_salidas_de_sigue_instalado_caben() {
+    use crate::worker::WizMsg;
+    use raiz_core::model::ProgramSource;
+    for (lang, source) in [(Lang::Es, ProgramSource::Epic), (Lang::En, ProgramSource::Epic), (Lang::Es, ProgramSource::Registry), (Lang::En, ProgramSource::Registry)] {
+        let mut ui = Ui::new(Page::Home);
+        ui.size = vec2(643.0, 443.0);
+        ui.app.lang = lang;
+        let prog = raiz_core::model::Program { id: "x".into(), name: "Juego".into(), source, ..Default::default() };
+        ui.app.start_wizard(prog, crate::views::wizard::Mode::Normal);
+        ui.wait_for("1. ");
+        let id = ui.app.wizard.as_ref().unwrap().id;
+        let ctx = ui.ctx.clone();
+        let report = raiz_core::model::ScanReport { still_installed: true, ..Default::default() };
+        ui.app.on_wiz_msg(&ctx, id, WizMsg::Report(Box::new(report)));
+        ui.settle();
+        let out: Vec<&str> = ui.nodes.iter().map(|(_, n)| n).filter(|n| !n.is_hidden() && n.role() == Role::Button && n.bounds().is_some_and(|b| b.x1 > 623.5)).map(Ui::name).filter(|n| !n.contains("pantalla") && !n.contains("screen")).collect();
+        assert!(out.is_empty(), "{lang:?} {source:?}: se salen {out:?}");
+    }
 }
 
 #[test]
