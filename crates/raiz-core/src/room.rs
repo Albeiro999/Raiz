@@ -272,7 +272,7 @@ pub fn preview(g: &Ground, offers: &[Offer]) -> Ground {
     kept.bytes += later;
     match kept.stones.iter_mut().find(|x| x.what == What::Kept) {
         Some(x) => x.bytes += later,
-        None => kept.stones.push(Stone { name: String::new(), path: String::new(), bytes: later, what: What::Kept, inside: Vec::new(), grown: 0 }),
+        None => kept.stones.push(Stone { name: String::new(), path: String::new(), bytes: later, what: What::Kept, inside: Vec::new(), grown: 0, twins: 0, held: 0 }),
     }
     // Lo que se ha dicho que se gana es lo que se ve libre. Como en el mapa, Windows es lo que queda.
     g.drive.free = g.drive.free.saturating_add(now).min(g.drive.total);

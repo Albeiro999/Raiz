@@ -10,7 +10,7 @@ use crate::model::{Drive, Evidence, Hive, LeftoverKind, Personal};
 const GB: u64 = 1 << 30;
 
 fn stone(name: &str, path: &str, gb: u64, what: What) -> Stone {
-    Stone { name: name.into(), path: path.into(), bytes: gb * GB, what, inside: Vec::new(), grown: 0 }
+    Stone { name: name.into(), path: path.into(), bytes: gb * GB, what, inside: Vec::new(), grown: 0, twins: 0, held: 0 }
 }
 
 fn app(id: &str) -> What {
@@ -30,7 +30,7 @@ fn ground() -> Ground {
         layer(Layer::Kept, vec![stone("", r"C:\ProgramData\Raiz\quarantine", 9, What::Kept)], 0),
         layer(Layer::Windows, vec![stone("Windows", r"C:\Windows", 193, What::Windows(Part::System)), stone("", "", 10, What::Windows(Part::RestorePoints))], 0),
     ];
-    let g = Ground { drive: Drive { root: r"C:\".into(), label: String::new(), total: 500 * GB, free: 20 * GB }, windows: true, strata, pending: 0, unseen: 0, past: None };
+    let g = Ground { windows: true, strata, pending: 0, ..Ground::unknown(&Drive { root: r"C:\".into(), label: String::new(), total: 500 * GB, free: 20 * GB }) };
     square(&g);
     g
 }
