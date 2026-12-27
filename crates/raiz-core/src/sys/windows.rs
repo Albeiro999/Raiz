@@ -866,10 +866,10 @@ fn ps_number(script: &'static str, arg: String) -> Option<u64> {
     rx.recv_timeout(Duration::from_secs(45)).ok().flatten()?.as_u64()
 }
 
-/// Lo que ocupan en la unidad de `$env:RAIZ_ARG` las copias de restauración: las que se guardan en ella.
+/// Lo que ocupan en la unidad de `$env:RAIZ_ARG` las copias de restauración: las que se guardan en ella. 0 si
+/// no hay ninguna; nada si no se encuentra la unidad o no se deja mirar.
 const SHADOW_SIZE: &str = "$v = (Get-CimInstance Win32_Volume | Where-Object { $_.DriveLetter -eq $env:RAIZ_ARG }).DeviceID; \
-    $s = @(Get-CimInstance Win32_ShadowStorage | Where-Object { $_.DiffVolume.DeviceID -eq $v }); \
-    if ($v -and $s) { [long]($s | Measure-Object AllocatedSpace -Sum).Sum }";
+    if ($v) { $n = 0; Get-CimInstance Win32_ShadowStorage | Where-Object { $_.DiffVolume.DeviceID -eq $v } | ForEach-Object { $n += $_.AllocatedSpace }; [long]$n }";
 
 /// Lo que guarda la Optimización de distribución. `Get-DeliveryOptimizationStatus` solo cuenta lo que
 /// está en marcha.

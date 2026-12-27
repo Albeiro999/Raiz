@@ -213,11 +213,11 @@ mod tests {
     }
 
     fn stone(name: &str, path: &str, bytes: u64) -> Stone {
-        Stone { name: name.into(), path: path.into(), bytes, what: What::Folder, inside: Vec::new(), grown: 0 }
+        Stone { name: name.into(), path: path.into(), bytes, what: What::Folder, inside: Vec::new(), grown: 0, twins: 0 }
     }
 
     fn ground(used: u64, strata: Vec<Stratum>) -> Ground {
-        Ground { drive: drive(r"C:\", "", used + GB, GB), windows: true, strata, pending: 0, unseen: 0, past: None }
+        Ground { drive: drive(r"C:\", "", used + GB, GB), windows: true, strata, pending: 0, unseen: 0, closed: Vec::new(), no_points: false, past: None }
     }
 
     fn layer(layer: Layer, bytes: u64) -> Stratum {

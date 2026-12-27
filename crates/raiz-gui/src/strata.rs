@@ -782,7 +782,7 @@ mod tests {
 
     /// Un disco de 100 GB con 20 libres. A medio medir no se sabe lo que ocupa Windows.
     fn land(half: bool) -> Ground {
-        let thing = |name: &str, bytes, inside| Stone { name: name.into(), path: format!(r"C:\{name}"), bytes, what: raiz_core::disk::What::Folder, inside, grown: 0 };
+        let thing = |name: &str, bytes, inside| Stone { name: name.into(), path: format!(r"C:\{name}"), bytes, what: raiz_core::disk::What::Folder, inside, grown: 0, twins: 0 };
         let photos = thing("fotos", 20 * GB, vec![thing("2024", 12 * GB, Vec::new()), thing("2023", 6 * GB, Vec::new())]);
         let mut strata = Vec::new();
         for (layer, loose, stones) in [
@@ -797,7 +797,7 @@ mod tests {
         if !half {
             strata.push(raiz_core::disk::Stratum { layer: Layer::Windows, bytes: rest, stones: vec![thing("Windows", rest, Vec::new())] });
         }
-        Ground { drive: Drive { root: r"C:\".into(), label: String::new(), total: 100 * GB, free: 20 * GB }, windows: true, strata, pending: if half { rest } else { 0 }, unseen: 0, past: None }
+        Ground { drive: Drive { root: r"C:\".into(), label: String::new(), total: 100 * GB, free: 20 * GB }, windows: true, strata, pending: if half { rest } else { 0 }, unseen: 0, closed: Vec::new(), no_points: false, past: None }
     }
 
     fn whole(g: &Ground) -> Scene {

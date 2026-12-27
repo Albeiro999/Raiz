@@ -1195,7 +1195,7 @@ mod tests {
     const ROOT: &str = r"C:\";
 
     fn stone(name: &str, bytes: u64, inside: Vec<Stone>) -> Stone {
-        Stone { name: name.into(), path: format!(r"C:\{name}"), bytes, what: What::Folder, inside, grown: 0 }
+        Stone { name: name.into(), path: format!(r"C:\{name}"), bytes, what: What::Folder, inside, grown: 0, twins: 0 }
     }
 
     fn land(layer: Layer, stones: Vec<Stone>) -> Land {
