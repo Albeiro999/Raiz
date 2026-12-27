@@ -1003,6 +1003,21 @@ fn vaciar_con_su_disco_quitado() {
     }
 }
 
+/// Con cosas en dos discos y uno quitado, lo del que está se borra en el momento.
+#[test]
+fn vaciar_con_uno_de_sus_discos_quitado() {
+    let (mut p, _reg, fs) = mem_platform();
+    plug(&mut p, &[("E:", GAMES), ("G:", 5)]);
+    let items: Vec<Leftover> = ["E:", "G:"].iter().flat_map(|d| install(&p, &fs, d)).filter(|i| i.location().ends_with(r"\Acme\Foo")).enumerate().map(|(n, i)| Leftover { id: n as u32, ..i }).collect();
+    let rec = execute(&p, "Foo", &items, &[], false).unwrap();
+    assert!([r"E:\$Raiz", r"G:\$Raiz"].iter().all(|d| fs.dir_size(d) > 0) && rec.items.iter().all(|i| i.status == ItemStatus::Done), "{:?}", rec.items);
+    fs.change_letter("E:", "Z:");
+    plug(&mut p, &[("G:", 5)]);
+    assert!(delete(&p, &rec.id).unwrap().later);
+    assert!(!fs.exists(r"G:\$Raiz") && fs.dir_size(r"Z:\$Raiz") > 0);
+    assert_eq!(fs.list_dir(&entry_dir(&p, &rec)).iter().map(|e| e.name.clone()).collect::<Vec<_>>(), [MANIFEST]);
+}
+
 #[test]
 fn con_su_disco_quitado_no_corre_el_plazo() {
     let (mut p, _reg, fs) = mem_platform();

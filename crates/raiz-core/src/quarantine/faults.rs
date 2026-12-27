@@ -937,7 +937,10 @@ fn de_dos_redes_vuelve_la_ultima() {
             for (i, state) in ["doscientas horas", "trescientas horas"].into_iter().enumerate() {
                 play(&w, &foo, state);
                 let net = crate::rescue::cast(&w.p, "Foo", &items, &[], false).unwrap().unwrap();
-                w.fs.rename(&net.dir, &format!(r"C:\ProgramData\Raiz\red\20260101-10101{i}-000-7")).unwrap();
+                // De hace días. En cada disco, la misma carpeta.
+                for red in [r"C:\ProgramData\Raiz\red", r"D:\$Raiz"] {
+                    w.fs.rename(&winpath::join(red, &winpath::file_name(&net.dir)), &format!(r"{red}\20260101-10101{i}-000-7")).unwrap();
+                }
             }
             let before = snapshot(&w);
             wipe(&w.fs, &w.reg, &foo);
@@ -1021,7 +1024,7 @@ fn la_red_espera_lo_justo() {
     let before = snapshot(&w);
     for other_disk in [true, false] {
         w.f.asked.store(false, Ordering::SeqCst);
-        let net = crate::rescue::cast(&w.p, "", &items, &[], false).unwrap().unwrap();
+        let mut net = crate::rescue::cast(&w.p, "", &items, &[], false).unwrap().unwrap();
         assert_eq!(w.f.asked.load(Ordering::SeqCst), other_disk);
         if other_disk {
             wipe(&w.fs, &w.reg, &foo);
@@ -1031,6 +1034,26 @@ fn la_red_espera_lo_justo() {
         w.f.slow.store(0, Ordering::SeqCst);
         assert_eq!(diff(&before, &snapshot(&w)), [""; 0]);
         items.retain(|i| i.location() != GAME);
+    }
+}
+
+/// En un disco lleno no se puede pedir que lo devuelto quede a salvo: la red se queda por si acaso hasta que se pueda.
+#[test]
+fn la_red_espera_a_que_quede_a_salvo() {
+    for exfat in [false, true] {
+        let w = world(false);
+        if exfat {
+            *w.fs.foreign.lock().unwrap() = vec![r"D:\$Raiz".into()];
+        }
+        let (foo, items) = games(&w);
+        let before = snapshot(&w);
+        let mut net = crate::rescue::cast(&w.p, "", &items, &[], false).unwrap().unwrap();
+        wipe(&w.fs, &w.reg, &foo);
+        *w.f.full.lock().unwrap() = "D:";
+        assert!(!net.pull(&w.p, true, &[]).1 && !no_nets(&w));
+        assert_eq!(diff(&before, &snapshot(&w)), [""; 0]);
+        *w.f.full.lock().unwrap() = "";
+        assert!(net.pull(&w.p, true, &[]).1 && no_nets(&w));
     }
 }
 
@@ -1050,7 +1073,7 @@ fn la_red_aguanta_cualquier_corte() {
                 // Sin red no se abre el desinstalador. Con ella, se lo lleva todo: antes de que se deje de
                 // esperar y después.
                 if let Ok(net) = crate::rescue::cast(&w.p, "", &items, &[], false) {
-                    let net = net.expect("hay partidas");
+                    let mut net = net.expect("hay partidas");
                     for last in [false, true] {
                         wipe(&w.fs, &w.reg, &foo);
                         net.pull(&w.p, last, &[]);
@@ -1058,7 +1081,7 @@ fn la_red_aguanta_cualquier_corte() {
                 }
                 let hit = w.f.count.load(Ordering::SeqCst) >= n;
                 reboot(&w);
-                for net in crate::rescue::recover(&w.p) {
+                for mut net in crate::rescue::recover(&w.p) {
                     net.pull(&w.p, true, &[]);
                 }
                 let what = format!("N={n} corte={cut} atrás={back:?} sin mover={no_rename}");

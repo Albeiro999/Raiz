@@ -443,10 +443,10 @@ pub(crate) fn make_home(p: &Platform, home: &str) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     };
     let root = winpath::parent(home).ok_or(io::ErrorKind::InvalidInput)?;
-    // La que puso otro se aparta, pero no con lo de alguna entrada dentro, o sin poder ver qué tiene: se le
-    // perdería la pista.
+    // La que puso otro se aparta, pero no con lo de alguna entrada (o de una red) dentro, o sin poder ver qué
+    // tiene: se le perdería la pista.
     let taken = [root.as_str(), home].iter().any(|d| p.fs.stat(d).is_some_and(|e| e.is_dir) && !is_own(p, d));
-    if taken && !p.fs.try_list_dir(&root).is_ok_and(|all| all.iter().all(|e| p.fs.missing(&winpath::join(&p.dirs.quarantine, &e.name)))) {
+    if taken && !p.fs.try_list_dir(&root).is_ok_and(|all| all.iter().all(|e| p.fs.missing(&winpath::join(&p.dirs.quarantine, &e.name)) && !crate::rescue::is_set(p, &e.name))) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     make(&root)?;
@@ -472,7 +472,7 @@ pub(crate) fn settle(p: &Platform, dir: &str) -> io::Result<()> {
 }
 
 /// Lo mismo con el disco de una entrada, tenga ya su carpeta en él o no.
-fn settle_home(p: &Platform, home: &str) -> io::Result<()> {
+pub(crate) fn settle_home(p: &Platform, home: &str) -> io::Result<()> {
     let at = match make_home(p, home) {
         Ok(()) => home.to_string(),
         // En la de otro no se escribe nada.

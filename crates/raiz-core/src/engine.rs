@@ -700,8 +700,9 @@ impl Engine {
             if owner != program && !last {
                 continue;
             }
-            let newer: Vec<&rescue::Net> = nets[i + 1..].iter().rev().map(|c| &c.net).collect();
-            let (targets, gone) = nets[i].net.pull(&self.p, last, &newer);
+            let (old, newer) = nets.split_at_mut(i + 1);
+            let newer: Vec<&rescue::Net> = newer.iter().rev().map(|c| &c.net).collect();
+            let (targets, gone) = old[i].net.pull(&self.p, last, &newer);
             if gone {
                 nets.remove(i);
             }

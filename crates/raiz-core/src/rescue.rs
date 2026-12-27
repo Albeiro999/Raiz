@@ -11,7 +11,7 @@
 //! falte vuelve al abrir Raíz otra vez. Si entretanto se vuelve a quitar lo mismo hay dos: se recogen
 //! juntas, y de lo que tengan las dos vuelve lo de la última.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
 use std::time::Duration;
 
@@ -48,9 +48,32 @@ struct Sheet {
     /// aplicación de la Store que se vuelva a instalar no puede abrir lo que le devolvió Raíz.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     rules: BTreeMap<String, String>,
-    /// La parte de la red que está en cada uno de los demás discos.
+    /// Los demás discos en los que hay algo de esto.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    homes: Vec<String>,
+    disks: Vec<Disk>,
+}
+
+/// Un disco que no es el de Windows.
+#[derive(Clone, Serialize, Deserialize)]
+struct Disk {
+    /// La letra que tenía al poner la red: es la de las rutas apuntadas.
+    letter: String,
+    /// Su número de serie. Otro día puede tener otra letra, y la suya, otro disco.
+    serial: Option<u32>,
+    /// Guarda él su parte de la red.
+    own: bool,
+}
+
+/// La letra que tiene hoy cada disco apuntado. `None`: no está puesto.
+type Letters = BTreeMap<String, Option<String>>;
+
+/// Dónde está hoy una ruta apuntada. `None`: su disco no está puesto.
+fn today(now: &Letters, path: &str) -> Option<String> {
+    let path = winpath::clean(path);
+    match now.get(&quarantine::drive(&path)) {
+        Some(letter) => letter.as_ref().map(|d| format!("{d}{}", &path[2..])),
+        None => Some(path),
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -110,6 +133,11 @@ fn base(p: &Platform) -> Option<String> {
     quarantine::store_dir(p).map(|d| winpath::join(&d, FOLDER))
 }
 
+/// ¿Hay una red puesta en esa carpeta, o no se puede saber?
+pub(crate) fn is_set(p: &Platform, name: &str) -> bool {
+    base(p).is_some_and(|d| !p.fs.missing(&winpath::join(&d, name)))
+}
+
 /// Pone la red debajo de lo que hay del usuario en `items`, que son de `program`. `home`: sus carpetas.
 /// `None` si no hay nada que guardar. Si algo suyo no se puede guardar, falla: sin red no se empieza.
 pub(crate) fn cast(p: &Platform, program: &str, items: &[Leftover], home: &[String], game: bool) -> io::Result<Option<Net>> {
@@ -157,7 +185,7 @@ pub(crate) fn cast(p: &Platform, program: &str, items: &[Leftover], home: &[Stri
     match net.fill(p, found) {
         Ok(()) => Ok(Some(net)),
         Err(e) => {
-            net.remove(p);
+            net.remove(p, &net.letters(p));
             Err(e)
         }
     }
@@ -172,37 +200,63 @@ impl Net {
     /// Prepara la red en los demás discos en los que hay algo suyo.
     fn spread(&mut self, p: &Platform, found: &[(Target, Vec<(FsEntry, bool)>)]) -> io::Result<()> {
         let own = quarantine::drive(&self.dir);
-        let used: HashSet<String> = found.iter().flat_map(|(_, files)| files).map(|(e, _)| quarantine::drive(&e.path)).filter(|d| *d != own).collect();
+        let used: BTreeSet<String> = found.iter().flat_map(|(_, files)| files).map(|(e, _)| quarantine::drive(&e.path)).filter(|d| !d.is_empty() && *d != own).collect();
         if used.is_empty() {
             return Ok(());
         }
-        let name = winpath::file_name(&self.dir);
-        self.sheet.homes = quarantine::other_drives(p).iter().filter(|d| used.contains(*d)).map(|d| quarantine::home_dir(d, &name)).collect();
+        let fixed = quarantine::other_drives(p);
+        let disk = |letter: String| {
+            let serial = p.sys.volume_serial(&letter);
+            // En uno que no dice cuál es no se guarda nada: otro día no se sabría cuál era.
+            Disk { serial, own: serial.is_some() && fixed.contains(&letter), letter }
+        };
+        self.sheet.disks = used.into_iter().map(disk).collect();
         // Primero se apunta dónde: si se va la luz, no se queda nada perdido en otro disco.
         self.note(p)?;
-        self.sheet.homes.retain(|h| quarantine::make_home(p, h).is_ok());
+        let homes: Vec<String> = self.sheet.disks.iter().map(|d| self.home(&d.letter)).collect();
+        self.sheet.disks.iter_mut().zip(homes).for_each(|(d, home)| d.own = d.own && quarantine::make_home(p, &home).is_ok());
         Ok(())
     }
 
-    fn home(&self, path: &str) -> Option<&String> {
-        let d = quarantine::drive(path);
-        self.sheet.homes.iter().find(|h| quarantine::drive(h) == d)
+    /// Su carpeta en otro disco.
+    fn home(&self, letter: &str) -> String {
+        quarantine::home_dir(letter, &winpath::file_name(&self.dir))
     }
 
-    /// Dónde está en la red.
-    fn place(&self, f: &File) -> String {
-        winpath::join(self.home(&f.path).filter(|_| f.there).unwrap_or(&self.dir), &f.stored)
+    /// Busca los demás discos, tengan la letra que tengan. Preguntar despierta a los que duermen: solo si hay
+    /// algo en ellos.
+    fn letters(&self, p: &Platform) -> Letters {
+        let all = if self.sheet.disks.is_empty() { Vec::new() } else { quarantine::other_drives(p) };
+        let find = |d: &Disk| {
+            // El que guarda esto, aunque su número sea otro: se pudo pasar todo a un disco nuevo. Si no, el de ese
+            // número. Del que no lo dijo, solo se sabe la letra.
+            let rank = |c: &String| {
+                let home = self.home(c);
+                let has = d.own && p.fs.exists(&home) && quarantine::check_home(p, &home).is_ok();
+                let same = d.serial.map_or(*c == d.letter, |s| p.sys.volume_serial(c) == Some(s));
+                (has || same).then(|| (has, same, *c == d.letter, c.clone()))
+            };
+            all.iter().chain([&d.letter]).filter_map(rank).max().map(|(.., c)| c)
+        };
+        self.sheet.disks.iter().map(|d| (d.letter.clone(), find(d))).collect()
+    }
+
+    /// Dónde está en la red. `None`: su disco no está puesto, o la carpeta que hay en él es de otro.
+    fn place(&self, p: &Platform, now: &Letters, f: &File) -> Option<String> {
+        let dir = if f.there { self.home(now.get(&quarantine::drive(&f.path))?.as_ref()?) } else { self.dir.clone() };
+        (!f.there || quarantine::check_home(p, &dir).is_ok()).then(|| winpath::join(&dir, &f.stored))
     }
 
     fn fill(&mut self, p: &Platform, found: Vec<(Target, Vec<(FsEntry, bool)>)>) -> io::Result<()> {
         self.spread(p, &found)?;
+        let homes: BTreeMap<String, String> = self.sheet.disks.iter().filter(|d| d.own).map(|d| (d.letter.clone(), self.home(&d.letter))).collect();
         let (mut count, mut room, mut seen) = (0usize, MAX_COPY, HashSet::new());
         for (target, files) in found {
             let mut folder = Folder { target, files: Vec::new() };
             for (e, yours) in files {
                 count += 1;
                 let stored = count.to_string();
-                let there = self.home(&e.path).is_some_and(|h| p.fs.link_file(&e.path, &winpath::join(h, &stored)).is_ok());
+                let there = homes.get(&quarantine::drive(&e.path)).is_some_and(|h| p.fs.link_file(&e.path, &winpath::join(h, &stored)).is_ok());
                 let to = winpath::join(&self.dir, &stored);
                 let copied = !there && p.fs.link_file(&e.path, &to).is_err();
                 if copied {
@@ -240,73 +294,98 @@ impl Net {
     /// Devuelve a su sitio lo que falte. Con `last` el desinstalador ya ha acabado y la red se quita.
     /// `newer`: las más nuevas que siguen puestas, la última primero; lo que tengan ellas lo devuelven
     /// ellas. Da las carpetas y claves que han vuelto, y si ya no hay red.
-    pub(crate) fn pull(&self, p: &Platform, last: bool, newer: &[&Net]) -> (Vec<Target>, bool) {
+    pub(crate) fn pull(&mut self, p: &Platform, last: bool, newer: &[&Net]) -> (Vec<Target>, bool) {
         self.bring(p, last, newer, PAUSES)
     }
 
     /// `pauses`: cuántas veces puede esperar a que Windows suelte algo.
-    fn bring(&self, p: &Platform, last: bool, newer: &[&Net], mut pauses: usize) -> (Vec<Target>, bool) {
-        let theirs: HashSet<String> = newer.iter().flat_map(|n| &n.sheet.folders).flat_map(|d| &d.files).map(|f| winpath::norm(&f.path)).collect();
-        let mut back = Vec::new();
-        let mut all = true;
+    fn bring(&mut self, p: &Platform, last: bool, newer: &[&Net], mut pauses: usize) -> (Vec<Target>, bool) {
+        let now = self.letters(p);
+        let mut theirs = HashSet::new();
+        for n in newer {
+            let now = n.letters(p);
+            theirs.extend(n.sheet.folders.iter().flat_map(|d| &d.files).filter_map(|f| today(&now, &f.path)).map(|x| winpath::norm(&x)));
+        }
+        // `stay`: lo que hay que seguir guardando. `filled`: los discos en los que ha vuelto algo.
+        let (mut back, mut stay, mut filled) = (Vec::new(), HashSet::new(), HashSet::new());
         for folder in &self.sheet.folders {
-            let (mut gone, mut unsure) = folder.look(p);
-            while unsure && pauses > 0 {
+            let (here, away): (Vec<_>, Vec<_>) = folder.files.iter().map(|f| (f, today(&now, &f.path))).partition(|(_, x)| x.is_some());
+            let here: Vec<(&File, String)> = here.into_iter().filter_map(|(f, x)| Some((f, x?))).collect();
+            // Los que faltan, y los que no se sabe: Windows los está borrando.
+            let look = || here.iter().filter(|(_, x)| !p.fs.exists(x)).partition::<Vec<_>, _>(|(_, x)| p.fs.missing(x));
+            let (mut gone, mut unsure) = look();
+            while !unsure.is_empty() && pauses > 0 {
                 pauses -= 1;
                 std::thread::sleep(PAUSE);
-                (gone, unsure) = folder.look(p);
+                (gone, unsure) = look();
             }
-            all &= !unsure;
-            if !gone.iter().any(|f| f.yours) {
+            let doubt: Vec<&File> = away.iter().map(|(f, _)| *f).chain(unsure.iter().map(|(f, _)| *f)).collect();
+            stay.extend(doubt.iter().map(|f| f.stored.clone()));
+            if !gone.iter().any(|(f, _)| f.yours) {
+                // Hasta saber si falta algo suyo, no se sabe si hará falta lo que lo acompaña.
+                if doubt.iter().any(|f| f.yours) {
+                    stay.extend(gone.iter().map(|(f, _)| f.stored.clone()));
+                }
                 continue;
             }
             // Lo suyo, lo último: si se va la luz, mientras falte se sigue la próxima vez.
-            gone.sort_by_key(|f| f.yours);
-            for f in gone {
-                // Falta y lo tiene una más nueva: si vuelve el de esta, el último se pierde.
-                if theirs.contains(&winpath::norm(&f.path)) {
-                    all = false;
-                    continue;
+            gone.sort_by_key(|(f, _)| f.yours);
+            for (f, to) in gone {
+                // Si lo tiene una más nueva, lo devuelve ella: con el de esta, el último se perdería.
+                let mut done = false;
+                if !theirs.contains(&winpath::norm(to)) {
+                    done = self.put_back(p, &now, f, to, last);
+                    while !done && pauses > 0 {
+                        pauses -= 1;
+                        std::thread::sleep(PAUSE);
+                        done = self.put_back(p, &now, f, to, last);
+                    }
                 }
-                let mut done = self.put_back(p, f, last);
-                while !done && pauses > 0 {
-                    pauses -= 1;
-                    std::thread::sleep(PAUSE);
-                    done = self.put_back(p, f, last);
+                if done {
+                    filled.insert(quarantine::drive(to));
+                } else {
+                    stay.insert(f.stored.clone());
                 }
-                all &= done;
             }
             back.push(folder.target.clone());
         }
+        let mut failed = HashSet::new();
         for k in &self.sheet.keys {
             let Target::RegKey { hive, path } = &k.target else { continue };
             let now = if p.reg.key_exists(*hive, path) { quarantine::export_key(p, *hive, path).ok() } else { None };
             if lost(path, now.as_ref(), &k.tree) {
                 // Los valores que ya están no se pisan: primero, los de las más nuevas.
                 let theirs = newer.iter().flat_map(|n| &n.sheet.keys).filter(|o| o.target == k.target);
-                all &= theirs.chain([k]).all(|o| quarantine::import_key(p, *hive, path, &o.tree).is_ok());
+                if !theirs.chain([k]).all(|o| quarantine::import_key(p, *hive, path, &o.tree).is_ok()) {
+                    failed.insert(k.target.clone());
+                }
                 back.push(k.target.clone());
             }
         }
-        // Si algo no ha podido volver, se intenta otra vez al abrir Raíz. Lo que ha vuelto en otro disco tiene
-        // que estar a salvo allí antes de tirar el apunte.
-        let done = all && last && (back.is_empty() || self.sheet.homes.iter().all(|h| quarantine::settle(p, h).is_ok()));
+        // Lo que ha vuelto en otro disco tiene que estar a salvo allí antes de tirar su apunte. Si no se puede pedir, la
+        // próxima vez ya lo estará.
+        let safe = |d: &Disk| now[&d.letter].as_ref().is_none_or(|c| !filled.contains(c) || quarantine::settle_home(p, &self.home(c)).is_ok());
+        if !last || !self.sheet.disks.iter().all(safe) {
+            return (back, false);
+        }
+        // Lo que no ha podido volver se intenta otra vez al abrir Raíz. Lo que ya está en su sitio se suelta: si el
+        // usuario lo borra después, borrado se queda.
+        let done = failed.is_empty() && !self.sheet.folders.iter().flat_map(|d| &d.files).any(|f| f.yours && stay.contains(&f.stored));
         if done {
-            self.remove(p);
+            self.remove(p, &now);
+        } else {
+            self.sheet.keys.retain(|k| failed.contains(&k.target));
+            self.let_go(p, &now, |f| !stay.contains(&f.stored));
         }
         (back, done)
     }
 
-    fn put_back(&self, p: &Platform, f: &File, last: bool) -> bool {
-        let from = self.place(f);
+    fn put_back(&self, p: &Platform, now: &Letters, f: &File, to: &str, last: bool) -> bool {
+        let (Some(from), Some(parent)) = (self.place(p, now, f), winpath::parent(to)) else { return false };
         if !p.fs.exists(&from) {
             return p.fs.missing(&from);
         }
-        if f.there && self.home(&f.path).is_some_and(|h| quarantine::check_home(p, h).is_err()) {
-            return false;
-        }
-        let Some(parent) = winpath::parent(&f.path) else { return false };
-        if self.make_dir(p, &parent).is_err() {
+        if self.make_dir(p, &parent, &winpath::parent(&f.path).unwrap_or_default()).is_err() {
             return false;
         }
         // De un corte de luz a media copia queda un trozo.
@@ -315,20 +394,21 @@ impl Net {
             let _ = p.fs.remove_file(&half);
         }
         // Mientras siga trabajando se lo puede llevar otra vez: la red se queda con el suyo.
-        let back = || if last { p.fs.rename(&from, &f.path) } else { p.fs.link_file(&from, &f.path) };
+        let back = || if last { p.fs.rename(&from, to) } else { p.fs.link_file(&from, to) };
         // El enlace conserva sus permisos; una copia toma los de su sitio.
-        (!f.copied && back().is_ok()) || quarantine::copy_missing(p, &from, &f.path).is_ok()
+        (!f.copied && back().is_ok()) || quarantine::copy_missing(p, &from, to).is_ok()
     }
 
     /// Vuelve a hacer la carpeta de un archivo, y las de encima que falten, con los permisos que tenían.
-    fn make_dir(&self, p: &Platform, dir: &str) -> io::Result<()> {
+    /// `was`: la misma, con la letra apuntada.
+    fn make_dir(&self, p: &Platform, dir: &str, was: &str) -> io::Result<()> {
         if self.sheet.rules.is_empty() || p.fs.exists(dir) {
             return p.fs.create_dir_all(dir);
         }
-        if let Some(up) = winpath::parent(dir) {
-            self.make_dir(p, &up)?;
+        if let (Some(up), Some(was)) = (winpath::parent(dir), winpath::parent(was)) {
+            self.make_dir(p, &up, &was)?;
         }
-        match self.sheet.rules.get(&winpath::norm(dir)) {
+        match self.sheet.rules.get(&winpath::norm(was)) {
             Some(rules) if p.fs.create_dir_as(dir, rules).is_ok() => Ok(()),
             _ => p.fs.create_dir_all(dir),
         }
@@ -337,53 +417,61 @@ impl Net {
     /// Se olvida de lo que el usuario quita a propósito: eso ya no vuelve. `true` si no queda nada
     /// suyo que guardar, y entonces la red se quita.
     pub(crate) fn forget(&mut self, p: &Platform, what: &[&Target]) -> bool {
-        let taken = |f: &File| what.iter().any(|t| matches!(t, Target::Path { path, .. } if winpath::is_within(&f.path, path)));
+        let now = self.letters(p);
+        let taken = |f: &File| today(&now, &f.path).is_some_and(|x| what.iter().any(|t| matches!(t, Target::Path { path, .. } if winpath::is_within(&x, path))));
         let held = |k: &Key| what.iter().any(|t| **t == k.target || crate::scan::covers(t, &k.target) || crate::scan::covers(&k.target, t));
         let keys = self.sheet.keys.len();
         self.sheet.keys.retain(|k| !held(k));
+        if self.sheet.keys.len() != keys || self.sheet.folders.iter().flat_map(|d| &d.files).any(taken) {
+            self.let_go(p, &now, taken);
+        }
+        let empty = self.sheet.folders.is_empty() && self.sheet.keys.is_empty();
+        if empty {
+            self.remove(p, &now);
+        }
+        empty
+    }
+
+    /// Deja de guardar lo que diga `what`, y también lo que lo acompañaba si no queda nada suyo. Primero se apunta.
+    fn let_go(&mut self, p: &Platform, now: &Letters, what: impl Fn(&File) -> bool) {
         let mut gone = Vec::new();
-        for folder in &mut self.sheet.folders {
-            gone.extend(folder.files.extract_if(.., |f| taken(f)));
+        self.sheet.folders.retain_mut(|d| {
+            gone.extend(d.files.extract_if(.., |f| what(f)));
+            let mine = d.files.iter().any(|f| f.yours);
+            if !mine {
+                gone.append(&mut d.files);
+            }
+            mine
+        });
+        let _ = self.note(p);
+        for x in gone.iter().filter_map(|f| self.place(p, now, f)) {
+            let _ = p.fs.remove_file(&x);
         }
-        self.sheet.folders.retain(|d| d.files.iter().any(|f| f.yours));
-        if self.sheet.folders.is_empty() && self.sheet.keys.is_empty() {
-            self.remove(p);
-            return true;
-        }
-        if !gone.is_empty() || self.sheet.keys.len() != keys {
-            let _ = self.note(p);
-        }
-        for f in gone {
-            let _ = p.fs.remove_file(&self.place(&f));
-        }
-        false
     }
 
     /// Quita la red sin devolver nada. El apunte, lo primero: sin él ya no se devuelve. Si hay parte en otro
-    /// disco, el apunte sigue hasta que se quite, y dice solo dónde está.
-    pub(crate) fn remove(&self, p: &Platform) {
-        if !self.sheet.homes.is_empty() {
-            let rest = Net { dir: self.dir.clone(), sheet: Sheet { homes: self.sheet.homes.clone(), ..Default::default() } };
+    /// disco, el apunte sigue hasta que se quite, y dice solo cuál es.
+    fn remove(&self, p: &Platform, now: &Letters) {
+        let disks: Vec<Disk> = self.sheet.disks.iter().filter(|d| d.own).cloned().collect();
+        if !disks.is_empty() {
+            let rest = Net { dir: self.dir.clone(), sheet: Sheet { disks, ..Default::default() } };
             let _ = rest.note(p);
             let mut all = true;
-            for home in &self.sheet.homes {
-                all &= p.fs.missing(home) || quarantine::empty_home(p, home).is_ok();
-                quarantine::tidy(p, home);
+            for d in &rest.sheet.disks {
+                let home = now[&d.letter].as_ref().map(|c| self.home(c));
+                all &= home.as_ref().is_some_and(|h| p.fs.missing(h) || (quarantine::check_home(p, h).is_ok() && quarantine::empty_home(p, h).is_ok()));
+                home.iter().for_each(|h| quarantine::tidy(p, h));
             }
             if !all {
+                // Lo de este disco no espera a los demás.
+                for e in p.fs.list_dir(&self.dir).iter().filter(|e| !e.name.eq_ignore_ascii_case(SHEET)) {
+                    let _ = p.fs.remove_file(&e.path);
+                }
                 return;
             }
         }
         let _ = p.fs.remove_file(&winpath::join(&self.dir, SHEET));
         let _ = p.fs.remove_dir_all(&self.dir);
-    }
-}
-
-impl Folder {
-    /// Los archivos que faltan, y si de alguno no se sabe: Windows lo está borrando o su disco no está puesto.
-    fn look(&self, p: &Platform) -> (Vec<&File>, bool) {
-        let (gone, unsure): (Vec<&File>, Vec<&File>) = self.files.iter().filter(|f| !p.fs.exists(&f.path)).partition(|f| p.fs.missing(&f.path));
-        (gone, !unsure.is_empty())
     }
 }
 
@@ -439,7 +527,7 @@ pub(crate) fn recover(p: &Platform) -> Vec<Net> {
         let net = Net { dir: e.path, sheet: Sheet::default() };
         match sheet {
             Some(sheet) => {
-                let net = Net { sheet, ..net };
+                let mut net = Net { sheet, ..net };
                 // Con una de hace horas nadie acaba de borrar nada: no se hace esperar a la ventana.
                 let (_, gone) = net.bring(p, last, &left.iter().collect::<Vec<_>>(), if last { 0 } else { PAUSES });
                 if !gone {
@@ -447,7 +535,7 @@ pub(crate) fn recover(p: &Platform) -> Vec<Net> {
                 }
             }
             // Sin apunte no se llegó a abrir ningún desinstalador.
-            None if p.fs.missing(&note) => net.remove(p),
+            None if p.fs.missing(&note) => net.remove(p, &Letters::new()),
             // Lo hay y ahora no se puede leer: otra vez será.
             None => {}
         }
@@ -472,6 +560,9 @@ mod tests {
     const DATA: &str = r"C:\Users\Ana\AppData\Roaming\Notepad++";
     const NOTE: &str = r"C:\Users\Ana\AppData\Roaming\Notepad++\backup\new 1@2026-12-26_101010";
     const KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Notepad++";
+    /// Otra nota, en el otro disco.
+    const FAR: &str = r"D:\Notepad++\backup\new 2@2026-12-26_101010";
+    const BOX: &str = r"D:\$Raiz";
 
     struct Pc {
         fs: Arc<MemFs>,
@@ -504,8 +595,7 @@ mod tests {
         fn raiz(&self, job: impl Fn(&MemFs, &MemRegistry) + Send + Sync + 'static) -> Engine {
             let dirs = KnownDirs::standard("Ana");
             let (fs, reg) = (self.fs.clone(), self.reg.clone());
-            let drives = [r"C:\", r"D:\"].map(|root| Drive { root: root.into(), ..Default::default() }).to_vec();
-            let sys = Arc::new(NullSystem { job: Job(Some(Arc::new(move || job(&fs, &reg)))), drives, ..Default::default() });
+            let sys = Arc::new(NullSystem { job: Job(Some(Arc::new(move || job(&fs, &reg)))), ..disks(&[("C:", 1), ("D:", 2)]) });
             *self.sys.lock().unwrap() = sys.clone();
             Engine::new(Platform { reg: self.reg.clone(), fs: self.fs.clone(), sys, env: Arc::new(dirs.env_map()), dirs, demo: false })
         }
@@ -519,13 +609,26 @@ mod tests {
         /// Pasan unos días sin abrir Raíz.
         fn ages(&self) {
             for (i, net) in self.fs.list_dir(r"C:\ProgramData\Raiz\red").into_iter().enumerate() {
-                self.fs.rename(&net.path, &format!(r"C:\ProgramData\Raiz\red\20260101-10101{i}-000-7")).unwrap();
+                let old = format!("20260101-10101{i}-000-7");
+                self.fs.rename(&net.path, &format!(r"C:\ProgramData\Raiz\red\{old}")).unwrap();
+                let _ = self.fs.rename(&format!(r"{BOX}\{}", net.name), &format!(r"{BOX}\{old}"));
             }
         }
 
         fn text(&self, path: &str) -> Option<String> {
             self.fs.read_file(path, 999).map(|d| String::from_utf8(d).unwrap())
         }
+    }
+
+    /// Un Windows con esos discos fijos, cada uno con su número de serie.
+    fn disks(all: &[(&str, u32)]) -> NullSystem {
+        let drives = all.iter().map(|(d, _)| Drive { root: format!(r"{d}\"), ..Default::default() }).collect();
+        NullSystem { drives, serials: all.iter().map(|(d, n)| (d.to_string(), *n)).collect(), ..Default::default() }
+    }
+
+    /// Este equipo otro día, con los discos que haya puestos.
+    fn later(e: &Engine, all: &[(&str, u32)]) -> Platform {
+        Platform { sys: Arc::new(disks(all)), ..e.p.clone() }
     }
 
     /// Lo que hace de verdad el de Notepad++ cuando no puede preguntar.
@@ -537,6 +640,12 @@ mod tests {
 
     fn nets(e: &Engine) -> usize {
         e.p.fs.list_dir(&base(&e.p).unwrap()).len()
+    }
+
+    /// Tal como está apuntada en el disco.
+    fn first_net(e: &Engine) -> Net {
+        let dir = e.p.fs.list_dir(&base(&e.p).unwrap()).remove(0).path;
+        Net { sheet: serde_json::from_slice(&e.p.fs.read_file(&winpath::join(&dir, SHEET), 1 << 20).unwrap()).unwrap(), dir }
     }
 
     /// Lo quita y mira lo que queda.
@@ -563,12 +672,10 @@ mod tests {
     /// En el disco de los juegos la red se pone en él: ni se copia al de Windows ni importa lo que ocupe.
     #[test]
     fn cada_disco_tiene_su_red() {
-        const BIG: &str = r"D:\Notepad++\backup\new 2@2026-12-26_101010";
-        const BOX: &str = r"D:\$Raiz";
         let pc = pc();
         pc.reg.set_value(Hive::LocalMachine, KEY, &RegValue::sz("InstallLocation", r"D:\Notepad++")).unwrap();
         pc.fs.add_file(r"D:\Notepad++\notepad++.exe", 1, SystemTime::now());
-        pc.fs.add_file(BIG, 9 << 30, SystemTime::now());
+        pc.fs.add_file(FAR, 9 << 30, SystemTime::now());
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let look = seen.clone();
         let e = pc.raiz(move |fs, _| {
@@ -578,54 +685,225 @@ mod tests {
             fs.remove_dir_all(DATA).unwrap();
         });
         quit(&e, true);
-        assert_eq!(pc.fs.stat(BIG).map(|f| f.size), Some(9 << 30));
+        assert_eq!(pc.fs.stat(FAR).map(|f| f.size), Some(9 << 30));
         assert!(pc.text(NOTE).is_some() && !pc.fs.exists(r"D:\Notepad++\notepad++.exe"));
         let seen = seen.lock().unwrap();
         assert!(seen[0].iter().all(|(_, big)| !big) && seen[1].iter().map(|(_, big)| *big).collect::<Vec<_>>() == [true], "{seen:?}");
-        assert!(nets(&e) == 0 && !pc.fs.exists(BOX) && *pc.fs.hidden.lock().unwrap() == [BOX]);
+        let hidden = pc.fs.hidden.lock().unwrap();
+        assert!(nets(&e) == 0 && !pc.fs.exists(BOX) && !hidden.is_empty() && hidden.iter().all(|d| d == BOX), "{hidden:?}");
     }
 
-    /// En exFAT no se sabe de quién es cada cosa: ahí no se guarda nada, se copia al de Windows.
-    #[test]
-    fn donde_no_hay_permisos_se_copia() {
-        const SAVE: &str = r"D:\Notepad++\backup\otra@2026-12-26_101010";
-        let pc = pc();
-        pc.reg.set_value(Hive::LocalMachine, KEY, &RegValue::sz("InstallLocation", r"D:\Notepad++")).unwrap();
-        pc.fs.add_file_bytes(SAVE, b"otra lista".to_vec(), SystemTime::now());
-        *pc.fs.foreign.lock().unwrap() = vec![r"D:\$Raiz".into()];
-        let e = pc.raiz(|fs, _| fs.remove_dir_all(r"D:\Notepad++").unwrap());
-        quit(&e, true);
-        assert_eq!((pc.text(SAVE).as_deref(), nets(&e), pc.fs.exists(r"D:\$Raiz")), (Some("otra lista"), 0, false));
+    /// Carpetas (o claves de `HKCU`) con cosas del usuario.
+    fn mine(places: &[&str]) -> Vec<Leftover> {
+        let target = |x: &str| if x.contains(':') { Target::Path { path: x.into(), is_dir: true } } else { Target::RegKey { hive: Hive::CurrentUser, path: x.into() } };
+        let item = |x: &&str| Leftover { id: 0, kind: LeftoverKind::Folder, target: target(x), confidence: Confidence::High, evidence: vec![], size: 0, user_data: true, personal: Some(Personal::Documents), selected: false, owner: None };
+        places.iter().map(item).collect()
     }
 
-    /// Se desenchufa ese disco con el desinstalador a medias, y se vuelve a enchufar otro día.
-    #[test]
-    fn la_red_espera_a_que_vuelva_su_disco() {
-        const SAVE: &str = r"D:\Notepad++\backup\otra@2026-12-26_101010";
+    /// Una red de hace días con una nota en cada disco: el desinstalador se lo llevó todo y Raíz se cerró. `exfat`: en
+    /// el otro disco no se sabe de quién es cada cosa. `known`: dice su número de serie.
+    fn two_disks(exfat: bool, known: bool) -> (Pc, Engine) {
         let pc = pc();
         pc.reg.set_value(Hive::LocalMachine, KEY, &RegValue::sz("InstallLocation", r"D:\Notepad++")).unwrap();
         pc.fs.add_file(r"D:\Notepad++\notepad++.exe", 1, SystemTime::now());
-        pc.fs.add_file_bytes(SAVE, b"otra lista".to_vec(), SystemTime::now());
-        let e = pc.raiz(|_, _| {});
+        pc.fs.add_file_bytes(FAR, b"otra lista".to_vec(), SystemTime::now());
+        pc.fs.rules.lock().unwrap().insert(winpath::norm(r"D:\Notepad++\backup"), "D:AI(A;;FA;;;S-1-15-3-7)".into());
+        if exfat {
+            *pc.fs.foreign.lock().unwrap() = vec![BOX.into()];
+        }
+        let mut e = pc.raiz(|_, _| {});
+        if !known {
+            let sys = Arc::new(NullSystem { serials: Vec::new(), ..disks(&[("C:", 1), ("D:", 2)]) });
+            *pc.sys.lock().unwrap() = sys.clone();
+            e.p.sys = sys;
+        }
         leave(&pc, &e);
+        assert_eq!(pc.fs.exists(BOX), !exfat && known, "si no, se copia al de Windows");
         pc.fs.remove_dir_all(r"D:\Notepad++").unwrap();
         pc.fs.remove_dir_all(DATA).unwrap();
         pc.ages();
-        let letter = |from, to| pc.fs.change_letter(from, to);
-        letter("D:", "X:");
-        // No está; o está y no deja mirar su red.
-        for away in [r"D:\", r"D:\", r"D:\$Raiz"] {
-            *pc.fs.unknown.lock().unwrap() = vec![away.into()];
-            assert!(recover(&e.p).len() == 1 && pc.text(NOTE).is_some(), "lo de los demás discos no espera");
+        (pc, e)
+    }
+
+    /// Con ese disco quitado, lo de los demás no espera. Lo suyo vuelve con él, tenga la letra que tenga y sea el mismo o
+    /// uno nuevo al que se le ha pasado todo. Al que se haya quedado con su letra no le llega nada.
+    #[test]
+    fn la_red_sigue_a_su_disco() {
+        for (exfat, known, letter, serial) in [(false, true, "F:", 2), (false, true, "F:", 7), (false, false, "D:", 2), (true, true, "F:", 2), (true, false, "D:", 2)] {
+            let (pc, e) = two_disks(exfat, known);
+            pc.fs.change_letter("D:", "X:");
+            pc.fs.unknown.lock().unwrap().push(r"D:\".into());
+            let other = letter != "D:";
+            if other {
+                pc.fs.unknown.lock().unwrap().clear();
+                pc.fs.add_file(r"D:\otro.txt", 1, SystemTime::now());
+            }
+            let mut there = vec![("C:", 1)];
+            there.extend(other.then_some(("D:", 9)));
+            for _ in 0..2 {
+                assert_eq!((recover(&later(&e, &there)).len(), nets(&e)), (1, 1));
+                assert_eq!(pc.text(NOTE).as_deref(), Some("la lista de la compra"));
+            }
+            pc.fs.change_letter("X:", letter);
+            pc.fs.unknown.lock().unwrap().clear();
+            pc.fs.foreign.lock().unwrap().iter_mut().for_each(|d| *d = d.replace("D:", letter));
+            there.push((letter, serial));
+            assert!(recover(&later(&e, &there)).is_empty() && nets(&e) == 0);
+            assert_eq!(pc.text(&FAR.replace("D:", letter)).as_deref(), Some("otra lista"), "{exfat} {known} {letter} {serial}");
+            assert!(!pc.fs.exists(&BOX.replace("D:", letter)) && pc.fs.rules.lock().unwrap().contains_key(&winpath::norm(&format!(r"{letter}\Notepad++\backup"))));
+            assert!(!other || pc.fs.list_dir(r"D:\").len() == 1, "ese disco es otro");
         }
-        letter("X:", "D:");
-        pc.fs.unknown.lock().unwrap().clear();
-        // Alguien ha puesto otra en su lugar: de esa no se devuelve nada.
-        *pc.fs.foreign.lock().unwrap() = vec![r"D:\$Raiz".into()];
-        assert!(recover(&e.p).len() == 1 && pc.text(SAVE).is_none());
+    }
+
+    /// Lo que no se deja leer, o la carpeta que otro ha puesto en su lugar, no es que no esté: se espera.
+    #[test]
+    fn lo_que_no_se_ve_se_espera() {
+        let (pc, e) = two_disks(false, true);
+        let red = winpath::join(&base(&e.p).unwrap(), "20260101-101010-000-7");
+        let at = |text: &str| pc.fs.list_dir(&red).into_iter().map(|f| f.path).find(|x| pc.text(x).as_deref() == Some(text)).unwrap();
+        let copy = at("la lista de la compra");
+        *pc.fs.foreign.lock().unwrap() = vec![BOX.into()];
+        // Windows aún la está borrando: no se sabe si hará falta, ni ella ni lo que la acompaña.
+        *pc.fs.unknown.lock().unwrap() = vec![NOTE.into()];
+        assert!(recover(&e.p).len() == 1 && !pc.fs.exists(DATA));
+        // Ni se aparta la de ese otro para guardar allí lo de otro programa: tiene esto dentro.
+        pc.fs.add_file(r"D:\Juegos\Foo\Saves\1.sav", 9, SystemTime::now());
+        let foo = cast(&e.p, "", &mine(&[r"D:\Juegos\Foo\Saves"]), &[], false).unwrap().unwrap();
+        foo.remove(&e.p, &foo.letters(&e.p));
+        assert_eq!(pc.fs.list_dir(r"D:\").iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["$Raiz", "Juegos"]);
+        pc.fs.rename(&copy, r"C:\aparte").unwrap();
+        *pc.fs.unknown.lock().unwrap() = vec![copy.clone()];
+        assert!(recover(&e.p).len() == 1 && pc.text(NOTE).is_none() && pc.text(FAR).is_none());
         pc.fs.foreign.lock().unwrap().clear();
-        assert!(recover(&e.p).is_empty());
-        assert_eq!((pc.text(SAVE).as_deref(), nets(&e), pc.fs.exists(r"D:\$Raiz")), (Some("otra lista"), 0, false));
+        assert!(recover(&e.p).len() == 1 && pc.text(NOTE).is_none());
+        assert_eq!(pc.text(FAR).as_deref(), Some("otra lista"), "seguía en su sitio");
+        pc.fs.rename(r"C:\aparte", &copy).unwrap();
+        pc.fs.unknown.lock().unwrap().clear();
+        assert!(recover(&e.p).is_empty() && nets(&e) == 0 && !pc.fs.exists(BOX));
+        assert_eq!(pc.text(NOTE).as_deref(), Some("la lista de la compra"));
+        assert_eq!(pc.text(&format!(r"{DATA}\session.xml")).as_deref(), Some("<nota/>"));
+    }
+
+    /// Lo que cuenta es lo del usuario: si solo falla algo que lo acompaña, se ha acabado.
+    #[test]
+    fn lo_que_la_acompana_no_la_retiene() {
+        let (pc, e) = two_disks(false, true);
+        let red = pc.fs.list_dir(&base(&e.p).unwrap()).remove(0).path;
+        let copy = pc.fs.list_dir(&red).into_iter().map(|f| f.path).find(|x| pc.text(x).as_deref() == Some("<nota/>")).unwrap();
+        pc.fs.rename(&copy, r"C:\aparte").unwrap();
+        pc.fs.unknown.lock().unwrap().push(copy);
+        assert!(recover(&e.p).is_empty() && nets(&e) == 0);
+        assert!(pc.text(NOTE).is_some() && pc.text(FAR).is_some() && !pc.fs.exists(&format!(r"{DATA}\session.xml")));
+    }
+
+    /// Dos redes de lo mismo en un disco al que le han cambiado la letra. La copia de la última no se deja leer: no vuelve
+    /// la vieja en su lugar.
+    #[test]
+    fn con_otra_letra_tambien_vuelve_la_ultima() {
+        let (pc, far) = (pc(), FAR.replace("D:", "F:"));
+        let e = pc.raiz(|_, _| {});
+        for text in ["vieja", "última"] {
+            let _ = pc.fs.remove_file(FAR);
+            pc.fs.add_file_bytes(FAR, text.as_bytes().to_vec(), SystemTime::now());
+            cast(&e.p, "", &mine(&[r"D:\Notepad++"]), &[], false).unwrap().unwrap();
+        }
+        pc.fs.remove_dir_all(r"D:\Notepad++").unwrap();
+        pc.ages();
+        pc.fs.change_letter("D:", "F:");
+        let p = later(&e, &[("C:", 1), ("F:", 2)]);
+        let copy = pc.fs.list_dir(r"F:\$Raiz\20260101-101011-000-7").remove(0).path;
+        pc.fs.rename(&copy, r"F:\aparte").unwrap();
+        *pc.fs.unknown.lock().unwrap() = vec![copy.clone()];
+        assert!(recover(&p).len() == 2 && pc.text(&far).is_none());
+        pc.fs.rename(r"F:\aparte", &copy).unwrap();
+        pc.fs.unknown.lock().unwrap().clear();
+        assert!(recover(&p).is_empty() && !pc.fs.exists(r"F:\$Raiz"));
+        assert_eq!(pc.text(&far).as_deref(), Some("última"));
+    }
+
+    /// Mientras algo no pueda volver, lo que ya ha vuelto es del usuario: si lo borra, borrado se queda.
+    #[test]
+    fn lo_que_se_borra_despues_no_resucita() {
+        const SITE: &str = r"Software\Martin Prikryl\WinSCP 2\Sessions\casa";
+        let (pc, far) = (pc(), r"D:\Juegos\Foo\Saves\1.sav");
+        pc.fs.add_file_bytes(far, b"nivel 9".to_vec(), SystemTime::now());
+        pc.reg.set_value(Hive::CurrentUser, SITE, &RegValue::sz("HostName", "example.com")).unwrap();
+        let e = pc.raiz(|_, _| {});
+        cast(&e.p, "", &mine(&[DATA, r"D:\Juegos\Foo\Saves", r"Software\Martin Prikryl"]), &[], false).unwrap().unwrap();
+        let wipe = || {
+            let _ = (pc.fs.remove_dir_all(DATA), pc.reg.delete_key_tree(Hive::CurrentUser, r"Software\Martin Prikryl"));
+        };
+        wipe();
+        pc.fs.remove_dir_all(r"D:\Juegos").unwrap();
+        pc.ages();
+        let mine = || (pc.fs.exists(NOTE), pc.fs.exists(&format!(r"{DATA}\session.xml")), pc.reg.key_exists(Hive::CurrentUser, SITE));
+        pc.fs.change_letter("D:", "X:");
+        let away = later(&e, &[("C:", 1)]);
+        assert_eq!((recover(&away).len(), mine()), (1, (true, true, true)));
+        wipe();
+        assert_eq!((recover(&away).len(), mine()), (1, (false, false, false)));
+        let left = pc.fs.list_dir(&pc.fs.list_dir(&base(&e.p).unwrap())[0].path);
+        assert_eq!(left.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), [SHEET], "y deja de ocupar");
+        pc.fs.change_letter("X:", "D:");
+        assert!(recover(&e.p).is_empty() && nets(&e) == 0 && !pc.fs.exists(BOX));
+        assert_eq!((pc.text(far).as_deref(), mine()), (Some("nivel 9"), (false, false, false)));
+    }
+
+    /// Al quitar una red sin devolver nada falta uno de sus discos: lo de los demás se va en el momento, y lo suyo cuando
+    /// se vuelva a poner.
+    #[test]
+    fn la_red_se_quita_de_los_discos_que_hay() {
+        let (pc, e) = two_disks(false, true);
+        pc.fs.change_letter("D:", "F:");
+        pc.fs.add_file(r"D:\otro.txt", 1, SystemTime::now());
+        let away = later(&e, &[("C:", 1), ("D:", 9)]);
+        let net = first_net(&e);
+        net.remove(&away, &net.letters(&away));
+        for _ in 0..2 {
+            assert_eq!(pc.fs.list_dir(&net.dir).iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), [SHEET]);
+            assert!(pc.fs.dir_size(r"F:\$Raiz") > 0 && pc.fs.list_dir(r"D:\").len() == 1);
+            assert!(recover(&away).is_empty());
+        }
+        assert!(recover(&later(&e, &[("C:", 1), ("D:", 9), ("F:", 2)])).is_empty() && nets(&e) == 0);
+        assert!(!pc.fs.exists(r"F:\$Raiz") && !pc.fs.exists(r"F:\Notepad++") && !pc.fs.exists(NOTE), "se había quitado a propósito");
+    }
+
+    /// Con otra letra también se olvida lo que se quita a propósito, y no lo que se quite del que tiene ahora la suya.
+    #[test]
+    fn con_otra_letra_se_olvida_lo_suyo() {
+        let (pc, e) = two_disks(false, true);
+        pc.fs.change_letter("D:", "F:");
+        let p = later(&e, &[("C:", 1), ("D:", 9), ("F:", 2)]);
+        let mut net = first_net(&e);
+        let gone = |path: &str| Target::Path { path: path.into(), is_dir: true };
+        assert!(!net.forget(&p, &[&gone(r"D:\Notepad++")]) && pc.fs.dir_size(r"F:\$Raiz") > 0);
+        assert!(!net.forget(&p, &[&gone(r"F:\Notepad++")]) && pc.fs.dir_size(r"F:\$Raiz") == 0);
+        assert!(first_net(&e).forget(&p, &[&gone(DATA)]) && nets(&e) == 0 && !pc.fs.exists(r"F:\$Raiz"));
+    }
+
+    /// En exFAT no se sabe de quién es cada cosa, y la que tiene otro con el nombre de la de Raíz no se usa: ahí no se
+    /// guarda nada, se copia al de Windows.
+    #[test]
+    fn donde_no_se_puede_se_copia() {
+        for taken in [false, true] {
+            let pc = pc();
+            pc.reg.set_value(Hive::LocalMachine, KEY, &RegValue::sz("InstallLocation", r"D:\Notepad++")).unwrap();
+            pc.fs.add_file_bytes(FAR, b"otra lista".to_vec(), SystemTime::now());
+            *pc.fs.foreign.lock().unwrap() = vec![BOX.into()];
+            if taken {
+                // No deja ver qué tiene dentro: podría ser lo de otra red, y apartarla sería perderlo.
+                pc.fs.add_file(&format!(r"{BOX}\suyo.txt"), 5, SystemTime::now());
+                pc.fs.unknown.lock().unwrap().push(BOX.into());
+            }
+            let e = pc.raiz(|fs, _| {
+                let hidden = std::mem::take(&mut *fs.unknown.lock().unwrap());
+                assert!(fs.list_dir(BOX).iter().all(|f| f.name == "suyo.txt") && fs.list_dir(r"D:\").len() <= 2);
+                *fs.unknown.lock().unwrap() = hidden;
+                fs.remove_dir_all(r"D:\Notepad++").unwrap();
+            });
+            quit(&e, true);
+            assert_eq!((pc.text(FAR).as_deref(), nets(&e), pc.fs.exists(BOX), pc.fs.exists(&format!(r"{BOX}\suyo.txt"))), (Some("otra lista"), 0, taken, taken));
+        }
     }
 
     /// Con sus ventanas, el desinstalador pregunta: manda lo que se le conteste.
@@ -749,12 +1027,12 @@ mod tests {
         // momento: su desinstalador puede seguir trabajando.
         pc.fs.create_dir_all(r"C:\ProgramData\Raiz\red\20261226-101010-000-7").unwrap();
         pc.fs.add_file(r"C:\ProgramData\Raiz\red\20261226-101010-000-9\red.json", 9, SystemTime::now());
-        let fresh = recover(&e.p);
+        let mut fresh = recover(&e.p);
         assert_eq!(pc.text(NOTE).as_deref(), Some("la lista de la compra"));
         assert!(fresh.len() == 1 && nets(&e) == 2, "la que no se entiende no se tira");
         pc.fs.remove_dir_all(r"C:\ProgramData\Raiz\red\20261226-101010-000-9").unwrap();
         pc.fs.remove_dir_all(DATA).unwrap();
-        fresh[0].pull(&e.p, true, &[]);
+        fresh.iter_mut().for_each(|net| drop(net.pull(&e.p, true, &[])));
         assert!(pc.fs.exists(NOTE) && nets(&e) == 0);
     }
 
