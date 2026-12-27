@@ -1,0 +1,20 @@
+//! Demo: dos programas que hace ocho días no estaban.
+
+use chrono::{Duration, Utc};
+
+use crate::platform::Platform;
+use crate::{inventory, news};
+
+/// Llegaron juntos: el conversor gratuito y lo que trajo consigo.
+const NEW: [&str; 2] = ["Free PDF Converter", "WinRAR"];
+
+/// Mira dos veces, como si Raíz se hubiera abierto antes y después de instalarlos.
+pub(super) fn add(p: Platform) -> Platform {
+    let mut all = inventory::programs(&p);
+    all.extend(inventory::store_programs(&p));
+    let before: Vec<_> = all.iter().filter(|q| !NEW.iter().any(|n| q.name.starts_with(n))).cloned().collect();
+    let then = Utc::now() - Duration::days(8);
+    news::check(&p, &before, then);
+    news::check(&p, &all, then);
+    p
+}

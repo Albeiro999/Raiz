@@ -355,6 +355,8 @@ pub enum Vigor {
     Days(Option<i64>),
     /// Programa roto: queda el tocón.
     Stump,
+    /// Acaba de aparecer en el equipo: un brote.
+    Sprout,
 }
 
 struct Look {
@@ -372,6 +374,7 @@ impl Vigor {
         let days = match self {
             Vigor::Days(d) => d.unwrap_or(45).max(0) as f32,
             Vigor::Stump => 400.0,
+            Vigor::Sprout => 0.0,
         };
         let known = matches!(self, Vigor::Days(Some(_)));
         // 0 hasta 45 días, 1 a los 150 (amarilla), 2 a los 180 o más (seca).
@@ -426,6 +429,9 @@ impl Plant {
         if self.vigor == Vigor::Stump {
             return stump(mesh, &mut rng, foot, self.height, grow, soil, feather);
         }
+        if self.vigor == Vigor::Sprout {
+            return seedling(mesh, &mut rng, foot, self.height, sway, grow, soil, feather);
+        }
         let h = self.height * k.size * (0.35 + 0.65 * ease_out(grow));
         let ctx = Pen { foot, h, sway, grow, k: &k, soil, feather };
         match rng.pick(8) {
@@ -472,6 +478,29 @@ impl Pen<'_> {
         // La luz viene de arriba a la izquierda.
         let (a, b) = if dir.x > 0.0 { (self.k.light, self.k.leaf) } else { (self.k.leaf, self.k.light) };
         leaf(mesh, at, dir, Leaf { len, width, bend, light: b, shade: a, blade: false }, self.feather);
+    }
+}
+
+/// El brote: un tallo corto y curvado con dos hojitas redondas en la punta.
+#[allow(clippy::too_many_arguments)]
+fn seedling(mesh: &mut Mesh, rng: &mut Rng, foot: Pos2, height: f32, sway: f32, grow: f32, soil: &Soil, feather: f32) {
+    let h = height * 0.48 * (0.35 + 0.65 * ease_out(grow));
+    let side = rng.sign();
+    let top = foot + vec2((side * 0.16 + sway * 0.22) * h, -h);
+    let mid = foot + vec2(-side * 0.22 * h, -h * 0.6);
+    let pts: Vec<Pos2> = (0..=10).map(|i| quad(foot, mid, top, i as f32 / 10.0)).collect();
+    ribbon(mesh, &pts, |i| lerp(2.1..=1.2, i as f32 / 10.0), |_| soil.stem.lerp_to_gamma(soil.leaf_light, 0.45), feather);
+    let g = local(grow, 1.0);
+    if g <= 0.05 {
+        return;
+    }
+    // Una algo mayor que la otra: así parece vivo y no un adorno.
+    for (s, size) in [(side, 1.0), (-side, 0.84)] {
+        let len = h * 0.60 * size * g;
+        let dir = rot(vec2(0.0, -1.0), s * 1.02 + sway * 0.2);
+        let angle = dir.y.atan2(dir.x);
+        disc(mesh, top + dir * (len * 0.52), vec2(len * 0.52, len * 0.34), angle, soil.leaf_light, soil.leaf_light.lerp_to_gamma(soil.leaf, 0.35), feather);
+        ribbon(mesh, &[top, top + dir * (len * 0.45), top + dir * (len * 0.78)], |i| 0.7 - 0.25 * i as f32, |_| soil.leaf, feather);
     }
 }
 
@@ -838,7 +867,7 @@ mod tests {
                 sound(&m);
                 assert!(m.vertices.len() < 12_000, "demasiados vértices: {}", m.vertices.len());
             }
-            for v in [Vigor::Days(None), Vigor::Days(Some(0)), Vigor::Days(Some(100)), Vigor::Days(Some(900)), Vigor::Days(Some(-5)), Vigor::Stump] {
+            for v in [Vigor::Days(None), Vigor::Days(Some(0)), Vigor::Days(Some(100)), Vigor::Days(Some(900)), Vigor::Days(Some(-5)), Vigor::Stump, Vigor::Sprout] {
                 for g in [0.0, 0.05, 0.5, 1.0] {
                     let mut m = Mesh::default();
                     Plant { seed, vigor: v, height: 70.0 }.paint(&mut m, pos2(0.0, 0.0), 0.3, g, &soil, 1.0);

@@ -80,17 +80,17 @@ const MAX_BYTES: usize = 16 << 20;
 static LOCK: Mutex<()> = Mutex::new(());
 
 /// Junto a la carpeta de la cuarentena, no dentro: vaciarla no se lleva el historial.
-fn dir(p: &Platform) -> Option<String> {
+pub(crate) fn dir(p: &Platform) -> Option<String> {
     if p.dirs.quarantine.is_empty() { None } else { winpath::parent(&p.dirs.quarantine) }
 }
 
 /// `InvalidData` = el archivo está, pero no se entiende.
-fn read(p: &Platform, path: &str) -> io::Result<Vec<HistoryEvent>> {
+pub(crate) fn read<T: serde::de::DeserializeOwned + Default>(p: &Platform, path: &str) -> io::Result<T> {
     match p.fs.read_file(path, MAX_BYTES) {
         Some(bytes) => serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
         None if p.fs.stat(path).is_some_and(|s| s.is_dir) => Err(io::Error::new(io::ErrorKind::InvalidData, "el historial es una carpeta")),
         None if p.fs.exists(path) => Err(io::Error::other("no se pudo leer el historial")),
-        None => Ok(Vec::new()),
+        None => Ok(T::default()),
     }
 }
 
@@ -161,7 +161,7 @@ pub fn add(p: &Platform, event: HistoryEvent) -> io::Result<()> {
     let dir = dir(p).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, crate::quarantine::NO_STORE))?;
     let path = winpath::join(&dir, FILE);
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut events = match read(p, &path) {
+    let mut events: Vec<HistoryEvent> = match read(p, &path) {
         Ok(v) => v,
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
             let aside = winpath::join(&dir, BROKEN);

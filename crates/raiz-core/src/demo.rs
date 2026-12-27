@@ -26,6 +26,7 @@ use crate::winpath;
 
 mod history;
 mod junk;
+mod news;
 mod orphans;
 mod startup;
 
@@ -1653,14 +1654,14 @@ pub fn demo_platform() -> Platform {
         used: fs.dir_size(&dirs.system_drive),
     };
 
-    Platform {
+    news::add(Platform {
         reg,
         fs,
         sys: Arc::new(sys),
         env: Arc::new(dirs.env_map().into_iter().collect::<HashMap<_, _>>()),
         dirs,
         demo: true,
-    }
+    })
 }
 
 #[cfg(test)]

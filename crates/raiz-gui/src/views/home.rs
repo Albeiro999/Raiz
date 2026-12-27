@@ -3,9 +3,10 @@
 //!
 //! En reposo no se repinta nada, y cada planta guarda su malla hasta que cambia de aspecto.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
+use chrono::{DateTime, Datelike, Local, Utc};
 use egui::epaint::Mesh;
 use egui::text::LayoutJob;
 use egui::Galley;
@@ -14,7 +15,7 @@ use raiz_core::model::Program;
 
 use crate::app::{IDLE_DAYS, Inventory, Page, RaizApp, plant_seed};
 use crate::garden::{Ground, Plant, Plot, Roots, Vigor, disc, sky};
-use crate::i18n::{Lang, fmt_ago, fmt_size};
+use crate::i18n::{Lang, fmt_ago, fmt_date, fmt_size};
 use crate::theme::{self, Palette, Soil};
 use crate::views::programs::Filter;
 use crate::{icons, kit, worker};
@@ -64,6 +65,8 @@ pub struct HomeState {
     slots: Vec<Slot>,
     /// Hay que volver a elegir qué plantas salen.
     choose: bool,
+    /// Los brotes que había al elegirlas: pueden llegar después que la lista.
+    news: HashMap<String, DateTime<Utc>>,
     plot: Plot,
 }
 
@@ -78,15 +81,18 @@ impl HomeState {
         self.choose = true;
     }
 
-    /// Los que más ocupan, con el más hondo en el centro, como los tubos de un órgano.
+    /// Los que más ocupan, con el más hondo en el centro, como los tubos de un órgano. A la
+    /// derecha, los brotes que no estén entre ellos.
     fn pick(&mut self, inv: &Inventory, n: usize, now: f64) {
         let mut all: Vec<(&Program, u64)> = inv.real().map(|p| (p, inv.size(p).unwrap_or(0))).collect();
         all.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.name.cmp(&b.0.name)));
-        all.truncate(n);
+        let (top, sprouts) = choose(all.into_iter().map(|(p, _)| p).collect(), &inv.news, n);
         let mut order = VecDeque::new();
-        for (i, (p, _)) in all.into_iter().enumerate() {
+        for (i, p) in top.into_iter().enumerate() {
             if i % 2 == 0 { order.push_back(p) } else { order.push_front(p) }
         }
+        order.extend(sprouts);
+        self.news.clone_from(&inv.news);
         let mut old = std::mem::take(&mut self.slots);
         let middle = order.len() as f64 / 2.0;
         self.slots = order
@@ -101,9 +107,79 @@ impl HomeState {
     }
 }
 
+/// (los mayores, los brotes aparte) para `n` sitios, a partir de todos por tamaño. A los brotes
+/// se les guardan hasta tres sitios, o uno si hay pocas columnas.
+fn choose<'a>(all: Vec<&'a Program>, news: &HashMap<String, DateTime<Utc>>, n: usize) -> (Vec<&'a Program>, Vec<&'a Program>) {
+    let max = if n <= 5 { 1 } else { 3 };
+    let mut apart = 0;
+    // Al guardar sitio a uno, otro brote puede quedarse fuera de los mayores: se cuenta otra vez.
+    loop {
+        let top = n.saturating_sub(apart).min(all.len());
+        let mut rest: Vec<&Program> = all[top..].iter().copied().filter(|p| news.contains_key(&p.id)).collect();
+        rest.sort_by(|a, b| news[&b.id].cmp(&news[&a.id]).then_with(|| a.name.cmp(&b.name)));
+        rest.truncate(max);
+        if rest.len() <= apart {
+            return (all[..top].to_vec(), rest);
+        }
+        apart = rest.len();
+    }
+}
+
+/// «hoy», «ayer» o «el 20 de diciembre».
+fn since_day(lang: Lang, when: DateTime<Utc>, now: DateTime<Utc>, after: bool) -> String {
+    const ES: [&str; 12] = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+    const EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let day = |t: DateTime<Utc>| t.with_timezone(&Local).date_naive();
+    let d = day(when);
+    let m = d.month0() as usize;
+    match (day(now) - d).num_days() {
+        ..=0 => lang.pick("hoy", "today").into(),
+        1 => lang.pick("ayer", "yesterday").into(),
+        // Sin el año, una fecha de hace casi un año parecería de ahora.
+        330.. => fmt_date(lang, d),
+        _ => {
+            // «desde el 20…» / «no estaba el 20…»; en inglés, «since December 20» / «on December 20».
+            let text = lang.pick(format!("el {} de {}", d.day(), ES[m]), format!("{} {}", EN[m], d.day()));
+            if after && lang == Lang::En { format!("on {text}") } else { text }
+        }
+    }
+}
+
+fn new_tip(lang: Lang, when: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    lang.fill("Nuevo: no estaba {}, la última vez que abriste Raíz.", "New: it was not there {}, the last time you opened Raíz.", &[&since_day(lang, when, now, true)])
+}
+
+/// El nombre sin la versión ni lo que va entre paréntesis al final: en una frase sobra.
+fn short_name(name: &str) -> &str {
+    let mut out = name.trim();
+    loop {
+        let cut = if out.ends_with(')') { out.rfind(" (") } else { out.rfind(' ').filter(|i| {
+            let w = out[i + 1..].trim_start_matches('v');
+            w.starts_with(|c: char| c.is_ascii_digit()) && w.contains('.') && w.chars().all(|c| c.is_ascii_digit() || c == '.')
+        }) };
+        match cut.map(|i| out[..i].trim_end()) {
+            Some(less) if !less.is_empty() => out = less,
+            _ => return out,
+        }
+    }
+}
+
+/// «2 programas nuevos desde ayer: A y B.» Como mucho `max` nombres.
+fn news_line(lang: Lang, names: &[&str], max: usize, since: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let count = lang.count(names.len(), ("programa nuevo", "programas nuevos"), ("new program", "new programs"));
+    let short: Vec<String> = names.iter().take(max).map(|n| kit::truncate_chars(short_name(n), 40)).collect();
+    let list = match short.split_last() {
+        _ if names.len() > max => lang.fill("{} y {} más", "{} and {} more", &[&short.join(", "), &(names.len() - max)]),
+        Some((last, rest)) if !rest.is_empty() => lang.fill("{} y {}", "{} and {}", &[&rest.join(", "), last]),
+        _ => short.concat(),
+    };
+    lang.fill("{} desde {}: {}.", "{} since {}: {}.", &[&count, &since_day(lang, since, now, false), &list])
+}
+
 enum Go {
     Program(String),
     Idle,
+    New,
     Page(Page),
 }
 
@@ -117,6 +193,10 @@ impl RaizApp {
             Some(Go::Idle) => {
                 self.page = Page::Programs;
                 self.list.show(Filter::Idle);
+            }
+            Some(Go::New) => {
+                self.page = Page::Programs;
+                self.list.show(Filter::New);
             }
             Some(Go::Page(p)) => self.page = p,
             None => {}
@@ -136,7 +216,7 @@ impl RaizApp {
         let surface = r.top() + (r.height() * 0.31).clamp(if low { 180.0 } else { 196.0 }, 320.0);
         let (left, right) = (r.left() + 84.0, r.right() - 26.0);
         let n = (((right - left) / COLUMN) as usize).clamp(4, 16);
-        if st.choose || (self.inv.loaded && st.slots.len() != n.min(self.inv.real().count())) {
+        if st.choose || st.news != self.inv.news || (self.inv.loaded && st.slots.len() != n.min(self.inv.real().count())) {
             st.pick(&self.inv, n, now);
         }
         let cols = st.slots.len().max(1);
@@ -150,7 +230,8 @@ impl RaizApp {
         let tall = faces.iter().map(|t| t.height(low)).fold(0.0, f32::max);
         let floor = r.bottom() - if low { 10.0 } else { 24.0 } - tall;
         // Lo que puede bajar la raíz más honda dejando sitio a su nombre.
-        let room = floor - 62.0 - surface - SEED;
+        let sprouting = st.slots.iter().any(|s| self.inv.news.contains_key(&s.id));
+        let room = floor - if sprouting { 76.0 } else { 62.0 } - surface - SEED;
         let deepest = st.slots.iter().filter_map(|s| self.inv.get(&s.id)).filter_map(|q| self.inv.size(q)).max().unwrap_or(0);
         // Antes una raíz corta que un nombre escondido detrás de las tarjetas.
         let k = (room / depth(deepest).max(300.0)).clamp(0.1, 1.7);
@@ -191,11 +272,13 @@ impl RaizApp {
             let size = self.inv.size(prog);
             let deep = glide(id.with(("hondo", &slot.id)), depth(size.unwrap_or(0)) * k);
             let foot = pos2(*x, ground.top(*x) + 2.0);
-            let hit = Rect::from_min_max(pos2(x - col / 2.0 + 2.0, foot.y - 78.0), pos2(x + col / 2.0 - 2.0, (foot.y + SEED + deep + 56.0).min(floor - 4.0)));
+            let hit = Rect::from_min_max(pos2(x - col / 2.0 + 2.0, foot.y - 78.0), pos2(x + col / 2.0 - 2.0, (foot.y + SEED + deep + if sprouting { 70.0 } else { 56.0 }).min(floor - 4.0)));
             let resp = ui.interact(hit, id.with(&slot.id), Sense::click());
             let size_text = size.map(|b| fmt_size(lang, b));
             let used = self.used_text(prog);
-            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{}, {}, {used}", prog.name, size_text.clone().unwrap_or_default())));
+            let new = self.inv.news.get(&prog.id).copied();
+            let mark = if new.is_some() { lang.pick(", nuevo", ", new") } else { "" };
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{}, {}, {used}{mark}", prog.name, size_text.clone().unwrap_or_default())));
             let t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() || resp.has_focus(), if still { 0.0 } else { 0.8 });
             let grow = if still { 1.0 } else { ((now - slot.born) / 1.3).clamp(0.0, 1.0) as f32 };
             if grow < 1.0 {
@@ -209,7 +292,8 @@ impl RaizApp {
                 grow,
                 sway: (t * std::f32::consts::PI * 3.0).sin() * (1.0 - t) * 0.55,
                 lit: t,
-                vigor: self.inv.vigor(prog),
+                // Uno roto sigue siendo un tocón, aunque sea nuevo.
+                vigor: if new.is_some() && !prog.is_broken { Vigor::Sprout } else { self.inv.vigor(prog) },
                 dark: p.dark,
                 feather: f,
             };
@@ -237,7 +321,8 @@ impl RaizApp {
             }
             let show = ((grow - 0.7) / 0.3).clamp(0.0, 1.0);
             if show > 0.0 {
-                name_under(ui, pos2(x, foot.y + SEED + deep + 7.0), col - 10.0, &prog.name, size.as_deref(), show, &s);
+                let new = self.inv.news.contains_key(&prog.id).then(|| lang.pick("nuevo", "new"));
+                name_under(ui, pos2(x, foot.y + SEED + deep + 7.0), col - 10.0, &prog.name, size.as_deref(), new, show, &s);
             }
         }
 
@@ -282,6 +367,9 @@ impl RaizApp {
             let text = self.lang.fill("{} el programa · {} lo que guarda", "{} the program · {} what it stores", &[&fmt_size(self.lang, own), &fmt_size(self.lang, data)]);
             ui.label(RichText::new(text).font(theme::body(13.5)).color(p.dim));
         }
+        if let Some(since) = self.inv.news.get(&prog.id) {
+            ui.label(RichText::new(new_tip(self.lang, *since, Utc::now())).font(theme::body(13.5)).color(p.text));
+        }
         if prog.is_broken {
             ui.label(RichText::new(self.lang.pick("Su desinstalador ya no existe.", "Its uninstaller is gone.")).font(theme::body(13.5)).color(p.warn));
         }
@@ -290,6 +378,10 @@ impl RaizApp {
     fn headline(&self, ui: &mut Ui, r: Rect, p: &Palette, go: &mut Option<Go>) {
         let lang = self.lang;
         let real = || self.inv.real();
+        // Los brotes, lo último primero.
+        let mut news: Vec<(&Program, DateTime<Utc>)> = real().filter_map(|q| Some((q, *self.inv.news.get(&q.id)?))).collect();
+        news.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.name.cmp(&b.0.name)));
+        let oldest = news.iter().map(|n| n.1).min().filter(|_| self.inv.loaded && !self.inv.measuring);
         let (title, sub) = if !self.inv.loaded {
             (lang.pick("Mirando tus programas…", "Looking at your programs…").to_string(), String::new())
         } else {
@@ -300,7 +392,17 @@ impl RaizApp {
                 lang.count(real().count(), ("programa instalado", "programas instalados"), ("program installed", "programs installed"))
             };
             let idle = real().filter(|q| self.inv.idle(q)).count();
-            let sub = if self.inv.measuring {
+            let sub = if let Some(since) = oldest {
+                let names: Vec<&str> = news.iter().map(|n| n.0.name.as_str()).collect();
+                let mut line = news_line(lang, &names, 3, since, Utc::now());
+                // Con poco alto, menos nombres antes que otra línea: empujaría el disco sobre las plantas.
+                for max in [2, 1] {
+                    if r.height() < LOW && kit::galley(ui.painter(), line.as_str(), theme::body(15.0), Color32::WHITE).size().x > r.width() - 56.0 {
+                        line = news_line(lang, &names, max, since, Utc::now());
+                    }
+                }
+                line
+            } else if self.inv.measuring {
                 lang.fill("Midiendo… {}\u{a0}%", "Measuring… {}%", &[&self.inv.progress()])
             } else if idle > 0 {
                 let who = lang.count(idle, ("lleva", "llevan"), ("has not", "have not"));
@@ -314,16 +416,31 @@ impl RaizApp {
         let beside = r.width() - 60.0 - 250.0;
         let fits = |text: &str, font, width: f32| kit::galley(&painter, text, font, p.text).size().x <= width;
         // Si no caben junto al disco, el disco pasa debajo y el titular tiene todo el ancho.
-        let below = !fits(&title, theme::display(33.0), beside) || !fits(&sub, theme::body(15.0), beside);
+        // La frase de los brotes es larga: puede ir en dos líneas sin bajar el disco.
+        let two = |text: &str| !kit::galley_rows(&painter, text, theme::body(15.0), p.text, beside, 2).elided;
+        let below = !fits(&title, theme::display(33.0), beside) || if oldest.is_some() { !two(&sub) } else { !fits(&sub, theme::body(15.0), beside) };
         let wide = if below { r.width() - 56.0 } else { beside };
         let size = if !below || fits(&title, theme::display(33.0), wide) { 33.0 } else { 27.0 };
         let g = kit::galley_rows(&painter, &title, theme::display(size), p.text, wide, 2);
         let big = Rect::from_min_size(pos2(r.left() + 30.0, r.top() + if below { 16.0 } else { 24.0 }), g.size());
         painter.galley(big.min, g, p.text);
-        let g = kit::galley_rows(&painter, &sub, theme::body(15.0), p.dim, wide, 2);
+        let g = kit::galley_rows(&painter, &sub, theme::body(15.0), p.dim, wide, if oldest.is_some() { 3 } else { 2 });
         let under = big.bottom() + 5.0 + g.size().y;
-        painter.galley(pos2(r.left() + 31.0, big.bottom() + 5.0), g, p.dim);
-        ui.interact(big, egui::Id::unique("titular"), Sense::hover()).widget_info(|| WidgetInfo::labeled(Role::Heading, true, format!("{title}. {sub}")));
+        let at = pos2(r.left() + 31.0, big.bottom() + 5.0);
+        // Con brotes, la frase es un enlace y se lee aparte del titular.
+        let heading = if oldest.is_some() { title.clone() } else { format!("{title}. {sub}") };
+        ui.interact(big, egui::Id::unique("titular"), Sense::hover()).widget_info(|| WidgetInfo::labeled(Role::Heading, true, &heading));
+        let mut brotes = None;
+        if oldest.is_some() { brotes = Some(g) } else { painter.galley(at, g, p.dim) }
+        // El tabulador sigue lo que se ve: con el disco al lado, que está más arriba, el enlace va detrás.
+        let mut new_link = |ui: &Ui, go: &mut Option<Go>| {
+            if brotes.take().is_some_and(|g| link(ui, egui::Id::unique("brotes"), at, g, &sub, p.dim, p)) {
+                *go = Some(Go::New);
+            }
+        };
+        if below || self.disk.is_none_or(|d| d.total == 0) {
+            new_link(ui, go);
+        }
 
         // Sitio en el disco, a la derecha.
         let Some(d) = self.disk.filter(|d| d.total > 0) else { return };
@@ -350,6 +467,7 @@ impl RaizApp {
         if resp.on_hover_text(lang.pick("Ver en qué se va tu disco", "See what fills your disk")).clicked() {
             *go = Some(Go::Page(Page::Disk));
         }
+        new_link(ui, go);
         let used = 1.0 - d.free as f32 / d.total as f32;
         kit::bar(&painter, bar, used, p.border, if used > 0.9 { p.danger } else { p.accent });
         let (count, bytes) = self.kept();
@@ -362,16 +480,7 @@ impl RaizApp {
             };
             let g = kit::galley(&painter, text.clone(), theme::body(13.5), calm);
             let at = if below { pos2(bar.right() + 18.0, y + 1.5) } else { pos2(x0, y + 42.0) };
-            let rect = Rect::from_min_size(at, g.size());
-            let resp = ui.interact(rect.expand(4.0), egui::Id::unique("guardado"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, &text));
-            let c = if resp.hovered() || resp.has_focus() { p.text } else { calm };
-            painter.galley_with_override_text_color(rect.min, g, c);
-            painter.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, c.gamma_multiply(0.5)));
-            if resp.has_focus() {
-                painter.rect_stroke(rect.expand(4.0), 6, Stroke::new(2.0, p.info), StrokeKind::Outside);
-            }
-            if resp.clicked() {
+            if link(ui, egui::Id::unique("guardado"), at, g, &text, calm, p) {
                 *go = Some(Go::Page(Page::History));
             }
         }
@@ -424,6 +533,23 @@ struct Finding {
     go: Go,
 }
 
+/// Una frase subrayada que lleva a otro sitio. Devuelve si se ha pulsado.
+fn link(ui: &Ui, id: egui::Id, at: egui::Pos2, g: Arc<Galley>, text: &str, calm: Color32, p: &Palette) -> bool {
+    let rect = Rect::from_min_size(at, g.size());
+    let resp = ui.interact(rect.expand(4.0), id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, text));
+    let c = if resp.hovered() || resp.has_focus() { p.text } else { calm };
+    for row in &g.rows {
+        let line = row.rect().translate(at.to_vec2());
+        ui.painter().hline(line.x_range(), line.bottom(), Stroke::new(1.0, c.gamma_multiply(0.5)));
+    }
+    ui.painter().galley_with_override_text_color(at, g, c);
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect.expand(4.0), 6, Stroke::new(2.0, p.info), StrokeKind::Outside);
+    }
+    resp.clicked()
+}
+
 pub(super) fn draw(seed: u64, d: &Pose, s: &Soil, p: &Palette) -> Mesh {
     let mut m = Mesh::default();
     let warm = |c: Color32| c.lerp_to_gamma(p.accent.lerp_to_gamma(s.tip, 0.5), 0.45 * d.lit);
@@ -433,8 +559,9 @@ pub(super) fn draw(seed: u64, d: &Pose, s: &Soil, p: &Palette) -> Mesh {
     m
 }
 
-/// Nombre (hasta dos líneas) y tamaño, centrados bajo la punta de la raíz.
-fn name_under(ui: &Ui, top: egui::Pos2, width: f32, name: &str, size: Option<&str>, alpha: f32, s: &Soil) {
+/// Nombre (hasta dos líneas), tamaño y, si lo es, «nuevo», centrados bajo la punta de la raíz.
+#[allow(clippy::too_many_arguments)]
+fn name_under(ui: &Ui, top: egui::Pos2, width: f32, name: &str, size: Option<&str>, new: Option<&str>, alpha: f32, s: &Soil) {
     let mut job = LayoutJob::simple(kit::truncate_chars(name, 60), theme::strong(12.5), s.text, width);
     job.wrap.max_rows = 2;
     job.halign = Align::Center;
@@ -448,6 +575,10 @@ fn name_under(ui: &Ui, top: egui::Pos2, width: f32, name: &str, size: Option<&st
     ui.painter().add(egui::epaint::TextShape::new(top, g, s.text).with_opacity_factor(alpha));
     if let Some(size) = size {
         ui.painter().text(top + vec2(0.0, h + 1.0), Align2::CENTER_TOP, size, theme::body(12.0), s.dim.gamma_multiply(alpha));
+    }
+    if let Some(new) = new {
+        let y = h + if size.is_some() { 15.0 } else { 1.0 };
+        ui.painter().text(top + vec2(0.0, y), Align2::CENTER_TOP, new, theme::strong(12.0), s.leaf_light.lerp_to_gamma(s.text, 0.25).gamma_multiply(alpha));
     }
 }
 
@@ -541,6 +672,43 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn los_brotes_tienen_su_sitio_a_la_derecha() {
+        let all: Vec<Program> = (0..12).map(|i| Program { id: i.to_string(), name: format!("P{i:02}"), ..Program::default() }).collect();
+        let at = |d: i64| DateTime::<Utc>::default() + chrono::Duration::days(d);
+        let pick = |new: &[(usize, i64)], n: usize| {
+            let news: HashMap<String, DateTime<Utc>> = new.iter().map(|(i, d)| (i.to_string(), at(*d))).collect();
+            let (top, apart) = choose(all.iter().collect(), &news, n);
+            let ids = |v: Vec<&Program>| v.iter().map(|p| p.id.parse::<usize>().unwrap()).collect::<Vec<_>>();
+            (ids(top), ids(apart))
+        };
+        assert_eq!(pick(&[], 6), ((0..6).collect(), vec![]));
+        // Entre los mayores no se repite; fuera, los más recientes primero y hasta tres.
+        assert_eq!(pick(&[(1, 1), (7, 1), (8, 3), (9, 2), (10, 0)], 6), ((0..3).collect(), vec![8, 9, 7]));
+        // El que se queda fuera al hacer sitio también cuenta.
+        assert_eq!(pick(&[(5, 1), (9, 2)], 6), ((0..4).collect(), vec![9, 5]));
+        // Con pocas columnas, solo uno.
+        assert_eq!(pick(&[(8, 1), (9, 2)], 5), ((0..4).collect(), vec![9]));
+    }
+
+    #[test]
+    fn la_frase_de_los_brotes() {
+        let now = Local::now().with_timezone(&Utc);
+        let days = |n| now - chrono::Duration::days(n);
+        assert_eq!(news_line(Lang::Es, &["A"], 3, days(0), now), "1 programa nuevo desde hoy: A.");
+        assert_eq!(news_line(Lang::En, &["A", "B"], 3, days(1), now), "2 new programs since yesterday: A and B.");
+        assert_eq!(news_line(Lang::Es, &["A", "B", "C"], 3, days(1), now), "3 programas nuevos desde ayer: A, B y C.");
+        assert!(news_line(Lang::Es, &["A", "B", "C", "D", "E", "F", "G"], 3, days(1), now).ends_with("A, B, C y 4 más."));
+        assert_eq!(news_line(Lang::Es, &["A", "B", "C"], 1, days(1), now), "3 programas nuevos desde ayer: A y 2 más.");
+        for (long, short) in [("WinRAR 7.01 (64-bit)", "WinRAR"), ("Free PDF Converter 3.2", "Free PDF Converter"), ("Mozilla Firefox (x64 es-ES)", "Mozilla Firefox"), ("Portal 2", "Portal 2"), ("2048", "2048"), ("(x64)", "(x64)")] {
+            assert_eq!(short_name(long), short);
+        }
+        let when = "2026-12-20T12:00:00Z".parse().unwrap();
+        let later = "2026-12-27T12:00:00Z".parse().unwrap();
+        assert_eq!(new_tip(Lang::Es, when, later), "Nuevo: no estaba el 20 de diciembre, la última vez que abriste Raíz.");
+        assert_eq!(new_tip(Lang::En, when, later), "New: it was not there on December 20, the last time you opened Raíz.");
     }
 
     #[test]
