@@ -317,6 +317,7 @@ const REASONS: &[(&str, &str)] = &[
     ("Windows no contestó a tiempo", "Windows did not answer in time"),
     ("Windows no ha guardado el cambio", "Windows did not save the change"),
     ("Windows no devolvió el proceso", "Windows did not return the process"),
+    ("este Windows no deja vaciar las copias de actualizaciones", "this Windows cannot empty the update copies"),
     ("Windows no pudo vaciar la papelera ", "Windows could not empty the Recycle Bin "),
     ("Raíz se ejecuta con otra cuenta de Windows: la papelera que vería no es la de quien mira la pantalla", "Raíz runs with another Windows account: the Recycle Bin it would see is not the one of whoever is looking at the screen"),
     ("ya no está: quizá lo quitó el propio programa", "it is gone: the program itself may have removed it"),

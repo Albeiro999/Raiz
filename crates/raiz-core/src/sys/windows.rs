@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, FALSE, GetLastError, HANDLE, HWND, INVALID_HANDLE_VALUE, POINT, WAIT_OBJECT_0,
+    CloseHandle, ERROR_NO_MORE_FILES, FALSE, GetLastError, HANDLE, HWND, INVALID_HANDLE_VALUE, POINT, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
@@ -25,7 +25,12 @@ use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_Q
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT, FindClose, FindFirstFileW, GetShortPathNameW, GetVolumeInformationW,
     MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW, WIN32_FIND_DATAW,
+    CreateFileW, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_FLAG_BACKUP_SEMANTICS, FILE_FULL_DIR_INFO, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FileFullDirectoryInfo, GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetDriveTypeW,
+    GetFileInformationByHandleEx, GetLogicalDrives, OPEN_EXISTING,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThreadErrorMode};
+use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -63,8 +68,8 @@ use winreg::RegValue as RawRegValue;
 use winreg::enums::*;
 
 use super::{guard, session, shell};
-use crate::model::{DiskSpace, FileInfo, Hive, IconImage, ProcessInfo, RecycleBin, StoreApp};
-use crate::platform::{FileSystem, FsEntry, KnownDirs, Platform, RegValue, Registry, RestorePoint, System, point_made};
+use crate::model::{DiskSpace, Drive, FileInfo, Hive, IconImage, ProcessInfo, RecycleBin, StoreApp};
+use crate::platform::{FileSystem, FsEntry, KnownDirs, Platform, RegValue, Registry, RestorePoint, System, Weighed, point_made};
 use crate::wait::{self, Running, UninstallWait, WaitCtx, WaitKind};
 use crate::winpath;
 
@@ -404,34 +409,101 @@ impl FileSystem for WinFs {
         (real.as_bytes().get(1..3) == Some(b":\\")).then_some(real)
     }
 
+    // `list_dir` llama enlace a todo punto de reanálisis, y así nada de eso se toca. Para medir basta
+    // con no salirse: las carpetas de OneDrive también lo son y no llevan a otro sitio.
+    fn weigh_dir(&self, path: &str) -> io::Result<Vec<Weighed>> {
+        let dir = trim_trailing_sep(path);
+        let w = to_wide(guard::exact(dir));
+        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        // SAFETY: `w` termina en NUL; sin atributos de seguridad ni plantilla.
+        let h = unsafe { CreateFileW(w.as_ptr(), FILE_LIST_DIRECTORY, share, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, std::ptr::null_mut()) };
+        let h = Handle::new(h).ok_or_else(last_error)?;
+        // En `u64`: los registros piden empezar en múltiplos de 8.
+        let mut buf = vec![0u64; 8192];
+        let mut out = Vec::new();
+        loop {
+            // SAFETY: `buf` está alineado a 8 bytes y se da su tamaño en bytes.
+            let ok = unsafe { GetFileInformationByHandleEx(h.0, FileFullDirectoryInfo, buf.as_mut_ptr().cast(), size_of_val(buf.as_slice()) as u32) };
+            if ok == 0 {
+                let e = last_error();
+                return if e.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) { Ok(out) } else { Err(e) };
+            }
+            let mut at = 0usize;
+            loop {
+                // SAFETY: Windows deja en `buf` registros seguidos y alineados; `NextEntryOffset`
+                // lleva al siguiente y el nombre va dentro de cada uno, con su longitud en bytes
+                // y sin NUL.
+                let (e, name) = unsafe {
+                    let p = buf.as_ptr().cast::<u8>().add(at).cast::<FILE_FULL_DIR_INFO>();
+                    let name = std::slice::from_raw_parts((&raw const (*p).FileName).cast::<u16>(), (*p).FileNameLength as usize / 2);
+                    (&*p, String::from_utf16_lossy(name))
+                };
+                if name != "." && name != ".." {
+                    let is_dir = e.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+                    // En un punto de reanálisis, `EaSize` trae su etiqueta.
+                    let tag = if e.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 { e.EaSize } else { 0 };
+                    // Listar lo que hay que traer de la nube lo bajaría: no se entra.
+                    let away = e.FileAttributes & FILE_ATTRIBUTE_RECALL_ON_OPEN != 0;
+                    let is_link = tag & NAME_SURROGATE != 0 || (is_dir && away);
+                    let size = u64::try_from(e.EndOfFile).unwrap_or(0);
+                    let bytes = if is_dir || is_link || away || e.FileAttributes & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS != 0 {
+                        0
+                    } else if e.AllocationSize == 0 && size > 0 {
+                        compressed_size(&join_win(dir, &name)).unwrap_or(size)
+                    } else {
+                        u64::try_from(e.AllocationSize).unwrap_or(0)
+                    };
+                    out.push(Weighed { name, is_dir, is_link, bytes });
+                }
+                if e.NextEntryOffset == 0 {
+                    break;
+                }
+                at += e.NextEntryOffset as usize;
+            }
+        }
+    }
+
     fn dir_size(&self, path: &str) -> u64 {
         let root = trim_trailing_sep(path);
         let Ok(md) = std::fs::symlink_metadata(guard::exact(root)) else { return 0 };
-        if md.file_attributes() & FILE_ATTRIBUTE_DIRECTORY == 0 {
-            return md.len();
-        }
-        if md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        // `is_symlink` mira la etiqueta: solo uniones y enlaces.
+        if md.file_type().is_symlink() {
             return 0;
         }
+        if md.file_attributes() & FILE_ATTRIBUTE_DIRECTORY == 0 {
+            let remote = md.file_attributes() & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS != 0;
+            return if remote { 0 } else { compressed_size(root).unwrap_or(md.len()) };
+        }
         let mut total = 0u64;
-        let mut stack = vec![guard::exact(root)];
-        while let Some(dir) = stack.pop() {
-            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-            for e in rd.filter_map(Result::ok) {
-                let Ok(md) = e.metadata() else { continue };
-                let attrs = md.file_attributes();
-                if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                    continue;
-                }
-                if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
-                    stack.push(e.path());
-                } else if attrs & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS == 0 {
-                    total += md.len();
+        let mut stack = vec![(root.to_string(), 0usize)];
+        while let Some((dir, depth)) = stack.pop() {
+            let Ok(list) = self.weigh_dir(&dir) else { continue };
+            for e in list.into_iter().filter(|e| !e.is_link) {
+                if !e.is_dir {
+                    total = total.saturating_add(e.bytes);
+                } else if depth < 64 {
+                    stack.push((join_win(&dir, &e.name), depth + 1));
                 }
             }
         }
         total
     }
+}
+
+/// El bit de las etiquetas que son otro nombre de otro sitio: uniones y enlaces simbólicos.
+const NAME_SURROGATE: u32 = 0x2000_0000;
+
+/// Lo que ocupa un archivo comprimido o disperso. `None` si Windows no lo dice.
+fn compressed_size(path: &str) -> Option<u64> {
+    let w = to_wide(guard::exact(path));
+    let mut high = 0u32;
+    // SAFETY: `w` termina en NUL; `high` es local.
+    let low = unsafe { GetCompressedFileSizeW(w.as_ptr(), &mut high) };
+    // Con todos los bits puestos puede ser un tamaño de verdad: lo dice el último error.
+    if low == u32::MAX && last_error().raw_os_error() != Some(0) {
+        return None;
+    }
+    Some(u64::from(high) << 32 | u64::from(low))
 }
 
 /// Nombre real (mayúsculas del disco) del último componente.
@@ -704,6 +776,50 @@ fn powershell_do(script: &str, arg: &str) -> io::Result<()> {
     let script = format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; $ErrorActionPreference='Stop'; try {{ {script} }} catch {{ $_.Exception.Message; exit 1 }}");
     check_output(powershell(&script, arg)?, |b| String::from_utf8_lossy(b).into_owned())
 }
+
+// -- Discos
+
+/// Un disco fijo con lo que dice de sí. `None` si no responde.
+fn drive_at(root: String) -> Option<Drive> {
+    let w = to_wide(&root);
+    // SAFETY: `w` termina en NUL.
+    if unsafe { GetDriveTypeW(w.as_ptr()) } != DRIVE_FIXED {
+        return None;
+    }
+    let mut label = [0u16; 261];
+    // SAFETY: `w` termina en NUL; `label` tiene la capacidad indicada; lo demás no se pide.
+    let ok = unsafe { GetVolumeInformationW(w.as_ptr(), label.as_mut_ptr(), label.len() as u32, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) };
+    if ok == 0 {
+        return None;
+    }
+    let (mut total, mut free) = (0u64, 0u64);
+    // SAFETY: `w` termina en NUL; los destinos son locales. El libre es el del disco, no el de la cuota.
+    if unsafe { GetDiskFreeSpaceExW(w.as_ptr(), std::ptr::null_mut(), &mut total, &mut free) } == 0 {
+        return None;
+    }
+    Some(Drive { root, label: from_wide(&label), total, free: free.min(total) })
+}
+
+/// Un número que da PowerShell, con el mismo tiempo máximo que la lista de puntos de restauración.
+fn ps_number(script: &'static str, arg: String) -> Option<u64> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let script = format!("$ErrorActionPreference='Stop'; $WarningPreference='SilentlyContinue'; {script}");
+        drop(tx.send(ps_json(&script, &arg)));
+    });
+    rx.recv_timeout(Duration::from_secs(45)).ok().flatten()?.as_u64()
+}
+
+/// Lo que ocupan en la unidad de `$env:RAIZ_ARG` las copias de restauración: las que se guardan en ella.
+const SHADOW_SIZE: &str = "$v = (Get-CimInstance Win32_Volume | Where-Object { $_.DriveLetter -eq $env:RAIZ_ARG }).DeviceID; \
+    $s = @(Get-CimInstance Win32_ShadowStorage | Where-Object { $_.DiffVolume.DeviceID -eq $v }); \
+    if ($v -and $s) { [long]($s | Measure-Object AllocatedSpace -Sum).Sum }";
+
+/// Lo que guarda la Optimización de distribución. `Get-DeliveryOptimizationStatus` solo cuenta lo que
+/// está en marcha.
+const DELIVERY_SIZE: &str = "$n = (Get-DeliveryOptimizationPerfSnap).CacheSizeBytes; if ($null -ne $n) { [long]$n }";
+
+const NO_DELIVERY: &str = "este Windows no deja vaciar las copias de actualizaciones";
 
 // -- Servicios
 
@@ -1369,6 +1485,34 @@ impl System for WinSystem {
         session::user_sid()
     }
 
+    fn drives(&self) -> Vec<Drive> {
+        let mut old = 0;
+        // SAFETY: cambia el modo de este hilo para que un disco roto no abra una ventana; `old` es local.
+        unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mut old) };
+        // SAFETY: GetLogicalDrives no tiene precondiciones.
+        let mask = unsafe { GetLogicalDrives() };
+        let mut out: Vec<Drive> = (0..26u8).filter(|i| mask & (1 << i) != 0).filter_map(|i| drive_at(format!(r"{}:\", char::from(b'A' + i)))).collect();
+        // SAFETY: deja el modo como estaba; no pide el anterior.
+        unsafe { SetThreadErrorMode(old, std::ptr::null_mut()) };
+        let windows = format!(r"{}\", env_var("SystemDrive").unwrap_or_else(|| "C:".into()));
+        out.sort_by_key(|d| !d.root.eq_ignore_ascii_case(&windows));
+        out
+    }
+
+    fn restore_points_size(&self, drive: &str) -> Option<u64> {
+        let letter = drive.trim_end_matches('\\');
+        let valid = letter.len() == 2 && letter.ends_with(':') && letter.starts_with(|c: char| c.is_ascii_alphabetic());
+        valid.then(|| ps_number(SHADOW_SIZE, letter.to_string()))?
+    }
+
+    fn delivery_cache(&self) -> Option<u64> {
+        ps_number(DELIVERY_SIZE, String::new())
+    }
+
+    fn clear_delivery_cache(&self) -> io::Result<()> {
+        powershell_do("if (-not (Get-Command Delete-DeliveryOptimizationCache -ErrorAction SilentlyContinue)) { throw $env:RAIZ_ARG }; Delete-DeliveryOptimizationCache -Force", NO_DELIVERY)
+    }
+
     fn file_info(&self, path: &str) -> Option<FileInfo> {
         shell::file_info(path)
     }
@@ -1681,7 +1825,8 @@ mod tests {
         assert!(fs.stat(&sub).unwrap().is_dir);
         assert!(fs.stat(&format!(r"{root}\nope")).is_none());
 
-        assert_eq!(fs.dir_size(&root), 15);
+        // Lo que ocupa en el disco: entre los 15 bytes y un grupo de 4 KB por archivo.
+        assert!((15..=8192).contains(&fs.dir_size(&root)));
         assert_eq!(fs.read_file(&format!(r"{sub}\File.TXT"), 3).unwrap(), b"hel");
 
         fs.rename(&sub, &format!(r"{root}\Moved")).unwrap();
@@ -1694,6 +1839,122 @@ mod tests {
         fs.remove_file(&format!(r"{root}\b.bin")).unwrap();
         fs.remove_dir(&root).unwrap();
         assert!(!fs.exists(&root));
+    }
+
+    fn run(program: &str, args: &[&str]) -> bool {
+        run_hidden(program, args).is_ok_and(|o| o.status.success())
+    }
+
+    /// El nombre largo de una carpeta temporal: el corto confunde a `compact` y a `fsutil`.
+    fn temp() -> (tempfile::TempDir, String) {
+        let t = tempfile::tempdir().unwrap();
+        let root = WinFs.long_path(&t.path().to_string_lossy()).unwrap();
+        (t, root)
+    }
+
+    fn weighed(dir: &str, name: &str) -> Weighed {
+        WinFs.weigh_dir(dir).unwrap().into_iter().find(|e| e.name == name).unwrap_or_else(|| panic!("falta {name}"))
+    }
+
+    #[test]
+    fn pesa_lo_que_ocupa_un_archivo_disperso() {
+        use std::io::Write;
+        let (_t, root) = temp();
+        let file = format!(r"{root}\hueco.bin");
+        let mut f = std::fs::File::create(&file).unwrap();
+        // Sin `fsutil` (Wine) no hay nada que probar. Hay que marcarlo antes de estirarlo.
+        if !run(&system_exe("fsutil.exe"), &["sparse", "setflag", &file]) {
+            return;
+        }
+        f.write_all(&[7u8; 65536]).unwrap();
+        f.set_len(100_000_000).unwrap();
+        drop(f);
+        let e = weighed(&root, "hueco.bin");
+        assert!(e.bytes > 0 && e.bytes < 1_000_000, "{e:?}");
+        assert!(WinFs.dir_size(&root) < 1_000_000);
+        assert!(WinFs.dir_size(&file) < 1_000_000);
+    }
+
+    #[test]
+    fn pesa_lo_comprimido() {
+        let (_t, root) = temp();
+        let (ntfs, lzx) = (format!(r"{root}\ntfs.bin"), format!(r"{root}\lzx.bin"));
+        std::fs::write(&ntfs, vec![0u8; 4_000_000]).unwrap();
+        std::fs::write(&lzx, vec![1u8; 4_000_000]).unwrap();
+        let compact = system_exe("compact.exe");
+        if run(&compact, &["/c", &ntfs]) {
+            let e = weighed(&root, "ntfs.bin");
+            assert!(e.bytes < 1_000_000, "{e:?}");
+        }
+        if run(&compact, &["/c", "/exe:lzx", &lzx]) {
+            // Lo que diga Windows de estos varía; nunca nada, ni más de lo que mide.
+            let e = weighed(&root, "lzx.bin");
+            assert!(e.bytes > 0 && e.bytes <= 4_000_000 + 65_536, "{e:?}");
+        }
+    }
+
+    #[test]
+    fn una_union_no_se_cuenta() {
+        let (_t, root) = temp();
+        let (real, dir) = (format!(r"{root}\fuera"), format!(r"{root}\dentro"));
+        std::fs::create_dir(&real).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(format!(r"{real}\grande.bin"), vec![1u8; 1_000_000]).unwrap();
+        let link = format!(r"{dir}\union");
+        // Wine dice que la crea y no la crea.
+        if !run(&system_exe("cmd.exe"), &["/c", "mklink", "/J", &link, &real]) || std::fs::symlink_metadata(&link).is_err() {
+            return;
+        }
+        let e = weighed(&dir, "union");
+        assert!(e.is_link && e.is_dir && e.bytes == 0, "{e:?}");
+        assert_eq!(WinFs.dir_size(&dir), 0);
+        assert_eq!(WinFs.dir_size(&link), 0);
+        assert!(WinFs.stat(&link).unwrap().is_link);
+    }
+
+    #[test]
+    fn pesa_nombres_muy_largos_y_listados_largos() {
+        let (_t, root) = temp();
+        let deep = format!(r"{root}\{}\{}", "a".repeat(150), "b".repeat(150));
+        std::fs::create_dir_all(guard::exact(&deep)).unwrap();
+        std::fs::write(guard::exact(&format!(r"{deep}\largo.bin")), vec![1u8; 100_000]).unwrap();
+        assert!(weighed(&deep, "largo.bin").bytes >= 100_000);
+        assert!(WinFs.dir_size(&root) >= 100_000);
+        // Más de lo que cabe en una tanda de 64 KB.
+        for i in 0..600 {
+            std::fs::write(format!(r"{root}\{i:04}-{}", "c".repeat(60)), b"").unwrap();
+        }
+        assert_eq!(WinFs.weigh_dir(&root).unwrap().len(), 601);
+    }
+
+    #[test]
+    fn lo_que_no_se_puede_listar_es_un_error() {
+        let (_t, root) = temp();
+        assert!(WinFs.weigh_dir(&format!(r"{root}\no-esta")).is_err());
+        std::fs::write(format!(r"{root}\a.txt"), b"a").unwrap();
+        assert!(WinFs.weigh_dir(&format!(r"{root}\a.txt")).is_err());
+    }
+
+    #[test]
+    fn los_discos_fijos() {
+        let d = WinSystem.drives();
+        assert!(d[0].root.eq_ignore_ascii_case(r"C:\"), "{d:?}");
+        assert!(d.iter().all(|d| d.total >= d.free) && d[0].free > 0, "{d:?}");
+    }
+
+    #[test]
+    fn puntos_de_restauracion_y_copias_de_actualizaciones() {
+        assert_eq!(WinSystem.restore_points_size("C:' ; exit"), None);
+        assert_eq!(WinSystem.restore_points_size(""), None);
+        // Puede no haber ninguno: lo que no puede es salir un disparate.
+        let c = WinSystem.drives()[0].clone();
+        assert!(WinSystem.restore_points_size(&c.root).is_none_or(|b| b <= c.total));
+        assert_ne!(crate::text::reason(crate::text::Lang::En, NO_DELIVERY), NO_DELIVERY);
+        // Solo en los servidores de GitHub, que se tiran después: aquí se vacía de verdad.
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            assert!(WinSystem.delivery_cache().is_some());
+            WinSystem.clear_delivery_cache().unwrap();
+        }
     }
 
     #[test]
