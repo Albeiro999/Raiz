@@ -17,6 +17,7 @@ use crate::app::{IDLE_DAYS, Inventory, Page, RaizApp, plant_seed};
 use crate::garden::{Ground, Plant, Plot, Roots, Vigor, disc, sky};
 use crate::i18n::{Lang, fmt_ago, fmt_size, not_there, since_day};
 use crate::theme::{self, Palette, Soil};
+use crate::views::cleanup::Found;
 use crate::views::programs::Filter;
 use crate::{icons, kit, worker};
 
@@ -482,13 +483,7 @@ impl RaizApp {
         };
         let clean = match self.cleanup.found() {
             None => (looking.to_string(), lang.pick("Restos y archivos temporales", "Leftovers and temporary files").to_string()),
-            Some((0, 0)) => (lang.pick("Limpio", "Clean").to_string(), lang.pick("No hay sobras ni temporales", "No leftovers or temporary files").to_string()),
-            Some((bytes, 0)) => (fmt_size(lang, bytes), lang.pick("en archivos temporales", "in temporary files").to_string()),
-            Some((0, ghosts)) => (lang.count(ghosts, ("programa", "programas"), ("program", "programs")), lang.pick(if ghosts == 1 { "que ya no está dejó cosas" } else { "que ya no están dejaron cosas" }, "gone, but left things").to_string()),
-            Some((bytes, ghosts)) => (
-                fmt_size(lang, bytes),
-                lang.count(ghosts, ("programa que ya no está dejó cosas", "programas que ya no están dejaron cosas"), ("program that is gone left things", "programs that are gone left things")),
-            ),
+            Some(found) => clean_card(lang, found),
         };
         let boot = match self.startup.enabled() {
             None => (looking.to_string(), lang.pick("Lo que se abre solo", "What opens by itself").to_string()),
@@ -563,6 +558,18 @@ fn name_under(ui: &Ui, top: egui::Pos2, width: f32, name: &str, size: Option<&st
     }
 }
 
+/// La cifra y la frase de la tarjeta de sobras y temporales.
+fn clean_card(lang: Lang, f: Found) -> (String, String) {
+    let tidy = lang.pick("Limpio", "Clean").to_string();
+    match (f.bytes, f.owners) {
+        (0, _) if f.rest => (tidy, lang.pick("Solo queda lo que no es seguro o es tuyo", "Only what is uncertain or yours is left").to_string()),
+        (0, 0) => (tidy, lang.pick("No hay sobras ni temporales", "No leftovers or temporary files").to_string()),
+        (bytes, 0) => (fmt_size(lang, bytes), lang.pick("en temporales y cosas olvidadas", "in temporary and forgotten files").to_string()),
+        (0, ghosts) => (lang.count(ghosts, ("programa", "programas"), ("program", "programs")), lang.pick(if ghosts == 1 { "que ya no está dejó cosas" } else { "que ya no están dejaron cosas" }, "gone, but left things").to_string()),
+        (bytes, ghosts) => (fmt_size(lang, bytes), lang.count(ghosts, ("programa que ya no está dejó cosas", "programas que ya no están dejaron cosas"), ("program that is gone left things", "programs that are gone left things"))),
+    }
+}
+
 /// Los textos de una tarjeta, ya partidos para su ancho.
 struct CardText {
     /// Falso si el título necesita todo el ancho y no hay sitio para el icono.
@@ -630,6 +637,15 @@ fn finding(ui: &Ui, rect: Rect, i: usize, card: &Finding, text: CardText, low: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_tarjeta_no_dice_limpio_de_mas() {
+        let card = |bytes, owners, rest| clean_card(Lang::Es, Found { bytes, owners, rest });
+        assert_eq!(card(0, 0, false), ("Limpio".to_string(), "No hay sobras ni temporales".to_string()));
+        assert_eq!(card(0, 2, true), ("Limpio".to_string(), "Solo queda lo que no es seguro o es tuyo".to_string()));
+        assert_eq!(card(2048, 0, true), (fmt_size(Lang::Es, 2048), "en temporales y cosas olvidadas".to_string()));
+        assert_eq!(card(2048, 1, false).1, "1 programa que ya no está dejó cosas");
+    }
 
     #[test]
     fn las_tarjetas_no_cortan_sus_textos() {

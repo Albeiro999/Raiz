@@ -105,7 +105,8 @@ impl RaizApp {
             Some(Act::Toggle(id)) => {
                 let Some(e) = self.startup.entries.iter().flatten().find(|e| e.id == id) else { return };
                 if e.enabled && e.keep {
-                    self.confirm = Some(Confirm::StartupKeep { id, name: e.name.clone() });
+                    let name = self.title(e).to_string();
+                    self.confirm = Some(Confirm::StartupKeep { id, name });
                 } else {
                     let on = !e.enabled;
                     self.set_startup(&id, on);
@@ -141,10 +142,7 @@ impl RaizApp {
 
         if !own.is_empty() {
             let on = own.iter().filter(|e| e.enabled).count();
-            let head = match on {
-                0 => lang.pick("Todos apagados", "All turned off").to_string(),
-                n => lang.count(n, ("se abre solo", "se abren solos"), ("opens by itself", "open by themselves")),
-            };
+            let head = group_head(lang, on, own.len() - on);
             section(ui, &head, "");
             self.startup_group(ui, &own, act);
             ui.add_space(26.0);
@@ -197,21 +195,29 @@ impl RaizApp {
         });
     }
 
+    /// Cómo se titula una fila: con el nombre de su programa, si no tiene otra fila en la página.
+    fn title<'a>(&'a self, e: &'a StartupEntry) -> &'a str {
+        let program = e.program.as_deref().and_then(|id| self.inv.get(id)).map(|p| p.name.as_str());
+        row_title(self.startup.entries.as_deref().unwrap_or_default(), e, program)
+    }
+
     /// «Discord, arranca con Windows». Si se llaman igual dos cosas distintas, se añade desde
     /// dónde se abre cada una.
     fn switch_name(&self, e: &StartupEntry) -> String {
         let lang = self.lang;
-        let name = lang.fill("{}, arranca con Windows", "{}, starts with Windows", &[&e.name]);
-        let twin = self.startup.entries.iter().flatten().any(|x| x.id != e.id && !is_service(x) && x.name == e.name);
+        let title = self.title(e);
+        let name = lang.fill("{}, arranca con Windows", "{}, starts with Windows", &[&title]);
+        let twin = self.startup.entries.iter().flatten().any(|x| x.id != e.id && !is_service(x) && self.title(x) == title);
         if twin { format!("{name}, {}", startup_source_label(lang, &e.source)) } else { name }
     }
 
     fn startup_row(&self, ui: &mut Ui, e: &StartupEntry, first: bool, last: bool, act: &mut Option<Act>) {
         let (p, lang) = (Palette::of(ui), self.lang);
         let prog = e.program.as_deref().and_then(|id| self.inv.get(id));
+        let title = self.title(e);
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
         let state = if e.enabled { lang.pick("encendido", "on") } else { lang.pick("apagado", "off") };
-        resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}, {state}", e.name)));
+        resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{title}, {state}")));
         let r = |b: bool| if b { 13 } else { 0 };
         let painter = ui.painter().clone();
         painter.rect_filled(rect, egui::CornerRadius { nw: r(first), ne: r(first), sw: r(last), se: r(last) }, p.card);
@@ -251,8 +257,9 @@ impl RaizApp {
         // ---- Nombre, de quién es y desde dónde se abre
         let x = rect.left() + 60.0;
         let w = right - x - 14.0;
-        kit::text_fit(&painter, pos2(x, y - 9.5), Align2::LEFT_CENTER, &e.name, theme::strong(14.5), if e.enabled { p.text } else { p.dim }, w);
-        let facts = facts(lang, e, prog.map(|q| q.name.as_str()));
+        kit::text_fit(&painter, pos2(x, y - 9.5), Align2::LEFT_CENTER, title, theme::strong(14.5), if e.enabled { p.text } else { p.dim }, w);
+        // Lo que no está en el título: el programa de la fila o su nombre propio.
+        let facts = facts(lang, e, title, prog.map(|q| q.name.as_str()));
         kit::read(ui, Rect::from_min_size(pos2(x, y + 2.0), vec2(w.max(0.0), 16.0)), ("datos", &e.id), facts.replace(" · ", ", "));
         kit::text_fit(&painter, pos2(x, y + 10.0), Align2::LEFT_CENTER, &facts, theme::body(13.0), p.dim, w);
         let text = Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom()));
@@ -266,13 +273,32 @@ impl RaizApp {
     }
 }
 
+/// El nombre del programa de la fila, o el suyo propio si no se sabe de quién es o el programa tiene
+/// más de una. Los servicios, que van plegados y aparte, se quedan con el suyo.
+fn row_title<'a>(all: &'a [StartupEntry], e: &'a StartupEntry, program: Option<&'a str>) -> &'a str {
+    let rows = all.iter().filter(|x| !x.missing && !is_service(x) && x.program == e.program).count();
+    program.filter(|_| !e.missing && !is_service(e) && rows == 1).unwrap_or(&e.name)
+}
+
+fn group_head(lang: Lang, on: usize, off: usize) -> String {
+    if on == 0 {
+        return lang.pick("Todos apagados", "All turned off").to_string();
+    }
+    let mut head = lang.count(on, ("se abre solo", "se abren solos"), ("opens by itself", "open by themselves"));
+    if off > 0 {
+        head += ", ";
+        head += &lang.count(off, ("apagado", "apagados"), ("turned off", "turned off"));
+    }
+    head
+}
+
 /// La línea de datos de una fila. «Apagado» va delante: es lo que no se puede perder si no cabe.
-fn facts(lang: Lang, e: &StartupEntry, program: Option<&str>) -> String {
+fn facts(lang: Lang, e: &StartupEntry, title: &str, program: Option<&str>) -> String {
     let mut out: Vec<&str> = Vec::new();
     if !e.enabled {
         out.push(lang.pick("Apagado", "Off"));
     }
-    out.extend(program.filter(|n| !n.eq_ignore_ascii_case(&e.name)));
+    out.extend(program.map(|p| if p == title { e.name.as_str() } else { p }).filter(|n| !n.eq_ignore_ascii_case(title)));
     out.extend(e.publisher.as_deref());
     if !is_service(e) {
         out.push(startup_source_label(lang, &e.source));
@@ -319,11 +345,30 @@ mod tests {
         let mut x = e.startup_entries(&e.programs()).into_iter().find(|e| !is_service(e)).unwrap();
         for (lang, off) in [(Lang::Es, "Apagado · "), (Lang::En, "Off · ")] {
             x.enabled = true;
-            let on = facts(lang, &x, None);
+            let on = facts(lang, &x, &x.name, None);
             assert!(on.ends_with(startup_source_label(lang, &x.source)) && !on.starts_with(off));
             x.enabled = false;
-            assert_eq!(facts(lang, &x, None), format!("{off}{on}"));
+            assert_eq!(facts(lang, &x, &x.name, None), format!("{off}{on}"));
         }
+    }
+
+    #[test]
+    fn el_titulo_es_el_del_programa_si_solo_tiene_una_fila() {
+        let e = Engine::demo();
+        let mut a = e.startup_entries(&e.programs()).into_iter().find(|e| !is_service(e) && !e.missing).unwrap();
+        (a.id, a.name, a.program) = ("a".into(), "Steam Client Bootstrapper".into(), Some("steam".into()));
+        let service = StartupEntry { id: "s".into(), source: StartupSource::Service { name: "x".into() }, ..a.clone() };
+        let list = vec![a.clone(), service.clone()];
+        assert_eq!(row_title(&list, &a, Some("Steam")), "Steam");
+        assert_eq!(row_title(&list, &a, None), "Steam Client Bootstrapper");
+        assert_eq!(row_title(&list, &service, Some("Steam")), "Steam Client Bootstrapper");
+        let two = vec![a.clone(), StartupEntry { id: "b".into(), ..a.clone() }];
+        assert_eq!(row_title(&two, &a, Some("Steam")), "Steam Client Bootstrapper");
+        // El nombre propio no se pierde: pasa a los datos.
+        assert!(facts(Lang::Es, &a, "Steam", Some("Steam")).starts_with("Steam Client Bootstrapper · "));
+        assert_eq!(group_head(Lang::Es, 6, 3), "6 se abren solos, 3 apagados");
+        assert_eq!(group_head(Lang::Es, 1, 1), "1 se abre solo, 1 apagado");
+        assert_eq!(group_head(Lang::En, 6, 0), "6 open by themselves");
     }
 
     #[test]

@@ -999,7 +999,7 @@ impl RaizApp {
             };
             let mut list = Vec::new();
             if freed > 0 {
-                list.push(kit::Figure { name: lang.pick("Liberado ya", "Freed now"), value: fmt_size(lang, freed), note: lang.pick("en tu disco", "on your disk").into(), color: p.accent });
+                list.push(kit::Figure { name: lang.pick("Liberado ya", "Freed now"), value: fmt_size(lang, freed), note: i18n::won_on(lang, &self.engine.p.dirs.system_drive, [wz.prog.install_location.as_deref()]), color: p.accent });
             }
             if kept > 0 {
                 let note = if rec.personal { lang.pick("tiene cosas tuyas: se queda hasta que lo vacíes tú", "has things of yours: it stays until you empty it").to_string() } else { lang.fill("se borra al abrir Raíz, desde el {}", "deleted when you open Raíz, from {} on", &[&i18n::fmt_day(lang, rec.created, self.settings.quarantine_days)]) };

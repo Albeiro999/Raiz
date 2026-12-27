@@ -154,6 +154,12 @@ impl BatchState {
         !self.finished || self.rest.working
     }
 
+    /// Dónde estaban los que han liberado algo.
+    fn won_from(&self) -> impl Iterator<Item = Option<&str>> {
+        let gone = self.permanent || self.kept == Kept::Emptied;
+        self.items.iter().filter(move |it| matches!(it.status, BatchStatus::Done { bytes, freed, .. } if freed > 0 || (gone && bytes > 0))).map(|it| it.prog.install_location.as_deref())
+    }
+
     fn sums(&self) -> Sums {
         let mut s = Sums::default();
         for i in &self.items {
@@ -444,7 +450,7 @@ impl RaizApp {
             if b.finished && freed.saturating_add(held) > 0 {
                 let mut list = Vec::new();
                 if freed > 0 {
-                    list.push(kit::Figure { name: lang.pick("Liberado ya", "Freed now"), value: fmt_size(lang, freed), note: lang.pick("en tu disco", "on your disk").into(), color: p.accent });
+                    list.push(kit::Figure { name: lang.pick("Liberado ya", "Freed now"), value: fmt_size(lang, freed), note: i18n::won_on(lang, &self.engine.p.dirs.system_drive, b.won_from()), color: p.accent });
                 }
                 if held > 0 {
                     let days = lang.count(self.settings.quarantine_days as usize, ("día", "días"), ("day", "days"));

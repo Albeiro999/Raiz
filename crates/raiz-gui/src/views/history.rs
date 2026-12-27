@@ -40,6 +40,10 @@ impl HistoryState {
         }
     }
 
+    pub fn is_working(&self, id: &str) -> bool {
+        self.working.contains(id)
+    }
+
     /// De qué fue lo que hay en una entrada guardada.
     pub fn kind_of(&self, record: &str) -> Option<EventKind> {
         self.events.iter().flatten().find(|e| e.record.as_deref() == Some(record)).map(|e| e.kind)
@@ -171,6 +175,11 @@ fn expiry(lang: Lang, r: &Record, days: u32) -> (String, bool) {
     }
 }
 
+/// Una entrada sin archivos no guarda «0 B»: guarda ajustes.
+fn kept_size(lang: Lang, bytes: u64) -> String {
+    if bytes == 0 { lang.pick("solo ajustes", "settings only").to_string() } else { fmt_size(lang, bytes) }
+}
+
 /// Lo que no es texto en una fila guardada: la semilla, «Devolver», los dos iconos y los márgenes.
 const KEPT_BUTTONS: f32 = 270.0;
 
@@ -280,7 +289,7 @@ impl RaizApp {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             kit::title(ui, lang.pick("Guardado por si acaso", "Kept just in case"), 18.0);
-            kit::dim(ui, lang.fill("Ocupa {}. Si algo dejó de funcionar, devuélvelo a su sitio.", "It takes up {}. If something stopped working, put it back.", &[&fmt_size(lang, bytes)]));
+            kit::dim(ui, lang.fill("Ocupa {} hasta que lo vacíes. Si algo dejó de funcionar, devuélvelo a su sitio. Lo que quitó el desinstalador de cada programa no está aquí: eso hay que instalarlo otra vez.", "It takes up {} until you empty it. If something stopped working, put it back. What each program's own uninstaller removed is not here: that has to be installed again.", &[&fmt_size(lang, bytes)]));
         });
         ui.add_space(6.0);
         ui.scope(|ui| {
@@ -304,14 +313,15 @@ impl RaizApp {
         let (p, lang) = (Palette::of(ui), self.lang);
         let open = self.history.open.contains(&r.id);
         let (when, hurry) = expiry(lang, r, self.settings.quarantine_days);
-        let facts_text = format!("{} · {} · ", fmt_size(lang, r.bytes), fmt_ago(lang, r.created));
+        let size = kept_size(lang, r.bytes);
+        let facts_text = format!("{size} · {} · ", fmt_ago(lang, r.created));
         // Cuándo se borra no puede cortarse: si no cabe junto a los botones, va debajo a todo lo ancho.
         let line = format!("{facts_text}{when}");
         let apart = kit::galley(ui.painter(), line.as_str(), theme::body(13.0), p.dim).size().x > ui.available_width() - KEPT_BUTTONS;
         let note = apart.then(|| kit::galley_rows(ui.painter(), &when, theme::body(13.0), if hurry { p.warn } else { p.dim }, ui.available_width() - 76.0, 2));
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0 + note.as_ref().map_or(0.0, |g| g.size().y + 2.0)), Sense::hover());
         let name = if r.damaged && r.program_name.is_empty() { lang.pick("Entrada dañada", "Damaged entry") } else { &r.program_name };
-        resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{name}. {}, {}. {when}", fmt_size(lang, r.bytes), fmt_ago(lang, r.created))));
+        resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{name}. {size}, {}. {when}", fmt_ago(lang, r.created))));
         let round = |b: bool| if b { 13 } else { 0 };
         let painter = ui.painter().clone();
         painter.rect_filled(rect, egui::CornerRadius { nw: round(first), ne: round(first), sw: round(last && !open), se: round(last && !open) }, p.card);
@@ -323,7 +333,7 @@ impl RaizApp {
 
         // ---- Botones: pegados a la derecha, pero añadidos de izquierda a derecha (devolver antes
         // que borrar).
-        let who = if twin { format!("{name}, {}, {}", fmt_size(lang, r.bytes), fmt_ago(lang, r.created)) } else { name.to_string() };
+        let who = if twin { format!("{name}, {size}, {}", fmt_ago(lang, r.created)) } else { name.to_string() };
         let busy = self.history.working.contains(&r.id);
         let back = kit::btn(lang.pick("Devolver", "Put back")).icon(icons::ARROW_COUNTER_CLOCKWISE).small();
         let width = if busy {
@@ -467,8 +477,8 @@ fn event_row(ui: &mut Ui, lang: Lang, e: &HistoryEvent) {
     painter.hline(rect.x_range(), rect.top(), Stroke::new(1.0, p.border.gamma_multiply(0.6)));
     let y = rect.center().y;
     let icon = match e.kind {
-        EventKind::Uninstall => icons::TRASH,
-        EventKind::Forced => icons::SHOVEL,
+        // Sin papelera: parecería un botón de borrar.
+        EventKind::Uninstall | EventKind::Forced => icons::SHOVEL,
         EventKind::Orphans => icons::GHOST,
         EventKind::Junk => icons::BROOM,
     };
@@ -554,6 +564,12 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn sin_archivos_solo_ajustes() {
+        assert_eq!((kept_size(Lang::Es, 0), kept_size(Lang::En, 0)), ("solo ajustes".to_string(), "settings only".to_string()));
+        assert_eq!(kept_size(Lang::Es, 2048), fmt_size(Lang::Es, 2048));
     }
 
     #[test]
