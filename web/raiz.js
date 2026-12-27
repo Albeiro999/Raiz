@@ -307,11 +307,13 @@
 
   const coloca = () => {
     const aire = uno('.aire').getBoundingClientRect(), t = uno('.tierra').getBoundingClientRect(), sitio = uno('.sitio').getBoundingClientRect(), todo = corte.getBoundingClientRect();
-    const borde = Math.min(90, sitio.left - aire.left, aire.right - sitio.right), w = Math.round(sitio.width + 2 * borde), alto = Math.round(sitio.height), cielo = Math.round(aire.height);
-    if (medidas && medidas.w === w && medidas.alto === alto && medidas.cielo === cielo && medidas.total === todo.width) return;
-    medidas = { w, alto, cielo, total: todo.width, izq: sitio.left - todo.left - borde, planta: entre(sitio.width * 0.57, 215, 385), pie: borde + sitio.width * (w > 520 ? 0.6 : 0.5), tope: sitio.left - aire.left > w / 3 ? borde : 8 };
+    const borde = Math.min(90, sitio.left - aire.left, aire.right - sitio.right), w = Math.round(sitio.width + 2 * borde), alto = Math.round(sitio.height), cielo = Math.round(aire.height), hondo = Math.round(t.height);
+    if (medidas && medidas.w === w && medidas.alto === alto && medidas.cielo === cielo && medidas.hondo === hondo && medidas.total === todo.width) return;
+    // Con el texto al lado, la planta se aparta un poco hacia fuera.
+    const alLado = sitio.left - aire.left > w / 3;
+    medidas = { w, alto, cielo, hondo, total: todo.width, izq: sitio.left - todo.left - borde, planta: entre(sitio.width * 0.57, 215, alLado ? 385 : 255), pie: borde + sitio.width * (alLado ? 0.6 : 0.5), tope: alLado ? borde : 8 };
     montes = [medidas.izq + medidas.pie];
-    pintaSuelo(Math.round(todo.width), Math.round(t.height) + AIRE);
+    pintaSuelo(Math.round(todo.width), hondo + AIRE);
     c = prepara(lienzo, w, cielo + alto);
     // Cada letrero, justo del ancho de sus palabras: al partirse en dos líneas le sobra caja.
     for (const { firstElementChild: s } of restos) { const r = document.createRange(); s.style.width = ''; r.selectNodeContents(s); s.style.width = `${Math.ceil(r.getBoundingClientRect().width + 2 * parseFloat(getComputedStyle(s).paddingLeft)) + 1}px`; }
@@ -353,8 +355,8 @@
   };
 
   const cuenta = si => {
-    fuera = si;
-    antes.hidden = si; despues.hidden = !si;
+    fuera = si; miga = -1;
+    antes.inert = si; despues.inert = !si;
     corte.classList.toggle('arrancada', si);
   };
 
@@ -386,6 +388,7 @@
 
   if (corte && lienzo.getContext) {
     corte.classList.add('viva');
+    despues.hidden = false; despues.inert = true;
     const lista = () => {
       coloca();
       new ResizeObserver(coloca).observe(corte);
@@ -442,6 +445,9 @@
     });
   });
   if (pestañas.length) { uno('.dentro').classList.add('viva'); elige(pestañas[0]); }
+  // Al pulsar una captura se abre entera, en el mismo tema que se está viendo.
+  const fotos = () => { for (const a of todos('.foto')) a.href = a.href.replace(/-(light|dark)\.webp$/, oscuro.matches ? '-dark.webp' : '-light.webp'); };
+  fotos(); oscuro.addEventListener('change', fotos);
 
   // ---------------------------------------------------------------- Descargar
 

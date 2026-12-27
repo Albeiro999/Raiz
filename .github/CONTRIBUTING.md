@@ -87,7 +87,7 @@ You can help even if you don't write code.
 - **A program was not fully cleaned:** this helps the most. Give its name, where you downloaded it and what was left behind.
 - **I have an idea:** also for a text or translation that reads badly.
 
-**Programming.** You need [rustup](https://rustup.rs). `rust-toolchain.toml` sets the Rust version. These are the commands for a simulated Windows window, the tests, clippy, and the license list (only if you change dependencies):
+**Programming.** You need [rustup](https://rustup.rs). `rust-toolchain.toml` sets the Rust version. These commands open the window on a simulated Windows, run the tests and clippy, and check the licence list (you only need that one if you change the dependencies):
 
 ```bash
 cargo run -p raiz-gui -- --demo

@@ -40,7 +40,7 @@
 }
 
 *, ::before, ::after { box-sizing: border-box; }
-html { font: 400 18px/1.55 Figtree, system-ui, sans-serif; scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+html { font: 400 112.5%/1.55 Figtree, system-ui, sans-serif; scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
 body { margin: 0; color: var(--tinta); background: var(--roca); overflow-x: hidden; }
 h1, h2, h3, p, ul, ol { margin: 0; padding: 0; }
 ul, ol { list-style: none; }
@@ -107,6 +107,9 @@ main .entrada { font-size: clamp(1.1rem, 1.65vw, 1.35rem); line-height: 1.45; co
 .cuenta p { color: var(--crema2); margin: 1.1em 0 1.7em; max-width: 25em; }
 .cuenta h2 { max-width: 10.5em; }
 .cuenta h2 span { display: block; }
+.viva .cuenta { display: grid; align-content: start; }
+.viva .cuenta > div { grid-area: 1 / 1; }
+.viva:not(.arrancada) #despues, .arrancada #antes { visibility: hidden; }
 .sitio { height: 640px; }
 .restos { position: relative; z-index: 4; padding: 40px 0; }
 .viva .restos { position: absolute; left: 0; top: 0; padding: 0; pointer-events: none; }
@@ -197,7 +200,12 @@ html.bajando p.bajando { display: block; margin-top: 1em; color: var(--brote); f
 .tres p { margin-top: .45em; }
 .enlaces { border-top: 1px solid rgba(255, 255, 255, .2); padding-top: 26px; gap: 12px 30px; }
 
-@media (max-width: 1000px) { .viva .restos li { width: 7.4em; } }
+@media (max-width: 1000px) {
+  .viva .restos li { width: 7.4em; }
+  /* La planta queda al lado del texto, no debajo. */
+  main .entrada, .botones, .nota { max-width: 54vw; }
+  .cuenta h2 { font-size: 1.75rem; }
+}
 @media (max-width: 900px) {
   .lejos { display: none; }
   .dos, .pasos, .tres { grid-template-columns: minmax(0, 1fr); }
@@ -205,7 +213,7 @@ html.bajando p.bajando { display: block; margin-top: 1em; color: var(--brote); f
   .azules { max-width: 440px; }
 }
 @media (max-width: 760px) {
-  html { font-size: 17px; }
+  html { font-size: 106.25%; }
   .aire { padding-bottom: 262px; }
   .tierra .ancho { display: flex; flex-direction: column-reverse; }
   .sitio { height: 560px; margin-inline: calc(-1 * var(--aire)); }
@@ -213,6 +221,8 @@ html.bajando p.bajando { display: block; margin-top: 1em; color: var(--brote); f
   .viva .restos li { font-size: .86rem; }
   .piedras li:nth-child(n+3) { grid-column: span 3; }
   .botones { gap: 6px 24px; }
+  main .entrada, .botones, .nota { max-width: none; }
+  .cuenta h2 { font-size: 1.95rem; }
   .viva .paginas { flex-wrap: nowrap; overflow-x: auto; margin-inline: calc(-1 * var(--aire)); padding: 0 var(--aire) 6px; scrollbar-width: none; }
   .paginas button { flex: none; }
   /* En pequeño, la parte de la ventana que se está contando; al pulsarla se ve entera. */

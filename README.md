@@ -86,7 +86,7 @@ Y además:
 - **Programas que se desinstalan mal.** Si su desinstalador ya no funciona, Raíz los quita sin él.
 - **Juegos de Steam, Epic o Ubisoft.** Muchos de Epic no salen en la lista de Windows: Raíz los encuentra y los quita sin abrir su lanzador. Los demás se los pide al suyo y espera a que termine.
 - **Apps de la Microsoft Store**, también las que trae Windows. Al quitar una, Windows borra lo que guardaste en ella: Raíz pone antes a salvo tus notas y tus partidas. Y si nadie más la usa en ese equipo, borra también la copia que Windows se queda en el disco (la de Fotos puede pasar de 600 MB).
-- **Lo que ocupa cada uno de verdad.** Un programa puede decir que ocupa 500 MB y guardar 2 GB más en otra carpeta. Raíz los suma.
+- **Lo que ocupa cada uno de verdad.** Un programa puede decir que ocupa 500 MB y guardar 2 GB más en otra carpeta. Raíz suma todo lo que es suyo sin duda.
 - **Lo que aparece sin avisar.** Los programas que no estaban la última vez salen como brotes. A veces un instalador trae a otros consigo, y así los ves.
 - **Historial** con todo lo que quitaste y el espacio que ganaste.
 - En español y en inglés, con tema claro y oscuro, letra más grande y teclado o lector de pantalla.
@@ -102,7 +102,7 @@ Y además:
 
 ## Instalar
 
-1. Descarga **[Raiz-instalador.exe](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe)** y ábrelo. Si el navegador avisa de que se descarga poco, abre los tres puntos que salen junto a la descarga y di que quieres conservarla.
+1. Descarga **[Raiz-instalador.exe](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe)** y ábrelo. Si el navegador avisa de que se descarga poco, abre los tres puntos que salen junto a la descarga y di que quieres conservarla. Si vuelve a preguntar, di otra vez que sí.
 2. Si Windows dice que «protegió su PC», pulsa **Más información** y luego **Ejecutar de todas formas**.
 3. Pulsa **Siguiente** y después **Instalar**.
 

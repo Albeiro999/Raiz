@@ -19,7 +19,7 @@ SITIO = f"https://{DUEÑO.lower()}.github.io/{NOMBRE}/"
 PAGINAS = [
     ("room", "pala", "Hacer sitio", "Make room", (1060, 300, 700),
      "Di cuánto quieres tener libre y Raíz propone qué quitar: lo que se vuelve a crear solo y los programas que no abres desde hace meses. Ves cómo quedará el disco antes de tocar nada, y decides tú.",
-     "Say how much space you want free and Raíz suggests what to remove: what gets created again on its own, and the programs you haven't opened for months. You see how the disk will look before anything is touched, and you decide."),
+     "Say how much space you want free and Raíz suggests what to remove: files that get recreated automatically and programs you haven't opened for months. You see how the disk will look before anything is touched, and you decide."),
     ("disk", "discos", "Disco", "Disk", (365, 270, 740),
      "En qué se te va el disco, capa a capa, como esta página. Pulsa una piedra y se excava. Y la próxima vez te dice qué ha crecido.",
      "What fills your disk, layer by layer, like this page. Click a stone to dig into it. Next time it tells you what has grown."),

@@ -46,7 +46,7 @@ Tick the ones you want and Raíz removes them one after another. If one gets stu
 <td valign="top">
 
 **Make the room you need**<br>
-Say how much free space you want and Raíz suggests what to remove: what gets created again on its own and the programs you haven't opened for months. You see how the disk will look before anything is touched, and you decide.
+Say how much free space you want and Raíz suggests what to remove: files that get recreated automatically and programs you haven't opened for months. You see how the disk will look before anything is touched, and you decide.
 
 </td>
 <td valign="top">
@@ -86,7 +86,7 @@ And also:
 - **Programs that are hard to uninstall.** If their uninstaller no longer works, Raíz removes them without it.
 - **Steam, Epic or Ubisoft games.** Many of Epic's aren't in Windows' own list: Raíz finds them and removes them without opening their launcher. For the others it asks their launcher and waits until it is done.
 - **Microsoft Store apps**, including the ones that come with Windows. When you remove one, Windows deletes what you kept in it: Raíz saves your notes and your saved games first. And if nobody else uses it on that computer, it also deletes the copy Windows keeps on the disk (the Photos one can be over 600 MB).
-- **What each one really takes.** A program can say it takes 500 MB and keep another 2 GB in a different folder. Raíz adds them up.
+- **What each one really takes.** A program can say it takes 500 MB and keep another 2 GB in a different folder. Raíz adds up everything that is certainly its own.
 - **What turns up unannounced.** Programs that weren't there last time show up as sprouts. Sometimes an installer brings others along, and this is how you see them.
 - **History** of everything you removed and the space you got back.
 - In English and Spanish, with light and dark themes, larger text, and keyboard or screen reader support.
@@ -102,7 +102,7 @@ And also:
 
 ## Install
 
-1. Download **[Raiz-instalador.exe](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe)** and open it. It is in English if your Windows is. If the browser says it isn't commonly downloaded, open the three dots next to the download and choose to keep it.
+1. Download **[Raiz-instalador.exe](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe)** and open it. It is in English if your Windows is. If the browser says it isn't commonly downloaded, open the three dots next to the download and choose to keep it. If it asks again, keep it.
 2. If Windows says it “protected your PC”, click **More info** and then **Run anyway**.
 3. Click **Next** and then **Install**.
 
