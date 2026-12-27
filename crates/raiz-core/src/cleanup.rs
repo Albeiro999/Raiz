@@ -346,6 +346,21 @@ struct Ctx<'a> {
     pending: Vec<String>,
 }
 
+/// Los ejecutables abiertos (normalizados) y sus nombres en minúsculas.
+fn running(p: &Platform) -> (Vec<String>, Vec<String>) {
+    let (mut exes, mut names) = (Vec::new(), Vec::new());
+    for pr in p.sys.processes() {
+        names.push(pr.name.to_lowercase());
+        if let Some(e) = &pr.exe {
+            exes.push(winpath::norm(e));
+            // Un proceso lanzado con su ruta corta también está dentro de la carpeta larga.
+            exes.extend(winpath::has_short_name(e).then(|| p.fs.long_path(e)).flatten().map(|l| winpath::norm(&l)));
+            names.push(winpath::file_name(e).to_lowercase());
+        }
+    }
+    (exes, names)
+}
+
 impl<'a> Ctx<'a> {
     /// `None` si algo de lo pendiente no se pudo leer: sin saberlo, no se propone nada.
     fn new(p: &'a Platform) -> Option<Self> {
@@ -375,16 +390,7 @@ impl<'a> Ctx<'a> {
         for t in tasks::list_tasks(p) {
             t.commands.iter().for_each(|c| add_text(&mut pending, winpath::norm_text(c)));
         }
-        let (mut exes, mut names) = (Vec::new(), Vec::new());
-        for pr in p.sys.processes() {
-            names.push(pr.name.to_lowercase());
-            if let Some(e) = &pr.exe {
-                exes.push(winpath::norm(e));
-                // Un proceso lanzado con su ruta corta también está dentro de la carpeta larga.
-                exes.extend(winpath::has_short_name(e).then(|| p.fs.long_path(e)).flatten().map(|l| winpath::norm(&l)));
-                names.push(winpath::file_name(e).to_lowercase());
-            }
-        }
+        let (exes, names) = running(p);
         Some(Self { p, now: SystemTime::now(), exes, names, pending })
     }
 
@@ -814,7 +820,7 @@ pub fn find(p: &Platform, progress: &dyn Fn(JunkKind)) -> Vec<JunkGroup> {
 /// `progress` recibe los bytes liberados hasta el momento.
 pub fn clean(p: &Platform, groups: &[JunkGroup], cancel: &AtomicBool, progress: &dyn Fn(u64)) -> CleanOutcome {
     let mut out = CleanOutcome::default();
-    let cx = Ctx::new(p);
+    let mut cx = Ctx::new(p);
     for g in groups {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -833,7 +839,10 @@ pub fn clean(p: &Platform, groups: &[JunkGroup], cancel: &AtomicBool, progress: 
             continue;
         }
         let app = g.app.as_deref();
-        // El programa puede haberse abierto desde que se buscó.
+        // El programa puede haberse abierto desde que se buscó, o mientras se limpiaba lo de antes.
+        if let Some(cx) = &mut cx {
+            (cx.exes, cx.names) = running(p);
+        }
         let Some(cx) = cx.as_ref().filter(|cx| cx.busy(g.kind, app).is_none()) else {
             out.skipped += g.items.len();
             continue;
@@ -1540,6 +1549,20 @@ mod tests {
         w.fs.remove_file(&format!(r"{a}\appmanifest_11.acf")).unwrap();
         assert_eq!(clean_all(&w.p, &[g]).freed, 20);
         assert!(w.fs.exists(&format!(r"{a}\downloading")) && w.fs.exists(&format!(r"{a}\workshop\content\10\mod")));
+    }
+
+    #[test]
+    fn un_programa_abierto_a_media_limpieza_ya_no_se_toca() {
+        let w = steam_world();
+        w.fs.add_file(r"C:\Users\Ana\AppData\Local\D3DSCache\a\x", 7, ago(0));
+        w.fs.add_file(&format!(r"{STEAM}\steamapps\shadercache\10\x"), 30, ago(0));
+        let mut gs = [found(&w.p, JunkKind::GpuCache).remove(0), found(&w.p, JunkKind::SteamShaders).remove(0)];
+        gs.iter_mut().for_each(|g| g.selected = true);
+        // Steam se abre mientras se borra lo de antes.
+        let open = |_| *w.sys.procs.lock().unwrap() = vec![proc("steam.exe", &format!(r"{STEAM}\steam.exe"))];
+        let out = clean(&w.p, &gs, &AtomicBool::new(false), &open);
+        assert_eq!((out.freed, out.removed, out.skipped), (7, 1, 1));
+        assert!(w.fs.exists(&format!(r"{STEAM}\steamapps\shadercache\10\x")));
     }
 
     #[test]
