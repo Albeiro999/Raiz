@@ -429,9 +429,7 @@ impl FileSystem for WinFs {
         // Si el disco al que lleva no está puesto, lo que dice el propio enlace.
         let path = guard::exact(path);
         let real = std::fs::canonicalize(&path).or_else(|_| std::fs::read_link(path)).ok()?;
-        let real = real.to_str()?.strip_prefix(r"\\?\")?.to_string();
-        // Un volumen sin letra (`Volume{…}`) no tiene ruta que se pueda enseñar ni medir igual.
-        (real.as_bytes().get(1..3) == Some(b":\\")).then_some(real)
+        crate::platform::lettered(real.to_str()?)
     }
 
     // `list_dir` llama enlace a todo punto de reanálisis, y así nada de eso se toca. Para medir basta
