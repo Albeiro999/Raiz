@@ -592,7 +592,11 @@ fn words(lang: Lang, prog: &Program) -> Words {
         }
     } else if prog.is_epic() {
         Words {
-            dry_run: t("(simulación) no se borra ningún archivo.", "(dry run) no file is deleted."),
+            // Simulando se enseña todo lo que hay, no solo lo de Epic: se dice.
+            dry_run: t(
+                "(simulación) no se borra ningún archivo. Si la lista de Epic se puede leer, Raíz borra solo lo que puso Epic y lo que hayas añadido se queda. Abajo sale todo lo que hay ahora.",
+                "(dry run) no file is deleted. If Epic's list can be read, Raíz deletes only what Epic put there and what you added stays. Everything there now is listed below.",
+            ),
             running: t(
                 "Lo quita Raíz, sin abrir el lanzador de Epic: borra los archivos que puso Epic. Lo que hayas añadido (mods, partidas) se queda y se revisa después.",
                 "Raíz removes it, without opening the Epic launcher: it deletes the files Epic put there. What you added (mods, saved games) stays and is reviewed next.",
@@ -715,11 +719,18 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
                 return Err(cx.cancelled());
             }
             Some(UninstallOutcome::NoUninstaller) => {
-                say!(cx, "{}", if prog.is_epic() {
-                    cx.t("No se puede leer la lista de lo que puso Epic: se quitará como un programa sin desinstalador.", "The list of what Epic put there can't be read: it will be removed like a program without an uninstaller.")
+                if prog.is_epic() {
+                    say!(cx, "{}", cx.t("No se puede leer la lista de lo que puso Epic: no se sabe qué añadiste tú. Quitarlo así puede llevarse la carpeta entera, con tus mods y partidas.", "The list of what Epic put there can't be read, so there is no telling what you added. Removing it this way may take the whole folder, with your mods and saved games."));
+                    if !a.permanent {
+                        say!(cx, "{}", cx.t("Lo que se quite se guarda por si acaso.", "Whatever is removed is kept just in case."));
+                    }
+                    // `--yes` dijo que sí a quitar lo de Epic, no la carpeta entera.
+                    if a.yes && !a.force {
+                        bail!("{}", w.anyway);
+                    }
                 } else {
-                    cx.t("No hay desinstalador: se quitará sin él.", "There is no uninstaller: it will be removed without it.")
-                });
+                    say!(cx, "{}", cx.t("No hay desinstalador: se quitará sin él.", "There is no uninstaller: it will be removed without it."));
+                }
                 ScanMode::Forced
             }
         }
@@ -1528,6 +1539,48 @@ pub(crate) mod tests {
             }
         }
         assert!(words(Lang::Es, &game).running.contains("mods, partidas"));
+    }
+
+    /// Un juego de Epic con un mod dentro y sin una lista que se pueda leer.
+    fn epic_sin_lista() -> Engine {
+        use raiz_core::mem::{MemFs, MemRegistry, NullSystem};
+        use raiz_core::platform::{FileSystem, KnownDirs, Platform};
+        let (fs, dirs) = (Arc::new(MemFs::new()), KnownDirs::standard("Ana"));
+        let note = r#"{"AppName":"Turaco","InstallationGuid":"AA","DisplayName":"Nuclear Throne","InstallLocation":"D:/Epic/NuclearThrone","AppCategories":["games"]}"#;
+        let old = std::time::SystemTime::now() - Duration::from_secs(90 * 24 * 3600);
+        fs.add_file_bytes(&format!(r"{}\Epic\EpicGamesLauncher\Data\Manifests\a.item", dirs.program_data), note.into(), old);
+        fs.add_file(r"D:\Epic\NuclearThrone\.egstore\x", 1, old).add_file(r"D:\Epic\NuclearThrone\mods\mio.bin", 10, old);
+        assert!(fs.exists(r"D:\Epic\NuclearThrone\mods\mio.bin"));
+        Engine::new(Platform { reg: Arc::new(MemRegistry::new()), fs, sys: Arc::new(NullSystem::default()), env: Arc::new(dirs.env_map()), dirs, demo: false })
+    }
+
+    #[test]
+    fn sin_la_lista_de_epic_yes_no_se_lleva_lo_que_hayas_anadido() {
+        let mod_file = r"D:\Epic\NuclearThrone\mods\mio.bin";
+        let e = epic_sin_lista();
+        let (r, out) = exec(&e, Lang::Es, "", &["uninstall", "epic:Turaco", "--yes"]);
+        let err = r.unwrap_err().to_string();
+        assert!(err.contains("--force") && !err.contains("desinstalador") && e.p.fs.exists(mod_file), "{out}{err}");
+        assert!(out.contains("la carpeta entera, con tus mods y partidas") && out.contains("por si acaso"), "{out}");
+        // Sin --yes se ofrece: se pregunta, y con un no se queda todo.
+        let (r, _) = exec(&e, Lang::Es, "n\n", &["uninstall", "epic:Turaco"]);
+        assert!(r.is_err() && e.p.fs.exists(mod_file));
+        // Borrando del todo no se promete guardar nada.
+        let (_, out) = exec(&e, Lang::Es, "n\n", &["uninstall", "epic:Turaco", "--permanent"]);
+        assert!(!out.contains("por si acaso"), "{out}");
+        let (r, out) = exec(&e, Lang::En, "", &["uninstall", "epic:Turaco", "--yes", "--force"]);
+        r.unwrap();
+        assert!(!e.p.fs.exists(mod_file), "{out}");
+    }
+
+    #[test]
+    fn simular_con_un_juego_de_epic_no_promete_quitar_lo_que_se_queda() {
+        let e = epic_sin_lista();
+        for (lang, said) in [(Lang::Es, "lo que hayas añadido se queda"), (Lang::En, "what you added stays")] {
+            let (r, out) = exec(&e, lang, "", &["uninstall", "epic:Turaco", "--dry-run"]);
+            r.unwrap();
+            assert!(out.contains(said), "{out}");
+        }
     }
 
     #[test]

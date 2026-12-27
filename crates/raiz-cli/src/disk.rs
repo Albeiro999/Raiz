@@ -85,8 +85,9 @@ fn draw(lang: Lang, g: &Ground, elevated: bool) -> Vec<String> {
     let d = &g.drive;
     let used = used(d);
     let unit = d.root.trim_end_matches('\\');
-    let name = if d.label.trim().is_empty() { unit.to_string() } else { format!("{unit} «{}»", truncate(&d.label, 40)) };
-    let mut out = vec![lang.fill("Disco {}: {} ocupados de {}, {} libres.", "Drive {}: {} used of {}, {} free.", &[&name, &size(used), &size(d.total), &size(d.free)])];
+    // Sin nombre, los dos puntos de la unidad ya separan: «Disco D: 10 GB…».
+    let name = if d.label.trim().is_empty() { unit.to_string() } else { format!("{unit} «{}»:", truncate(&d.label, 40)) };
+    let mut out = vec![lang.fill("Disco {} {} ocupados de {}, {} libres.", "Drive {} {} used of {}, {} free.", &[&name, &size(used), &size(d.total), &size(d.free)])];
     for s in &g.strata {
         let cells = parts(s.bytes, used, BAR).max(u64::from(s.bytes > 0 && used > 0));
         let share = match parts(s.bytes, used, 100) {
@@ -189,7 +190,7 @@ mod tests {
         assert!(out.starts_with("Disco C: «Windows»: 300 GB ocupados de 500 GB, 200 GB libres."), "{out}");
         assert!(out.contains("\nWindows ") && out.contains('█'), "{out}");
         let (_, out) = exec(&two(), Lang::En, "", &["disk", "D"]);
-        assert!(out.starts_with("Drive D:: 10.0 GB used of 100 GB, 90.0 GB free."), "{out}");
+        assert!(out.starts_with("Drive D: 10.0 GB used of 100 GB, 90.0 GB free."), "{out}");
     }
 
     #[test]
