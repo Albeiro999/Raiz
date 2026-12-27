@@ -99,7 +99,7 @@ impl Pc {
             stats: &self.stats,
             kept: vec![(id("a"), self.kept * GB)],
             bin: self.bin * GB,
-            snag: &|p| self.snags.iter().find(|(id, _)| *id == p.id).map(|(_, why)| *why),
+            snag: &|p, _| self.snags.iter().find(|(id, _)| *id == p.id).map(|(_, why)| *why),
             mixed: &|_, dir| dir.contains("Partidas"),
         };
         build(g.clone(), &known, &facts)
@@ -224,6 +224,20 @@ fn los_que_hay_que_mirar_aparte_no_se_ofrecen() {
     assert_eq!(list(&room).into_iter().filter(|(t, ..)| matches!(t, Thing::Idle(_) | Thing::Used(_))).collect::<Vec<_>>(), [(Thing::Used(id("dos")), 10, 0)]);
     let whys: Vec<_> = stones(&g).filter_map(|(s, x)| room.whose(g.strata[s.0].layer, x)?.err().map(|why| (x.name.as_str(), why))).collect();
     assert_eq!(whys, [("Usado", Why::Host), ("Olvidado", Why::NoUninstaller), ("Juego", Why::Yours), ("Olvidado", Why::NoUninstaller)]);
+    // Del que ocupa poco basta con eso: ni se mira lo demás.
+    let mut g = ground();
+    g.strata[1].stones[0].bytes = 40 << 20;
+    assert_eq!(pc.room(&g).whose(Layer::Programs, &g.strata[1].stones[0]), Some(Err(Why::Small)));
+}
+
+/// Raíz no puede quitarse a sí misma.
+#[test]
+fn raiz_no_se_ofrece() {
+    let mut pc = pc();
+    pc.programs[1].install_location = winpath::parent(&std::env::current_exe().unwrap().to_string_lossy());
+    let (g, room) = (ground(), pc.room(&ground()));
+    assert!(!room.offers().iter().any(|o| o.thing == Thing::Used(id("usado"))));
+    assert_eq!(room.whose(Layer::Programs, &g.strata[1].stones[0]), Some(Err(Why::Raiz)));
 }
 
 #[test]
@@ -450,12 +464,16 @@ fn las_cuentas_salen_con_cualquier_mezcla() {
             let whole = under(path);
             let l = match kinds[i] { 0 => 0, 1 | 2 => 1, _ => 9 };
             if l < 9 {
-                let (own, what) = (own(i), if kinds[i] == 2 { What::Folder } else { app(path) });
+                // Puede ser de un programa que ya ha salido: donde vive y lo que guarda, una dentro de otra o cada una por su lado.
+                let known = pc.programs.get(dice.roll(3) as usize).map_or(path, |p: &Program| &p.id).clone();
+                let (own, what) = (own(i), if kinds[i] == 2 { What::Folder } else { app(&known) });
                 g.strata[l].bytes += size(&own);
                 g.strata[l].stones.push(Stone { bytes: size(&own), ..stone(path, path, 0, what) });
                 if kinds[i] <= 1 {
-                    pc.programs.push(Program { id: path.clone(), name: path.clone(), ..Default::default() });
-                    truth.push((Thing::Used(path.clone()), own, l == 1));
+                    if known == *path {
+                        pc.programs.push(Program { id: path.clone(), name: path.clone(), ..Default::default() });
+                    }
+                    truth.push((Thing::Used(known), own, l == 1));
                 }
                 continue;
             }
@@ -508,6 +526,27 @@ fn de_quien_es_una_piedra() {
     assert_eq!((whose("Viejo"), whose("Papelera")), (Some(Thing::Gone), Some(Thing::Bin)));
     assert_eq!((whose("Vídeos"), whose("Windows")), (None, None));
     assert_eq!(whose("Temp"), Some(Thing::Temp), "aunque no se vaya entera");
+    // De dos que se la llevan, la que se quita primero.
+    let room = Pc { junk: vec![group(JunkKind::AppCache, vec![item(r"C:\ProgramData\Viejo", 12)])], ..pc() }.room(&g);
+    let old = stones(&g).find(|(_, s)| s.name == "Viejo").unwrap().1;
+    assert_eq!(room.whose(Layer::Data, old).map(|w| room.offers()[w.unwrap()].thing.clone()), Some(Thing::Caches));
+    // Si lo único de paso está en otro sitio, marcarlo no se lleva nada de ella.
+    let room = Pc { junk: vec![group(JunkKind::CrashReports, vec![item(r"C:\Windows\Minidump\a.dmp", 1)])], ..pc() }.room(&g);
+    let temp = stones(&g).find(|(_, s)| s.name == "Temp").unwrap().1;
+    assert_eq!((room.offers()[0].thing.clone(), room.whose(Layer::Trash, temp)), (Thing::Temp, None));
+}
+
+/// Hay programas que se instalan dentro de la carpeta en la que guardan sus cosas: lo uno lo quita su desinstalador, y lo otro
+/// se queda guardado.
+#[test]
+fn un_programa_dentro_de_lo_que_guarda() {
+    let mut g = ground();
+    g.strata[1].stones[2].path = r"C:\Users\Ana\AppData\Roaming\Olvidado\app".into();
+    let mut room = pc().room(&g);
+    assert_eq!(list(&room).last_chunk::<3>().unwrap()[0], (Thing::Idle(id("olvidado")), 8, 6));
+    assert!(stones(&g).filter(|(_, s)| s.what == app("olvidado")).all(|(at, s)| room.whose(g.strata[at.0].layer, s).is_some_and(|w| w.is_ok())));
+    tick(&mut room, &[Thing::Idle(id("olvidado"))]);
+    assert_eq!((room.gain(), stones(&room.preview()).filter(|(_, s)| s.what == app("olvidado")).count()), ((8 * GB, 6 * GB), 0));
 }
 
 #[test]
@@ -620,6 +659,30 @@ fn lo_que_no_quitaria_varios_a_la_vez_no_se_ofrece() {
     // Es lo mismo que diría al ir a quitarlos.
     assert!(e.prepare(&programs[1]).yours.is_some());
     assert!(matches!(e.run_uninstaller(&programs[2], false, false, &AtomicBool::new(false)), Ok(UninstallOutcome::NoUninstaller)));
+}
+
+/// Los que se instalan con Windows Installer muchas veces no dicen dónde están. Lo suyo en «Archivos de programa» lo quita su
+/// desinstalador, como lo de cualquier otro, y si tiene dentro cosas del usuario tampoco se ofrece.
+#[test]
+fn el_que_no_dice_donde_esta() {
+    let dirs = KnownDirs::standard("Ana");
+    let (fs, now) = (Arc::new(MemFs::new()), std::time::SystemTime::now());
+    let p = Platform { reg: Arc::new(MemRegistry::new()), fs: fs.clone(), sys: Arc::new(NullSystem::default()), env: Arc::new(dirs.env_map()), dirs, demo: true };
+    let home = |name: &str| format!(r"C:\Program Files\Fabricante {name}\{name}");
+    let msi = |name: &str, code: &str| Program { id: id(name), name: id(name), publisher: Some(format!("Fabricante {name}")), uninstall_string: Some(format!("MsiExec.exe /X{{{code}}}")), msi_product_code: Some(format!("{{{code}}}")), ..Default::default() };
+    let programs = [msi("Navegante", "11111111-2222-3333-4444-555555555555"), msi("Aventurero", "66666666-7777-8888-9999-000000000000")];
+    for x in &programs {
+        fs.add_file(&format!(r"{}\{}.exe", home(&x.name), x.name), 500 << 20, now).add_file(&format!(r"C:\ProgramData\Fabricante {0}\{0}\datos.bin", x.name), 100 << 20, now);
+    }
+    fs.add_file(&format!(r"{}\saves\partida1.sav", home("Aventurero")), 1 << 20, now);
+    let e = Engine::new(p);
+    let drive = Drive { root: r"C:\".into(), label: String::new(), total: 500 * GB, free: 20 * GB };
+    let g = e.ground(&drive, &programs, &AtomicBool::new(false), &|_| {}).unwrap();
+    let of = |layer| g.strata.iter().find(|s| s.layer == layer).unwrap().stones.iter().map(|s| (s.name.as_str(), s.bytes >> 20)).collect::<Vec<_>>();
+    assert_eq!((of(Layer::Programs), of(Layer::Data)), (vec![("Aventurero", 501), ("Navegante", 500)], vec![("Aventurero", 100), ("Navegante", 100)]));
+    let room = e.room(g.clone(), &Known { programs: &programs, junk: &[], gone: &ScanReport::default(), permanent: false });
+    assert_eq!(room.offers().iter().map(|o| (o.thing.clone(), o.now >> 20, o.later >> 20)).collect::<Vec<_>>(), [(Thing::Used(id("Navegante")), 500, 100)]);
+    assert_eq!(room.whose(Layer::Programs, &g.strata.iter().find(|s| s.layer == Layer::Programs).unwrap().stones[0]), Some(Err(Why::Yours)));
 }
 
 /// El que se abre después de hacer la cuenta deja de estar olvidado.

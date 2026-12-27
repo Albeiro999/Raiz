@@ -264,7 +264,7 @@ impl Engine {
         inventory::store_programs(&self.p)
     }
 
-    /// Índice de «última vez usado» (UserAssist, BAM y Prefetch).
+    /// Índice de «última vez usado» (UserAssist, BAM, Prefetch y Steam).
     pub fn usage_index(&self) -> UsageIndex {
         crate::usage::build(&self.p)
     }
@@ -380,11 +380,12 @@ impl Engine {
     pub fn ground(&self, drive: &Drive, programs: &[Program], cancel: &AtomicBool, progress: &(dyn Fn(Ground) + Sync)) -> Option<Ground> {
         let mut map = disk::Map::new(&self.p, &drive.root);
         let mine = |prog: &Program| What::Program(prog.id.clone());
+        let kind = |prog: &Program| if wait::is_game(prog) { Layer::Games } else { Layer::Programs };
         for prog in programs {
             let home = crate::store::home(&self.p, prog);
             // `C:\XboxGames\Halo\Content`: el juego es la carpeta de encima.
             let xbox = home.as_deref().and_then(winpath::parent).filter(|up| winpath::parent(up).is_some_and(|x| winpath::file_name(&x).eq_ignore_ascii_case("XboxGames")));
-            let layer = if xbox.is_some() || wait::is_game(prog) { Layer::Games } else { Layer::Programs };
+            let layer = if xbox.is_some() { Layer::Games } else { kind(prog) };
             let hosts = self.hosts(prog, programs).into_iter().map(|h| h.dir);
             for dir in xbox.or(home).into_iter().chain(self.program_dirs(prog, programs)).chain(hosts) {
                 map.put(&dir, Rule::One(layer, mine(prog)), Some(&prog.name));
@@ -396,8 +397,10 @@ impl Engine {
             for dir in scan::data_dirs(&self.p, prog, &rivals) {
                 // Las apps de la Store que viven en otro disco guardan allí lo suyo.
                 let far = prog.store.as_ref().and_then(|_| crate::store::far(&self.p, &dir));
+                // Windows no siempre dice dónde está un programa: lo suyo en «Archivos de programa» es él, no lo que guarda.
+                let layer = if self.p.dirs.in_program_files(&dir) { kind(prog) } else { Layer::Data };
                 for dir in far.into_iter().chain([dir]) {
-                    map.put(&dir, Rule::One(Layer::Data, mine(prog)), Some(&prog.name));
+                    map.put(&dir, Rule::One(layer, mine(prog)), Some(&prog.name));
                 }
             }
         }
@@ -417,14 +420,15 @@ impl Engine {
             stats: &stats,
             kept: quarantine::kept_on(&self.p, &ground.drive.root),
             bin: self.p.sys.recycle_bin(Some(&ground.drive.root)).map_or(0, |b| b.bytes),
-            snag: &|p| self.snag(p, all, &stats[&p.id]),
+            snag: &|p, homes| self.snag(p, homes, all, &stats[&p.id]),
             mixed: &|p, dir| inspect(p)(&self.p, dir).is_some(),
         };
         room::build(ground, known, &facts)
     }
 
-    /// Por qué no se quita un programa junto con otros, sin mirarlo antes, si hay algo.
-    fn snag(&self, prog: &Program, all: &[Program], stats: &ProgramStats) -> Option<Why> {
+    /// Por qué no se quita un programa junto con otros, sin mirarlo antes, si hay algo. `homes`: donde se ha visto que está,
+    /// que puede no ser lo que dice.
+    fn snag(&self, prog: &Program, homes: &[&str], all: &[Program], stats: &ProgramStats) -> Option<Why> {
         if !stats.guests.is_empty() {
             return Some(Why::Host);
         }
@@ -433,7 +437,7 @@ impl Engine {
             Some(game) => dirs.first().is_some_and(|d| epic::plan(&self.p, game, d).is_some()),
             None => self.can_uninstall_silently(prog) || self.uninstall_command(prog, false).is_some(),
         };
-        if can { self.yours(prog, dirs.iter()).map(|_| Why::Yours) } else { Some(Why::NoUninstaller) }
+        if can { self.yours(prog, dirs.iter().map(String::as_str).chain(homes.iter().copied())).map(|_| Why::Yours) } else { Some(Why::NoUninstaller) }
     }
 
     /// De unos programas que llevaban meses sin abrirse, los que ya no se puede decir que sigan así.
@@ -550,13 +554,13 @@ impl Engine {
 
     /// Lo del usuario que se iría con el programa: Windows borra los datos de una app de la Store, y
     /// hay desinstaladores que se llevan su carpeta entera.
-    fn yours<'a>(&self, prog: &Program, dirs: impl Iterator<Item = &'a String>) -> Option<(String, Personal)> {
+    fn yours<'a>(&self, prog: &Program, dirs: impl Iterator<Item = &'a str>) -> Option<(String, Personal)> {
         // Steam solo quita lo que descargó: las partidas se quedan. Raíz hace lo mismo con los de Epic, y con
         // las de la Store guarda antes lo del usuario.
         if prog.is_store() || prog.is_epic() || self.launcher_of(prog, false).as_deref() == Some("Steam") {
             return None;
         }
-        dirs.filter_map(|d| crate::personal::inspect(&self.p, d).map(|k| (d.clone(), k))).max_by_key(|(_, k)| *k)
+        dirs.filter_map(|d| crate::personal::inspect(&self.p, d).map(|k| (d.to_string(), k))).max_by_key(|(_, k)| *k)
     }
 
     /// Guarda dónde vive el programa y cuánto ocupa ANTES de desinstalarlo (la carpeta
@@ -574,7 +578,7 @@ impl Engine {
             a.unseen = self.disk().map(|d| (d.free, size));
         }
         let hosts = self.hosts(prog, &all);
-        a.yours = self.yours(prog, a.measured.iter().chain(hosts.iter().map(|h| &h.dir)));
+        a.yours = self.yours(prog, a.measured.iter().chain(hosts.iter().map(|h| &h.dir)).map(String::as_str));
         a.guests = guests(hosts);
         a
     }
@@ -1494,6 +1498,35 @@ mod tests {
         // Un programa que no está en la lista que se da no tiene lista de ejecutables: sin Prefetch.
         e.invalidate();
         assert_eq!(e.stats(&solo[0], &[], &[], &usage).last_used, None);
+    }
+
+    /// Windows no apunta lo que abre Steam; Steam sí, lleve o no la cuenta Windows.
+    #[test]
+    fn de_un_juego_de_steam_lo_dice_steam() {
+        for tracking in [true, false] {
+            let (e, mut progs) = usage_machine(tracking);
+            let steam = r"C:\Program Files (x86)\Steam";
+            let put = |path: &str, text: &str| {
+                e.p.fs.create_dir_all(&winpath::parent(path).unwrap()).unwrap();
+                e.p.fs.write_file(path, text.as_bytes()).unwrap();
+            };
+            put(&format!(r"{steam}\steam.exe"), "x");
+            e.p.reg.set_value(Hive::LocalMachine, r"SOFTWARE\WOW6432Node\Valve\Steam", &RegValue::sz("InstallPath", steam)).unwrap();
+            let days = |n: i64| (Utc::now() - chrono::Duration::days(n)).timestamp();
+            for (id, folder, at) in [(1, "Viejo", days(300)), (2, "Nunca", 0), (3, "Mañana", days(-9))] {
+                put(&format!(r"{steam}\steamapps\appmanifest_{id}.acf"), &format!(r#""AppState" {{ "appid" "{id}" "installdir" "{folder}" "StateFlags" "4" "LastPlayed" "{at}" }}"#));
+                let dir = format!(r"{steam}\steamapps\common\{folder}");
+                put(&format!(r"{dir}\juego.exe"), "x");
+                progs.push(Program { id: folder.into(), name: folder.into(), install_location: Some(dir), ..Default::default() });
+            }
+            progs.push(Program { id: "steam".into(), name: "Steam".into(), install_location: Some(steam.into()), ..Default::default() });
+            e.invalidate();
+            let usage = e.usage_index();
+            assert_eq!(usage.tracking, tracking);
+            let last = |id: &str| age(e.stats(progs.iter().find(|p| p.id == id).unwrap(), &progs, &[], &usage).last_used);
+            assert_eq!((last("Viejo"), last("Nunca"), last("Mañana")), (Some(300), None, None));
+            assert_eq!(last("steam"), None, "la partida es del juego, no del programa que lo lleva dentro");
+        }
     }
 
     #[test]

@@ -13,8 +13,9 @@ use crate::fmt::{pad, truncate};
 
 /// Los programas que sí se usan, y los demás que Raíz no puede elegir: los mayores bastan.
 const BIGGEST: usize = 10;
-const NAME: usize = 36;
-const BYTES: usize = 18;
+/// Con esto, una fila cabe en una ventana de 120 columnas.
+const NAME: usize = 32;
+const BYTES: usize = 17;
 
 fn key(t: &Thing) -> &'static str {
     match t {
@@ -59,7 +60,8 @@ pub(crate) fn cmd_room(cx: &Ctx, unit: Option<&str>, free: Option<u64>, json: bo
             let id = if let Thing::Idle(id) | Thing::Used(id) = &o.thing { Some(id) } else { None };
             json!({ "what": key(&o.thing), "id": id, "name": text(o).0, "now": now, "later": later, "days": o.days, "ticked": o.ticked })
         }).collect();
-        return cx.json(&json!({ "drive": drive, "goal": goal, "enough": enough, "free_after": after, "later": later, "offers": list }));
+        // El disco, como estaba al medirlo: es de donde salen las demás cifras.
+        return cx.json(&json!({ "drive": room.ground().drive, "goal": goal, "enough": enough, "free_after": after, "later": later, "kept": room.kept(), "offers": list }));
     }
 
     cx.say(&cx.lang.fill("{} tiene {} libres.", "{} has {} free.", &[&unit, &size(free)]));
@@ -87,6 +89,8 @@ pub(crate) fn cmd_room(cx: &Ctx, unit: Option<&str>, free: Option<u64>, json: bo
     cx.say("");
     if now > 0 {
         cx.say(&cx.lang.fill("Con lo marcado, {} tendrá {} libres.", "With what is ticked, {} will have {} free.", &[&unit, &size(after)]));
+    } else if goal.is_none() {
+        cx.say(cx.t("Raíz no marca nada por su cuenta: elige tú.", "Raíz ticks nothing on its own: the choice is yours."));
     } else if enough {
         cx.say(cx.t("No hace falta quitar nada.", "There is no need to remove anything."));
     }
@@ -101,10 +105,11 @@ pub(crate) fn cmd_room(cx: &Ctx, unit: Option<&str>, free: Option<u64>, json: bo
     // Con qué se quita lo que marca Raíz. Las cachés se llevan también lo que ya no sirve.
     let has = |thing: Thing| room.ticked().any(|o| o.thing == thing);
     let how = [
-        (has(Thing::Caches), "clean --caches"),
-        (has(Thing::Temp) && !has(Thing::Caches), "clean"),
-        (has(Thing::Kept), "quarantine delete <id>"),
-        (room.ticked().any(|o| matches!(o.thing, Thing::Idle(_))), cx.t("uninstall <programa>", "uninstall <program>")),
+        (has(Thing::Caches), "clean --caches".to_string()),
+        (has(Thing::Temp) && !has(Thing::Caches), "clean".into()),
+        // Solo lo que se ha contado: lo que tiene cosas del usuario no está.
+        (has(Thing::Kept), format!("quarantine delete {}", room.kept().join(" "))),
+        (room.ticked().any(|o| matches!(o.thing, Thing::Idle(_))), cx.t("uninstall <programa>", "uninstall <program>").into()),
     ];
     if now == 0 {
         cx.say(cx.t("Esta orden no quita nada: solo hace la cuenta.", "This command removes nothing: it only does the sums."));
@@ -174,6 +179,47 @@ mod tests {
             // Dice con qué se quita lo marcado, y de Spotify, lo que se gana ahora y lo que se queda guardado.
             assert!(out.contains("raiz-cli clean --caches\n  raiz-cli uninstall <progra") && out.lines().any(|l| l.contains("Spotify") && l.contains(" 280 MB (4")), "{out}");
         }
+    }
+
+    /// Lo guardado que se cuenta es lo que se dice que hay que vaciar, y la orden vale tal cual.
+    #[test]
+    fn dice_que_guardado_ha_contado() {
+        let e = Engine::demo();
+        let run = |args: &[&str]| {
+            let (r, out) = exec(&e, Lang::Es, "", args);
+            r.unwrap();
+            out
+        };
+        let room = || serde_json::from_str::<Value>(&run(&["room", "C:", "--json"])).unwrap();
+        assert_eq!(room()["kept"], serde_json::json!([]));
+        // Hollow Grove deja partidas: lo suyo no se vacía así.
+        for name in ["Spotify", "Discord", "Hollow Grove"] {
+            run(&["uninstall", name, "--yes", "--force"]);
+        }
+        let ids: Vec<String> = serde_json::from_value(room()["kept"].clone()).unwrap();
+        let all = e.records();
+        assert!(ids.len() == 2 && ids.iter().all(|id| all.iter().any(|r| r.id == *id && r.program_name != "Hollow Grove")), "{ids:?}");
+        let text = run(&["room", "C:"]);
+        let order = text.lines().find_map(|l| l.trim().strip_prefix("raiz-cli quarantine delete ")).unwrap_or_else(|| panic!("{text}"));
+        assert_eq!(order.split(' ').collect::<Vec<_>>(), ids);
+        run(&[&["quarantine", "delete"], &order.split(' ').collect::<Vec<_>>()[..]].concat());
+        assert_eq!(room()["kept"], serde_json::json!([]));
+    }
+
+    /// Sin nada que marcar por su cuenta no se dice que no haga falta: hay más donde elegir.
+    #[test]
+    fn si_no_puede_marcar_nada_lo_dice() {
+        let e = Engine::demo();
+        exec(&e, Lang::Es, "", &["uninstall", "Vastlands of Oru", "--yes", "--force"]).0.unwrap();
+        for (lang, said, not) in [(Lang::Es, "Raíz no marca nada por su cuenta: elige tú.", "No hace falta"), (Lang::En, "Raíz ticks nothing on its own: the choice is yours.", "no need")] {
+            let (r, out) = exec(&e, lang, "", &["room", "D:"]);
+            r.unwrap();
+            assert!(out.contains("[ ] Neon Caravan") && !out.contains("[x]") && out.contains(said) && !out.contains(not), "{out}");
+        }
+        // Con una meta que ya se cumple, sí.
+        let (r, out) = exec(&e, Lang::Es, "", &["room", "D:", "--free", "1"]);
+        r.unwrap();
+        assert!(out.contains("No hace falta quitar nada."), "{out}");
     }
 
     /// `clean` borra lo mismo que se ha contado.

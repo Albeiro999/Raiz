@@ -596,6 +596,12 @@ pub struct KnownDirs {
 }
 
 impl KnownDirs {
+    /// ¿Está en «Archivos de programa», o en la carpeta de los que se instalan para un solo usuario?
+    pub fn in_program_files(&self, path: &str) -> bool {
+        let own = winpath::join(&self.local_app_data, "Programs");
+        [&self.program_files, &self.program_files_x86, &own].iter().any(|r| winpath::depth(r) > 0 && winpath::is_strictly_within(path, r))
+    }
+
     /// Estructura típica de Windows con el usuario dado. Útil en pruebas y en la demo.
     pub fn standard(user: &str) -> Self {
         let profile = format!(r"C:\Users\{user}");

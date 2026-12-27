@@ -130,6 +130,12 @@ impl Inventory {
         !p.is_runtime && self.days(p).is_some_and(|d| d >= IDLE_DAYS) && self.stats.get(&p.id).is_some_and(|s| !s.autostart && s.running_processes == 0)
     }
 
+    /// Quién dice cuándo se abrieron: de los juegos de Steam, también Steam.
+    pub fn noted_by(lang: Lang, progs: &[&Program]) -> &'static str {
+        let steam = |p: &&Program| raiz_core::wait::game_of(p).is_some_and(|(store, _)| store == "steam");
+        if progs.iter().any(steam) { lang.pick("Windows y Steam", "Windows and Steam") } else { "Windows" }
+    }
+
     /// Ya se sabe cuándo se abrió cada programa, aunque aún se mida lo que ocupan.
     pub fn usage_known(&self) -> bool {
         self.loaded && (!self.measuring || (self.complete && self.programs.iter().all(|p| self.stats.contains_key(&p.id))))
@@ -1024,7 +1030,10 @@ impl RaizApp {
         match confirm {
             Confirm::NeedsAdmin { .. } => self.wiz_admin(yes),
             _ if !yes => {}
-            Confirm::BatchStart => self.start_batch(),
+            Confirm::BatchStart => {
+                let ids = std::mem::take(&mut self.list.checked);
+                self.start_batch(&ids);
+            }
             Confirm::EmptyAll => {
                 self.emptying_all = true;
                 let ids: Vec<String> = self.records.iter().filter(|r| !r.restored && !r.permanent).map(|r| r.id.clone()).collect();
@@ -1103,8 +1112,8 @@ impl RaizApp {
             ("programs", _) => self.page = Page::Programs,
             ("details", Some(p)) => self.focus_program(&p.id),
             ("batch", _) => {
-                self.list.checked = self.inv.programs.iter().filter(|p| ["VLC", "7-Zip", "WinRAR", "Free PDF"].iter().any(|n| p.name.contains(n))).map(|p| p.id.clone()).collect();
-                self.start_batch();
+                let ids = self.inv.programs.iter().filter(|p| ["VLC", "7-Zip", "WinRAR", "Free PDF"].iter().any(|n| p.name.contains(n))).map(|p| p.id.clone()).collect();
+                self.start_batch(&ids);
             }
             ("wizard-prepare" | "wizard-run" | "wizard-run-done", Some(p)) => self.start_wizard(p, Mode::Normal),
             ("wizard-look", Some(p)) => self.start_wizard(p, Mode::Look),

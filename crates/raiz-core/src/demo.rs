@@ -823,7 +823,7 @@ fn hollow_grove(c: &Ctx, out: &mut Vec<Official>) {
         size_kb: 0,
         msi: false,
     });
-    let note = games::manifest(c, &steam, 1_234_560, "Hollow Grove");
+    let note = games::manifest(c, &steam, 1_234_560, "Hollow Grove", 240);
     let mut o = off("Hollow Grove", &[], &[&dir, &note], vec![un]);
     o.markers.push("steam://uninstall/1234560".into());
     out.push(o);
@@ -1689,13 +1689,10 @@ pub fn demo_platform() -> Platform {
             (format!(r"{}\WinRAR\WinRAR.exe", d.program_files), 3, 4),
             (format!(r"{}\Adobe\Acrobat DC\Acrobat\Acrobat.exe", d.program_files), 11, 60),
             // Los que más pesan y llevan meses sin abrirse.
-            (format!(r"{}\Steam\steamapps\common\Hollow Grove\HollowGrove.exe", d.program_files_x86), 28, 240),
             (format!(r"{}\NVIDIA Corporation\NVIDIA GeForce Experience\NVIDIA GeForce Experience.exe", d.program_files), 8, 220),
             (format!(r"{}\nodejs\node.exe", d.program_files), 17, 190),
             (r"C:\Windows\System32\notepad.exe".to_string(), 33, 4),
             (format!(r"{}\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe", d.program_files_x86), 40, 6),
-            (r"D:\SteamLibrary\steamapps\common\Vastlands of Oru\Vastlands.exe".to_string(), 52, 215),
-            (r"D:\SteamLibrary\steamapps\common\Cumbres de Ferralón\Ferralon.exe".to_string(), 96, 1),
             (format!(r"{}\Epic Games\MareaDeCobre\Marea.exe", d.program_files), 18, 47),
             (r"D:\Epic Games\JardinesEnOrbita\Jardines.exe".to_string(), 25, 12),
         ],

@@ -36,6 +36,8 @@ struct Basis {
 pub(super) struct RoomState {
     /// La última cuenta que se pidió, y con qué.
     asked: Option<(u64, Basis)>,
+    /// La que ha llegado.
+    got: u64,
     /// Lo que se puede quitar. `None`: aún no se sabe.
     room: Option<Room>,
     goals: Vec<u64>,
@@ -53,11 +55,17 @@ pub(super) struct RoomState {
 }
 
 /// Lo que se está haciendo.
+#[derive(Default)]
 struct Work {
     id: u64,
     cancel: Arc<AtomicBool>,
     now: Vec<Thing>,
     done: Vec<Thing>,
+    /// Lo que se ha liberado y lo que se ha guardado por si acaso.
+    freed: u64,
+    kept: u64,
+    /// Lo que no se pudo quitar.
+    stuck: usize,
     /// Los programas, que se quitan después, uno detrás de otro.
     programs: Vec<String>,
 }
@@ -67,8 +75,6 @@ pub(super) struct Won {
     root: String,
     /// Lo que había libre antes.
     free: u64,
-    /// Lo que no se pudo quitar.
-    stuck: usize,
     /// Ya se ha visto: al salir de la página se olvida.
     pub(super) told: bool,
 }
@@ -101,6 +107,11 @@ pub(super) enum Act {
 impl RoomState {
     pub(super) fn busy(&self) -> bool {
         self.work.is_some()
+    }
+
+    /// Lo que se ve es la última cuenta que se pidió. Si no, enseguida cambia.
+    fn fresh(&self) -> bool {
+        self.asked.as_ref().is_some_and(|(id, _)| *id == self.got)
     }
 
     /// Otro disco: lo que se quería del de antes no vale.
@@ -193,6 +204,7 @@ fn why_not(lang: Lang, layer: Layer) -> &'static str {
     match layer {
         Layer::Yours => lang.pick("Es tuyo: Raíz no lo toca.", "It is yours: Raíz does not touch it."),
         Layer::Windows => lang.pick("Raíz no toca Windows.", "Raíz does not touch Windows."),
+        Layer::Kept => lang.pick("Raíz lo guarda por si acaso. Se vacía en Historial.", "Raíz keeps it just in case. You can empty it in History."),
         _ => lang.pick("Raíz no sabe si se puede quitar, así que lo deja.", "Raíz doesn't know if it can be removed, so it leaves it."),
     }
 }
@@ -223,8 +235,8 @@ impl RaizApp {
 
     /// Pide la cuenta si algo ha cambiado. Da qué se está esperando.
     pub(super) fn look_room(&mut self) -> Option<Wait> {
-        // Mientras se quitan cosas vale lo que ya se eligió.
-        let st = self.land.room.as_ref().filter(|r| !r.busy())?;
+        // Mientras se quitan cosas vale lo que ya se eligió, y mientras se pregunta, lo que se está diciendo.
+        let st = self.land.room.as_ref().filter(|r| !r.busy() && self.confirm != Some(Confirm::Room))?;
         let basis = match self.room_basis() {
             Ok(b) => b,
             Err(wait) => return Some(wait),
@@ -247,6 +259,7 @@ impl RaizApp {
             if st.busy() || st.asked.as_ref().is_none_or(|(a, _)| *a != id) {
                 return;
             }
+            st.got = id;
             match room {
                 Ok(room) => st.take(*room),
                 Err(e) => {
@@ -262,17 +275,15 @@ impl RaizApp {
             RoomMsg::Doing(things) => work.now = things,
             RoomMsg::Did(things, did) => {
                 work.now.clear();
-                let (error, stuck) = match &did {
-                    Did::Cleaned(r) => (r.as_ref().err(), r.as_ref().map_or(0, |o| o.skipped)),
-                    Did::Emptied(r) => (r.as_ref().err(), 0),
-                    Did::Removed(r) => (r.as_ref().err(), r.as_ref().map_or(0, |r| r.failed().len())),
+                let (error, freed, kept, stuck) = match &did {
+                    Did::Cleaned(Ok(o)) => (None, o.freed, o.kept, o.skipped),
+                    Did::Emptied(Ok(o)) => (None, o.bytes, 0, 0),
+                    Did::Removed(Ok(r)) => (None, if r.permanent { r.bytes } else { 0 }, if r.permanent { 0 } else { r.bytes }, r.failed().len()),
+                    Did::Cleaned(Err(e)) | Did::Emptied(Err(e)) | Did::Removed(Err(e)) => (Some(i18n::fail(lang, e)), 0, 0, 0),
                 };
-                let error = error.map(|e| i18n::fail(lang, e));
+                (work.freed, work.kept, work.stuck) = (work.freed.saturating_add(freed), work.kept.saturating_add(kept), work.stuck + stuck);
                 if error.is_none() {
                     work.done.extend(things);
-                }
-                if let Some(w) = &mut self.land.won {
-                    w.stuck += stuck;
                 }
                 st.settle();
                 if let Did::Removed(Ok(rec)) = &did {
@@ -285,11 +296,15 @@ impl RaizApp {
             }
             RoomMsg::Finished { awake } => {
                 let mut programs = if work.cancel.load(Ordering::SeqCst) { Vec::new() } else { std::mem::take(&mut work.programs) };
+                let end = how_it_went(lang, work);
                 self.land.room = None;
                 self.cleanup.held = false;
                 self.history.all_done();
                 self.rescan_cleanup();
                 self.land.outdated();
+                if !end.is_empty() {
+                    self.toast(ctx, ToastKind::Info, end);
+                }
                 // Se marcaron por llevar meses sin abrirse, y ya no es verdad.
                 let names: Vec<String> = programs.extract_if(.., |id| awake.contains(id)).filter_map(|id| self.inv.get(&id).map(|p| p.name.clone())).collect();
                 if !names.is_empty() {
@@ -299,11 +314,13 @@ impl RaizApp {
                 if programs.is_empty() {
                     return;
                 }
-                self.list.checked = programs.into_iter().collect();
                 if self.wizard.is_some() || self.batch.is_some() {
+                    self.list.checked.extend(programs);
                     self.toast(ctx, ToastKind::Note, lang.pick("Los programas que elegiste siguen marcados en Programas.", "The programs you chose are still ticked in Programs."));
                 } else {
-                    self.start_batch();
+                    // Si se estaba preguntando por otros, siguen marcados para después.
+                    self.confirm.take_if(|c| *c == Confirm::BatchStart);
+                    self.start_batch(&programs.into_iter().collect());
                 }
             }
         }
@@ -330,7 +347,7 @@ impl RaizApp {
                     st.settle();
                 }
             }
-            (Act::Ask, Some(st)) if st.offers().iter().any(|o| o.ticked) => self.confirm = Some(Confirm::Room),
+            (Act::Ask, Some(st)) if st.fresh() && st.offers().iter().any(|o| o.ticked) => self.confirm = Some(Confirm::Room),
             _ => {}
         }
     }
@@ -345,13 +362,12 @@ impl RaizApp {
         let of = |f: fn(&Thing) -> bool| room.offers().iter().zip(&shares).filter(|(o, _)| o.ticked && f(&o.thing)).collect::<Vec<_>>();
         let size = |list: &[(&Offer, &(u64, u64))]| fmt_size(lang, worker::sum_bytes(list.iter().map(|(_, (now, later))| now.saturating_add(*later))));
         let mut out = Vec::new();
-        // Los que se usan los ha elegido el usuario uno a uno: se dicen todos, y antes que los olvidados.
-        let (mut programs, idle) = (of(|t| matches!(t, Thing::Used(_))), of(|t| matches!(t, Thing::Idle(_))));
-        let shown = programs.len().max(5);
-        programs.extend(idle);
+        // Se dicen todos, y antes los que se usan: los ha elegido el usuario uno a uno.
+        let mut programs = of(|t| matches!(t, Thing::Used(_)));
+        programs.extend(of(|t| matches!(t, Thing::Idle(_))));
         if !programs.is_empty() {
             let names: Vec<String> = programs.iter().map(|(o, _)| offer_text(lang, o, &self.inv.programs).0).collect();
-            let who = i18n::some_names(lang, &names.iter().map(String::as_str).collect::<Vec<_>>(), shown);
+            let who = i18n::some_names(lang, &names.iter().map(String::as_str).collect::<Vec<_>>(), names.len());
             let mut text = if names.len() == 1 {
                 lang.fill("Desinstala {}. Si abre su ventana, contesta ahí. Para volver a usarlo habrá que instalarlo.", "Uninstalls {}. If it opens its window, answer there. To use it again you will have to install it.", &[&who])
             } else {
@@ -372,7 +388,7 @@ impl RaizApp {
         }
         let bin = of(|t| *t == Thing::Bin);
         if !bin.is_empty() {
-            out.push(lang.fill("Vacía la papelera de {}: mira antes si hay algo que quieras.", "Empties the Recycle Bin of {}: check first if there is anything you want.", &[&unit]));
+            out.push(lang.fill("Vacía la papelera de {} (mira antes si hay algo que quieras).", "Empties the Recycle Bin of {} (check first if there is anything you want).", &[&unit]));
         }
         let left = of(|t| matches!(t, Thing::Gone | Thing::Maybe(_) | Thing::Setups));
         if !left.is_empty() {
@@ -427,9 +443,9 @@ impl RaizApp {
             steps.push((things, RoomStep::Remove { name: cleanup::removed_name(lang, &report), report: Box::new(report) }));
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        st.work = Some(Work { id, cancel: cancel.clone(), now: Vec::new(), done: Vec::new(), programs });
+        st.work = Some(Work { id, cancel: cancel.clone(), programs, ..Work::default() });
         st.settle();
-        self.land.won = Some(Won { root: root.clone(), free, stuck: 0, told: false });
+        self.land.won = Some(Won { root: root.clone(), free, told: false });
         self.cleanup.held = true;
         worker::make_room(self.engine.clone(), self.tx.clone(), id, root, steps, idle, self.settings.permanent_delete, cancel);
     }
@@ -482,14 +498,14 @@ impl RaizApp {
         let ready = st.room.is_some() && !st.busy() && wait.is_none();
         let whose = |q: &Piece| st.room.as_ref()?.whose(q.layer, stone_of(q)?);
         let mut lit = None;
+        let show = ui.scope_id().with("a la vista");
         if let Some((q, s)) = resp.hover_pos().filter(|_| ready && shown.t >= 1.0).and_then(|at| shown.scene.hit(at).1).and_then(|q| Some((q, stone_of(&q)?))) {
             let of = whose(&q);
             lit = of.and_then(Result::ok);
             let text = match of {
-                Some(Ok(i)) if st.offers()[i].ticked => lang.pick("Pulsa para dejarlo.", "Click to leave it."),
-                Some(Ok(_)) => lang.pick("Pulsa para quitarlo.", "Click to remove it."),
-                Some(Err(why)) => why_text(lang, why),
-                None => why_not(lang, q.layer),
+                Some(Ok(i)) => self.stone_act(st, i),
+                Some(Err(why)) => why_text(lang, why).into(),
+                None => why_not(lang, q.layer).into(),
             };
             resp.clone().on_hover_ui_at_pointer(|ui| {
                 ui.set_max_width(320.0);
@@ -502,6 +518,8 @@ impl RaizApp {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 if resp.clicked() {
                     *act = Some(super::Act::Room(Act::Tick(i)));
+                    // Quitada del dibujo, donde se ve lo que se ha elegido, y donde se deshace, es en su fila.
+                    ui.data_mut(|d| d.insert_temp(show, i));
                 }
             }
         }
@@ -509,7 +527,8 @@ impl RaizApp {
         let aim = st.goal.map_or(line, |goal| level(canvas, goal, g.drive.total)).clamp(canvas.top() + 15.0, canvas.bottom() - 15.0);
         // Antes que la lista, para que el tabulador siga lo que se ve.
         let grip = ready.then(|| self.room_grip(ui, canvas, aim, st, g, act));
-        lit = self.room_column(ui, column, st, g, wait, lit, act).or(lit);
+        let show = ui.data_mut(|d| d.remove_temp::<usize>(show));
+        lit = self.room_column(ui, column, st, g, wait, (lit, show), act).or(lit);
         if let Some(i) = lit.filter(|_| shown.t >= 1.0) {
             let mut m = Mesh::default();
             shown.scene.pieces.iter().filter(|q| whose(q) == Some(Ok(i))).for_each(|q| strata::stone_lit(&mut m, q, &p, kit::feather(ui)));
@@ -556,7 +575,8 @@ impl RaizApp {
         let mut goal = None;
         if let Some(at) = resp.interact_pointer_pos() {
             if resp.drag_started() {
-                ui.data_mut(|d| d.insert_temp(resp.id, at.y - aim));
+                // Con el disco casi lleno la pastilla no llega hasta donde está la hierba.
+                ui.data_mut(|d| d.insert_temp(resp.id, at.y - level(canvas, value, total)));
             } else if resp.dragged() && resp.drag_delta().y != 0.0 {
                 goal = Some(wished(canvas, at.y - ui.data(|d| d.get_temp::<f32>(resp.id)).unwrap_or_default(), total));
             }
@@ -583,9 +603,25 @@ impl RaizApp {
         Grip { pill, text, resp: resp.on_hover_cursor(CursorIcon::ResizeVertical) }
     }
 
-    /// La columna: qué se puede quitar y, abajo, cómo quedará. `lit`: lo señalado en el corte. Da la fila señalada.
+    /// Qué pasa al pulsar la piedra de esa cosa.
+    fn stone_act(&self, st: &RoomState, i: usize) -> String {
+        let (lang, o) = (self.lang, &st.offers()[i]);
+        let program = matches!(o.thing, Thing::Idle(_) | Thing::Used(_)).then(|| offer_text(lang, o, &self.inv.programs).0);
+        let text = match (&program, o.ticked) {
+            (Some(name), false) => lang.fill("Pulsa para desinstalar {}.", "Click to uninstall {}.", &[name]),
+            (None, false) => lang.pick("Pulsa para quitarlo.", "Click to remove it.").into(),
+            (Some(name), true) => lang.fill("Se desinstalará {}. Pulsa para dejarlo.", "{} will be uninstalled. Click to leave it.", &[name]),
+            (None, true) => lang.pick("Pulsa para dejarlo.", "Click to leave it.").into(),
+        };
+        // La piedra pesa más de lo que se gana ahora.
+        let later = st.room.as_ref().map_or(0, |r| r.shares()[i].1);
+        if later < CRUMBS { text } else { lang.fill("{} {} se guardan por si acaso.", "{} {} is kept just in case.", &[&text, &fmt_size(lang, later)]) }
+    }
+
+    /// La columna: qué se puede quitar y, abajo, cómo quedará. `lit`: lo señalado en el corte; `show`: lo que se acaba de pulsar
+    /// en él. Da la fila señalada.
     #[allow(clippy::too_many_arguments)]
-    fn room_column(&self, ui: &mut Ui, column: Rect, st: &RoomState, g: &Ground, wait: Option<&Wait>, lit: Option<usize>, act: &mut Option<super::Act>) -> Option<usize> {
+    fn room_column(&self, ui: &mut Ui, column: Rect, st: &RoomState, g: &Ground, wait: Option<&Wait>, (lit, show): (Option<usize>, Option<usize>), act: &mut Option<super::Act>) -> Option<usize> {
         let (p, lang) = (Palette::of(ui), self.lang);
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(column).id_salt("hacer-sitio"));
         if let Some(wait) = wait {
@@ -624,6 +660,9 @@ impl RaizApp {
                         if row.hovered() || row.has_focus() {
                             seen = Some(i);
                         }
+                        if show == Some(i) {
+                            row.scroll_to_me(Some(Align::Center));
+                        }
                         if row.clicked() {
                             *act = Some(super::Act::Room(Act::Tick(i)));
                         }
@@ -661,7 +700,7 @@ impl RaizApp {
                 }
             }
             None => {
-                if kit::btn(lang.pick("Hacer sitio", "Make room")).icon(icons::SHOVEL).primary().enabled(offers.iter().any(|o| o.ticked)).width(column.width()).show(ui).clicked() {
+                if kit::btn(lang.pick("Hacer sitio", "Make room")).icon(icons::SHOVEL).primary().enabled(st.fresh() && offers.iter().any(|o| o.ticked)).width(column.width()).show(ui).clicked() {
                     *act = Some(super::Act::Room(Act::Ask));
                 }
             }
@@ -729,6 +768,10 @@ impl RaizApp {
             out.push(line(lang.pick("Haciendo sitio…", "Making room…"), p.dim));
             return out;
         }
+        if !st.fresh() {
+            out.push(line(lang.pick("Algo ha cambiado: haciendo la cuenta otra vez…", "Something changed: doing the sums again…"), p.dim));
+            return out;
+        }
         let (more, short, later) = (free.saturating_sub(g.drive.free), st.short(), st.room.as_ref().map_or(0, |r| r.gain().1));
         if short > 0 {
             out.push(line(&lang.fill("Faltan {} para tener {}. Elige tú algo más.", "{} more needed to have {}. Choose something else yourself.", &[&fmt_size(lang, short), &gigs(lang, st.goal.unwrap_or(0))]), p.warn));
@@ -751,6 +794,11 @@ impl RaizApp {
         let after = st.after.as_ref().unwrap_or(g);
         let free = after.drive.free;
         full_mark(ui.painter(), canvas, lang, g, p.faint);
+        let sky = line - canvas.top();
+        let (title, _) = sky_sign(ground, canvas, lang, after, p.text);
+        let sub = (free > now && sky >= title.size().y + 42.0).then(|| kit::galley_fit(ground, &lang.fill("ahora hay {}", "{} now", &[&fmt_size(lang, now)]), theme::body(14.0), p.dim, canvas.width() - 40.0));
+        let tall = title.size().y + sub.as_ref().map_or(0.0, |s| s.size().y);
+        let sign = Rect::from_min_size(pos2(canvas.left() + 28.0, canvas.top() + (sky - tall) / 2.0 - 4.0), vec2(title.size().x.max(sub.as_ref().map_or(0.0, |s| s.size().x)), tall));
         // ---- Lo que se gana: desde donde está ahora la hierba
         let was = level(canvas, now, total);
         if line - was > 3.0 {
@@ -759,19 +807,16 @@ impl RaizApp {
             let mut m = Mesh::default();
             strata::fade(&mut m, Rangef::new(canvas.right(), beside), Rangef::new(was, line), [won, won]);
             ui.painter().add(Shape::mesh(m));
-            ground.extend(Shape::dashed_line(&[pos2(canvas.left() + 28.0, was), pos2(canvas.right(), was)], Stroke::new(1.0, p.accent.gamma_multiply(0.7)), 3.0, 4.0));
+            // Por detrás de la cifra, no por encima.
+            let from = if sky >= 38.0 && sign.expand2(vec2(0.0, 3.0)).y_range().contains(was) { sign.right() + 12.0 } else { sign.left() };
+            ground.extend(Shape::dashed_line(&[pos2(from, was), pos2(canvas.right(), was)], Stroke::new(1.0, p.accent.gamma_multiply(0.7)), 3.0, 4.0));
         }
-        let sky = line - canvas.top();
-        let (title, _) = sky_sign(ground, canvas, lang, after, p.text);
         if sky >= 38.0 {
             let color = p.text.lerp_to_gamma(p.danger, strata::alarm(free as f32 / total.max(1) as f32));
-            let sub = (free > now && sky >= title.size().y + 42.0).then(|| kit::galley_fit(ground, &lang.fill("ahora hay {}", "{} now", &[&fmt_size(lang, now)]), theme::body(14.0), p.dim, canvas.width() - 40.0));
-            let tall = title.size().y + sub.as_ref().map_or(0.0, |s| s.size().y);
-            let at = pos2(canvas.left() + 28.0, canvas.top() + (sky - tall) / 2.0 - 4.0);
             if let Some(sub) = sub {
-                ground.galley(at + vec2(1.0, title.size().y - 2.0), sub, p.dim);
+                ground.galley(sign.min + vec2(1.0, title.size().y - 2.0), sub, p.dim);
             }
-            ground.galley_with_override_text_color(at, title, color);
+            ground.galley_with_override_text_color(sign.min, title, color);
         }
     }
 
@@ -781,10 +826,23 @@ impl RaizApp {
         if now.root != won.root || now.free < won.free + GB / 10 {
             return None;
         }
-        let text = lang.fill("Has hecho sitio: tenías {} libres y ahora {}.", "You made room: you had {} free and now {}.", &[&fmt_size(lang, won.free), &fmt_size(lang, now.free)]);
-        let stuck = (won.stuck > 0).then(|| lang.count(won.stuck, ("archivo estaba en uso y se queda.", "archivos estaban en uso y se quedan."), ("file was in use and stays.", "files were in use and stay.")));
-        Some([Some(text), stuck].into_iter().flatten().collect::<Vec<_>>().join(" "))
+        Some(lang.fill("Has hecho sitio: tenías {} libres y ahora {}.", "You made room: you had {} free and now {}.", &[&fmt_size(lang, won.free), &fmt_size(lang, now.free)]))
     }
+}
+
+/// Cómo ha acabado lo que ha quitado Raíz. Vacío si no ha llegado a quitar nada.
+fn how_it_went(lang: Lang, work: &Work) -> String {
+    let mut out = Vec::new();
+    if work.freed > 0 {
+        out.push(lang.fill("Hecho: {} liberados.", "Done: {} freed.", &[&fmt_size(lang, work.freed)]));
+    }
+    if work.kept > 0 {
+        out.push(lang.fill("{} se guardan por si acaso: ese sitio se gana al vaciarlos en Historial.", "{} is kept just in case: you gain that space when you empty it in History.", &[&fmt_size(lang, work.kept)]));
+    }
+    if work.stuck > 0 {
+        out.push(lang.count(work.stuck, ("archivo estaba en uso y se queda.", "archivos estaban en uso y se quedan."), ("file was in use and stays.", "files were in use and stay.")));
+    }
+    out.join(" ")
 }
 
 #[cfg(test)]

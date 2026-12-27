@@ -23,7 +23,7 @@ fn offers(g: &Ground, temp: u64) -> Room {
     let items = vec![JunkItem { path: r"C:\Users\Ana\AppData\Local\Temp\a".into(), is_dir: true, size: temp * GB, modified: None }];
     let junk = [JunkGroup { kind: JunkKind::UserTemp, app: None, bytes: temp * GB, items, selected: false, busy: None }];
     let known = Known { programs: &programs, junk: if temp > 0 { &junk } else { &[] }, gone: &ScanReport::default(), permanent: false };
-    room::build(g.clone(), &known, &Facts { stats: &stats, kept: Vec::new(), bin: 0, snag: &|_| None, mixed: &|_, _| false })
+    room::build(g.clone(), &known, &Facts { stats: &stats, kept: Vec::new(), bin: 0, snag: &|_, _| None, mixed: &|_, _| false })
 }
 
 fn ticked(st: &RoomState) -> Vec<Thing> {
@@ -101,7 +101,7 @@ fn mientras_se_quita_el_dibujo_dice_la_verdad() {
     let g = ground();
     let mut st = RoomState::default();
     st.take(offers(&g, 3));
-    st.work = Some(Work { id: 1, cancel: Arc::default(), now: vec![Thing::Temp], done: Vec::new(), programs: vec!["viejo".into()] });
+    st.work = Some(Work { id: 1, now: vec![Thing::Temp], programs: vec!["viejo".into()], ..Work::default() });
     st.settle();
     assert_eq!((st.after.as_ref().unwrap().drive.free / GB, ticked(&st).len()), (20, 2), "nada se ha ido, y lo elegido sigue elegido");
     st.work.as_mut().unwrap().done.push(Thing::Temp);

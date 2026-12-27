@@ -1,4 +1,5 @@
-//! Última vez usado: UserAssist (HKCU), BAM (HKLM) y Prefetch.
+//! Última vez usado: UserAssist (HKCU), BAM (HKLM) y Prefetch. De un juego de Steam, además, lo que dice Steam:
+//! Windows no apunta en UserAssist lo que abre otro programa, y los otros dos solo se acuerdan de lo reciente.
 use std::collections::HashMap;
 
 use chrono::{DateTime, Duration, Utc};
@@ -22,23 +23,17 @@ pub struct UsageIndex {
     pub store: Vec<(String, DateTime<Utc>)>,
     /// (nombre del ejecutable en mayúsculas y recortado, última ejecución): Prefetch no dice la carpeta
     pub prefetch: Vec<(String, DateTime<Utc>)>,
+    /// (carpeta normalizada de un juego, última partida según Steam)
+    pub games: Vec<(String, DateTime<Utc>)>,
     /// ¿Windows apunta lo que se abre? Si no, «sin datos» no significa «sin usar».
     pub tracking: bool,
 }
 
 impl UsageIndex {
-    /// La fecha solo vale si no es del futuro y, sin seguimiento, es reciente: algo usado hace
-    /// poco es verdad venga de donde venga.
-    fn usable(&self, t: DateTime<Utc>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        if t - now > Duration::days(FUTURE_SLACK_DAYS) || (!self.tracking && now - t > Duration::days(FRESH_DAYS)) {
-            return None;
-        }
-        Some(t.min(now))
-    }
-
-    fn newest<'a>(&self, dates: impl Iterator<Item = &'a DateTime<Utc>>) -> Option<DateTime<Utc>> {
-        let now = Utc::now();
-        dates.filter_map(|t| self.usable(*t, now)).max()
+    /// Una fecha de Windows solo vale, sin seguimiento, si es reciente: algo usado hace poco es
+    /// verdad venga de donde venga.
+    fn newest<'a>(&self, notes: impl Iterator<Item = &'a (String, DateTime<Utc>)>) -> Option<DateTime<Utc>> {
+        latest(notes).filter(|t| self.tracking || Utc::now() - t <= Duration::days(FRESH_DAYS))
     }
 
     /// Fecha más reciente de las entradas que están dentro de alguna de las carpetas.
@@ -48,17 +43,24 @@ impl UsageIndex {
     }
 
     /// Última vez que se abrió algo del programa: lo que `is_mine` reconoce por su ruta
-    /// (normalizada) y, por el nombre, sus ejecutables en Prefetch.
+    /// (normalizada) y, por el nombre, sus ejecutables en Prefetch. Steam lleva su propia cuenta de
+    /// los suyos: vale aunque Windows no lleve ninguna.
     pub fn last_used(&self, is_mine: &dyn Fn(&str) -> bool, exes: &[String]) -> Option<DateTime<Utc>> {
         let names: Vec<String> = exes.iter().map(|e| prefetch_key(e)).filter(|e| !e.is_empty()).collect();
-        let pf = self.newest(self.prefetch.iter().filter(|(n, _)| names.contains(n)).map(|(_, t)| t));
-        self.newest(self.entries.iter().filter(|(path, _)| is_mine(path)).map(|(_, t)| t)).max(pf)
+        let windows = self.entries.iter().filter(|(path, _)| is_mine(path)).chain(self.prefetch.iter().filter(|(n, _)| names.contains(n)));
+        self.newest(windows).max(latest(self.games.iter().filter(|(dir, _)| is_mine(dir))))
     }
 
     /// Última vez que se usó una app de la Store, por su familia.
     pub fn last_used_store(&self, family: &str) -> Option<DateTime<Utc>> {
-        self.newest(self.store.iter().filter(|(f, _)| f.eq_ignore_ascii_case(family)).map(|(_, t)| t))
+        self.newest(self.store.iter().filter(|(f, _)| f.eq_ignore_ascii_case(family)))
     }
+}
+
+/// La fecha más reciente de las que no son del futuro.
+fn latest<'a>(notes: impl Iterator<Item = &'a (String, DateTime<Utc>)>) -> Option<DateTime<Utc>> {
+    let now = Utc::now();
+    notes.map(|(_, t)| *t).filter(|t| *t - now <= Duration::days(FUTURE_SLACK_DAYS)).max().map(|t| t.min(now))
 }
 
 pub fn prefetch_key(name: &str) -> String {
@@ -266,6 +268,7 @@ pub fn build(p: &Platform) -> UsageIndex {
     let newest = scan_userassist(p, &mut idx, now);
     scan_bam(p, &mut idx.entries);
     scan_prefetch(p, &mut idx.prefetch);
+    idx.games = crate::steam::played(p);
     let off = p.reg.value(Hive::CurrentUser, ADVANCED, "Start_TrackProgs").and_then(|v| v.as_u32()) == Some(0);
     idx.tracking = !off && newest.is_some_and(|t| now - t <= Duration::days(FRESH_DAYS));
     idx

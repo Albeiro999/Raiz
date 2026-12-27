@@ -376,7 +376,7 @@ impl RaizApp {
             } else {
                 lang.count(real().count(), ("programa instalado", "programas instalados"), ("program installed", "programs installed"))
             };
-            let idle = real().filter(|q| self.inv.idle(q)).count();
+            let idle: Vec<&Program> = real().filter(|q| self.inv.idle(q)).collect();
             let sub = if let Some(since) = oldest {
                 let names: Vec<&str> = news.iter().map(|n| n.0.name.as_str()).collect();
                 let mut line = news_line(lang, &names, 3, since, Utc::now());
@@ -389,9 +389,9 @@ impl RaizApp {
                 line
             } else if self.inv.measuring {
                 lang.fill("Midiendo… {}\u{a0}%", "Measuring… {}%", &[&self.inv.progress()])
-            } else if idle > 0 {
-                let who = lang.count(idle, ("lleva", "llevan"), ("has not", "have not"));
-                lang.fill("{} más de {} meses sin abrirse, según Windows.", "{} been opened in more than {} months, according to Windows.", &[&who, &(IDLE_DAYS / 30)])
+            } else if !idle.is_empty() {
+                let who = lang.count(idle.len(), ("lleva", "llevan"), ("has not", "have not"));
+                lang.fill("{} más de {} meses sin abrirse, según {}.", "{} been opened in more than {} months, according to {}.", &[&who, &(IDLE_DAYS / 30), &Inventory::noted_by(lang, &idle)])
             } else {
                 lang.pick("Cuanto más honda la raíz, más ocupa.", "The deeper the root, the more space it takes.").to_string()
             };

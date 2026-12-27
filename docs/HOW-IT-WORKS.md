@@ -90,9 +90,9 @@ Three things can't be undone: temporary files from **Clean-up**, the files Epic 
 
 **Disk.** Used and free space are what Windows says. Raíz measures the rest folder by folder and sorts it into layers: your things, programs, games, what programs keep, recycle bin and temporary files, what is kept just in case, and other folders. What is missing to reach the used space belongs to Windows: its files, hibernation, virtual memory, restore points… That is why it always adds up. Everything counts for what it really takes: what is only in the cloud takes nothing, and a file with several names counts once. Here you only look: to remove something it takes you to the program, to the folder or to the right page in Windows, or you click **Make room**.
 
-**Make room.** You say how much free space you want and Raíz ticks just enough to get there. On its own it only ticks four things: files no longer needed, caches, what it was itself keeping just in case (except what is yours) and the programs that, according to Windows, you haven't opened for 180 days or more, if they don't start on their own and aren't open. It goes in that order, and among the programs it starts with those that take the most space and have gone unused the longest. If one is enough, it doesn't tick the others. That drive's recycle bin, leftovers, installers and the programs you do use are listed too, but you tick them yourself.
+**Make room.** You say how much free space you want and Raíz ticks just enough to get there. On its own it only ticks four things: files no longer needed, caches, what it was itself keeping just in case (except what is yours) and the programs that, according to Windows and Steam, you haven't opened for 180 days or more, if they don't start on their own and aren't open. It goes in that order, and among the programs it starts with those that take the most space and have gone unused the longest. If one is enough, it doesn't tick the others. That drive's recycle bin, leftovers, installers and the programs you do use are listed too, but you tick them yourself.
 
-What is yours isn't listed: neither documents, nor saved games, nor the folders that have them. Nor are the programs that need a look before they are removed: those with another one inside their folder, those without an uninstaller that works and those that keep something of yours. Point at one in the drawing and it tells you why.
+What is yours isn't listed: neither documents, nor saved games, nor the folders that have them. Nor are the programs that need a look before they are removed: those with another one inside their folder, those without an uninstaller that works and those that keep something of yours in their own folder. Point at one in the drawing and it tells you why.
 
 The drawing and the figures show how the disk will look before anything is touched. What is inside something else, such as a program's cache, counts only once. What will be kept just in case doesn't count as gained, because it still takes up space until it is emptied: it is shown separately.
 
@@ -110,7 +110,7 @@ Before starting, it asks you, listing everything it is going to do. First it cle
 
 **New programs.** Raíz notes which programs were there the last time you opened it, and those that turn up later show as sprouts. An update doesn't count. It doesn't mean they are bad, only that they weren't there.
 
-**Last used.** It comes from what Windows notes when you open a program. If Windows doesn't know, Raíz says “No data” and doesn't count it as forgotten.
+**Last used.** It comes from what Windows notes when you open a program. Windows soon forgets what you open from Steam, so for those games Raíz also looks at when you last played according to Steam. If nobody knows, it says “No data” and doesn't count it as forgotten.
 
 ## Permissions
 

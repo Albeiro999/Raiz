@@ -818,7 +818,7 @@ impl RaizApp {
                 }
                 if self.inv.idle(q) {
                     let ago = st.and_then(|s| s.last_used).map(|t| fmt_ago(lang, t)).unwrap_or_default();
-                    kit::notice(ui, icons::LEAF, p.warn, &lang.fill("Se abrió por última vez {}, según Windows.", "Last opened {}, according to Windows.", &[&ago]));
+                    kit::notice(ui, icons::LEAF, p.warn, &lang.fill("Se abrió por última vez {}, según {}.", "Last opened {}, according to {}.", &[&ago, &Inventory::noted_by(lang, &[q])]));
                     ui.add_space(6.0);
                 }
                 let w = ui.available_width();

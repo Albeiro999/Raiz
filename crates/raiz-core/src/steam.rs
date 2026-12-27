@@ -4,6 +4,8 @@
 //! un `appmanifest_<número>.acf` junto a su carpeta. Lo que dice Windows de un juego puede faltar (una
 //! copia de seguridad, otro Windows en el mismo disco); estos apuntes son los que mira Steam.
 
+use chrono::{DateTime, Utc};
+
 use crate::model::Hive;
 use crate::platform::Platform;
 use crate::winpath;
@@ -11,6 +13,8 @@ use crate::winpath;
 const MAX_TEXT: usize = 8 << 20;
 /// `StateFlags` de un juego instalado del todo, sin nada que bajar ni comprobar.
 const READY: &str = "4";
+/// Septiembre de 2003, cuando salió Steam. Pone 0, o el 2 de enero de 1970, donde no sabe la fecha.
+const BORN: i64 = 1_063_324_800;
 
 /// Un juego apuntado en una biblioteca.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +26,8 @@ pub struct Game {
     pub folder: String,
     /// Instalado del todo: ni se está bajando ni le falta una actualización.
     pub ready: bool,
+    /// Cuándo se jugó por última vez. Los Steam de hace unos años no lo ponen aquí.
+    pub played: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,6 +97,33 @@ pub(crate) fn away(p: &Platform) -> bool {
     find(p).is_none() && said(p).any(|d| !p.fs.missing(&winpath::join(&d, "steam.exe")))
 }
 
+/// La carpeta (normalizada) de cada juego y cuándo se jugó por última vez, según Steam: lo más reciente de lo
+/// que dice su apunte y de lo que dice cada cuenta que haya entrado en este equipo.
+pub(crate) fn played(p: &Platform) -> Vec<(String, DateTime<Utc>)> {
+    let Some(steam) = find(p) else { return Vec::new() };
+    let users = p.fs.list_dir(&winpath::join(&steam.home, "userdata"));
+    let accounts: Vec<_> = users.iter().filter(|e| e.is_dir).filter_map(|e| account(p, &winpath::join(&e.path, r"config\localconfig.vdf"))).collect();
+    let mut out = Vec::new();
+    for l in &steam.libraries {
+        for g in &l.games {
+            let said = accounts.iter().flatten().filter(|(id, _)| *id == g.id).map(|(_, at)| *at);
+            out.extend(said.chain(g.played).max().map(|at| (winpath::norm(&winpath::join(&l.common(), &g.folder)), at)));
+        }
+    }
+    out
+}
+
+/// Los juegos de una cuenta, con la fecha de la última partida.
+fn account(p: &Platform, file: &str) -> Option<Vec<(String, DateTime<Utc>)>> {
+    let root = read(p, file)?;
+    let apps = ["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"].iter().try_fold(root.as_slice(), |g, key| group(g, key))?;
+    Some(apps.iter().filter_map(|(id, app)| Some((id.clone(), last_played(app.group()?)?))).collect())
+}
+
+fn last_played(app: &[(String, Vdf)]) -> Option<DateTime<Utc>> {
+    text(app, "LastPlayed")?.parse().ok().filter(|t| *t > BORN).and_then(|t| DateTime::from_timestamp(t, 0))
+}
+
 /// Donde dice Windows que está.
 fn said(p: &Platform) -> impl Iterator<Item = String> + '_ {
     let places = [
@@ -104,7 +137,7 @@ fn said(p: &Platform) -> impl Iterator<Item = String> + '_ {
 /// Las carpetas de `libraryfolders.vdf`. `None` si no se puede leer.
 fn folders(p: &Platform, file: &str) -> Option<Vec<String>> {
     let root = read(p, file)?;
-    let list = root.iter().find(|(k, _)| k.eq_ignore_ascii_case("libraryfolders")).and_then(|(_, v)| v.group())?;
+    let list = group(&root, "libraryfolders")?;
     let numbered = list.iter().filter(|(k, _)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()));
     // Los Steam de antes de 2021 ponían la carpeta sin más.
     let dir = |v: &Vdf| match v {
@@ -135,12 +168,12 @@ pub fn library(p: &Platform, dir: String) -> Library {
 
 fn game(p: &Platform, file: &str) -> Option<Game> {
     let root = read(p, file)?;
-    let app = root.iter().find(|(k, _)| k.eq_ignore_ascii_case("AppState")).and_then(|(_, v)| v.group())?;
+    let app = group(&root, "AppState")?;
     let id = text(app, "appid").filter(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_digit()))?.to_string();
     // Es una carpeta de `common`, no una ruta.
     let folder = text(app, "installdir").map(str::trim).filter(|f| !f.is_empty() && !f.contains(['\\', '/', ':']) && !f.chars().all(|c| c == '.'))?.to_string();
     let name = text(app, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&folder).to_string();
-    Some(Game { ready: text(app, "StateFlags") == Some(READY), id, name, folder })
+    Some(Game { ready: text(app, "StateFlags") == Some(READY), played: last_played(app), id, name, folder })
 }
 
 // ---------------------------------------------------------------- KeyValues, el formato de Valve
@@ -155,6 +188,10 @@ impl Vdf {
     fn group(&self) -> Option<&[(String, Vdf)]> {
         if let Vdf::Group(g) = self { Some(g) } else { None }
     }
+}
+
+fn group<'a>(g: &'a [(String, Vdf)], key: &str) -> Option<&'a [(String, Vdf)]> {
+    g.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).and_then(|(_, v)| v.group())
 }
 
 fn text<'a>(g: &'a [(String, Vdf)], key: &str) -> Option<&'a str> {
@@ -290,7 +327,7 @@ mod tests {
         let s = find(&p).unwrap();
         assert!(s.whole && s.libraries.len() == 2, "la de su carpeta no sale dos veces: {s:?}");
         assert_eq!(s.libraries[1].common(), r"D:\SteamLibrary\steamapps\common");
-        assert_eq!(s.libraries[0].games, [Game { id: "730".into(), name: "Counter-Strike 2".into(), folder: "Counter-Strike Global Offensive".into(), ready: true }]);
+        assert_eq!(s.libraries[0].games, [Game { id: "730".into(), name: "Counter-Strike 2".into(), folder: "Counter-Strike Global Offensive".into(), ready: true, played: None }]);
         assert!(!s.libraries[1].games[0].ready, "le falta una actualización");
         assert!(s.has_folder("hollow KNIGHT") && !s.has_folder("Hollow") && s.has_game("730") && !s.has_game("73"));
     }
@@ -314,6 +351,36 @@ mod tests {
         fs.remove_file(&format!(r"{STEAM}\steam.exe")).unwrap();
         fs.remove_dir_all(&format!(r"{STEAM}\steamapps")).unwrap();
         assert_eq!(find(&p), None);
+    }
+
+    /// La fecha está en el apunte del juego y en el archivo de cada cuenta. Vale la más reciente.
+    #[test]
+    fn la_ultima_partida() {
+        let noted = |id: &str, folder: &str, at: &str| acf(id, "X", folder, "4").replace("\"appid\"", &format!("\"LastPlayed\" \"{at}\" \"appid\""));
+        let user = |apps: &str| format!(r#""UserLocalConfigStore" {{ "friends" {{ "1" {{ "name" "LastPlayed" }} }} "Software" {{ "Valve" {{ "Steam" {{ "Apps" {{ {apps} }} }} }} }} }}"#);
+        let said = |id: &str, at: &str| format!(r#""{id}" {{ "Playtime" "88" "lastplayed" "{at}" }}"#);
+        let (ana, leo) = (user(&(said("1", "1700000000") + &said("2", "1710000000") + &said("4", "86400") + r#""5" { } "6" "1720000000""#)), user(&(said("1", "1705000000") + &said("2", "0") + &said("99", "1720000000"))));
+        let (p, fs) = pc(&[
+            (r"C:\Program Files (x86)\Steam\steamapps\libraryfolders.vdf", TWO),
+            (r"C:\Program Files (x86)\Steam\steamapps\appmanifest_1.acf", &noted("1", "Uno", "1690000000")),
+            (r"C:\Program Files (x86)\Steam\steamapps\appmanifest_2.acf", &acf("2", "X", "Dos", "4")),
+            (r"D:\SteamLibrary\steamapps\appmanifest_3.acf", &noted("3", "Tres", "1715000000")),
+            (r"D:\SteamLibrary\steamapps\appmanifest_4.acf", &noted("4", "Cuatro", "0")),
+            (r"D:\SteamLibrary\steamapps\appmanifest_5.acf", &noted("5", "Cinco", "ayer")),
+            (r"D:\SteamLibrary\steamapps\appmanifest_6.acf", &acf("6", "X", "Seis", "4")),
+            (r"C:\Program Files (x86)\Steam\userdata\11\config\localconfig.vdf", &ana),
+            (r"C:\Program Files (x86)\Steam\userdata\22\config\localconfig.vdf", &leo),
+            (r"C:\Program Files (x86)\Steam\userdata\33\config\localconfig.vdf", &user(&said("3", "1720000000"))[..90]),
+        ]);
+        let dates = || played(&p).into_iter().map(|(dir, at)| (dir, at.timestamp())).collect::<Vec<_>>();
+        let all = [
+            (r"c:\program files (x86)\steam\steamapps\common\uno".to_string(), 1_705_000_000),
+            (r"c:\program files (x86)\steam\steamapps\common\dos".to_string(), 1_710_000_000),
+            (r"d:\steamlibrary\steamapps\common\tres".to_string(), 1_715_000_000),
+        ];
+        assert_eq!(dates(), all, "nunca jugados, sin fecha y un archivo cortado no dicen nada");
+        fs.remove_dir_all(&format!(r"{STEAM}\userdata")).unwrap();
+        assert_eq!(dates(), [(all[0].0.clone(), 1_690_000_000), all[2].clone()]);
     }
 
     #[test]

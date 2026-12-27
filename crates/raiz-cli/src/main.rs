@@ -180,10 +180,11 @@ enum Q {
         /// Id, como sale en «quarantine list» · Id, as shown by "quarantine list"
         id: String,
     },
-    /// Borra del todo una entrada · Delete an entry for good
+    /// Borra del todo una entrada o varias · Delete one or more entries for good
     Delete {
         /// Id, como sale en «quarantine list» · Id, as shown by "quarantine list"
-        id: String,
+        #[arg(required = true)]
+        id: Vec<String>,
     },
     /// Borra del todo lo que lleve más de N días · Delete for good what is older than N days
     Purge {
@@ -934,10 +935,12 @@ fn cmd_quarantine(cx: &Ctx, q: Q) -> Result<()> {
             }
         }
         Q::Delete { id } => {
-            let done = cx.engine.delete_record(&id)?;
-            say!(cx, "{}", cx.t(format!("Borrado del todo; liberados {}.", cx.size(done.bytes)), format!("Deleted for good; freed {}.", cx.size(done.bytes))));
-            if done.later {
-                say!(cx, "{}", text::emptied_later(cx.lang));
+            for id in &id {
+                let done = cx.engine.delete_record(id)?;
+                say!(cx, "{}", cx.t(format!("Borrado del todo; liberados {}.", cx.size(done.bytes)), format!("Deleted for good; freed {}.", cx.size(done.bytes))));
+                if done.later {
+                    say!(cx, "{}", text::emptied_later(cx.lang));
+                }
             }
         }
         Q::Purge { days } => {

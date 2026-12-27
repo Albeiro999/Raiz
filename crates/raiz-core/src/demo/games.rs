@@ -4,17 +4,18 @@ use super::*;
 
 const LIB: &str = r"D:\SteamLibrary";
 const EPIC_GUIDS: [&str; 2] = ["7C1E5A0B4F2D4A8E9B3C6D1F0A2E4B7C", "2A9F4D6B8C1E4F3A95D07B2C4E6A8F10"];
-/// (número, nombre y carpeta, ejecutable, lo que ocupa).
-pub(super) const STEAM_GAMES: [(u32, &str, &str, u64); 2] = [(2_210_480, "Vastlands of Oru", "Vastlands.exe", 94 * GB + 300 * MB), (1_875_630, "Cumbres de Ferralón", "Ferralon.exe", 58 * GB + 100 * MB)];
+/// (número, nombre y carpeta, ejecutable, lo que ocupa, días desde la última partida).
+pub(super) const STEAM_GAMES: [(u32, &str, &str, u64, u64); 2] = [(2_210_480, "Vastlands of Oru", "Vastlands.exe", 94 * GB + 300 * MB, 215), (1_875_630, "Cumbres de Ferralón", "Ferralon.exe", 58 * GB + 100 * MB, 1)];
 
 fn ago(days: u64) -> SystemTime {
     SystemTime::now() - Duration::from_secs(days * 86_400)
 }
 
 /// Lo que Steam apunta de un juego. Devuelve la ruta del apunte.
-pub(super) fn manifest(c: &Ctx, lib: &str, id: u32, folder: &str) -> String {
+pub(super) fn manifest(c: &Ctx, lib: &str, id: u32, folder: &str, days: u64) -> String {
+    let played = chrono::DateTime::<Utc>::from(ago(days)).timestamp();
     let path = format!(r"{lib}\steamapps\appmanifest_{id}.acf");
-    c.text(&path, &format!(r#""AppState" {{ "appid" "{id}" "name" "{folder}" "installdir" "{folder}" "StateFlags" "4" }}"#), ago(300));
+    c.text(&path, &format!(r#""AppState" {{ "appid" "{id}" "name" "{folder}" "installdir" "{folder}" "StateFlags" "4" "LastPlayed" "{played}" }}"#), ago(300));
     path
 }
 
@@ -22,11 +23,11 @@ fn steam(c: &Ctx, out: &mut Vec<Official>) {
     let home = format!(r"{}\Steam", c.d.program_files_x86);
     let vdf = format!(r#""libraryfolders" {{ "0" {{ "path" "{}" }} "1" {{ "path" "{}" }} }}"#, home.replace('\\', r"\\"), LIB.replace('\\', r"\\"));
     c.text(&format!(r"{home}\steamapps\libraryfolders.vdf"), &vdf, ago(300));
-    for (i, (id, name, exe, size)) in STEAM_GAMES.into_iter().enumerate() {
+    for (i, (id, name, exe, size, days)) in STEAM_GAMES.into_iter().enumerate() {
         let t = at(2025, 3 + i as u32 * 4, 9, 20, 12, 0);
         let dir = format!(r"{LIB}\steamapps\common\{name}");
         c.bulk(&dir, &[(exe, 1), (r"Data\mundo.pak", 700), (r"Data\sonido.pak", 90), (r"Data\video.pak", 160)], size, t);
-        let note = manifest(c, LIB, id, name);
+        let note = manifest(c, LIB, id, name, days);
         let un = c.uninstall(&Entry {
             branch: Branch::Hklm64,
             key: &format!("Steam App {id}"),

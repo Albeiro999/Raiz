@@ -2,30 +2,17 @@
 # de verdad olvidados en Descargas. Nada de lo que no viene marcado puede irse.
 Write-Host "`n=================== Steam, sobras de juegos e instaladores"
 
-# La edad de una carpeta mira creado, escrito y cambiado; el último solo se puede poner con la API.
-Add-Type -TypeDefinition @'
-using System; using System.ComponentModel; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
-public static class EdadSteam {
-  [StructLayout(LayoutKind.Sequential)] struct Basic { public long Creation, Access, Write, Change; public uint Attributes; }
-  [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetFileInformationByHandle(SafeFileHandle h, int cls, ref Basic info, int size);
-  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sec, uint disposition, uint flags, IntPtr template);
-  public static void Pon(string path, int days) {
-    long t = DateTime.UtcNow.AddDays(-days).ToFileTimeUtc();
-    var b = new Basic { Creation = t, Access = t, Write = t, Change = t };
-    using (var h = CreateFileW(path, 0x100, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero))
-      if (!SetFileInformationByHandle(h, 0, ref b, Marshal.SizeOf(typeof(Basic)))) throw new Win32Exception();
-  }
-}
-'@
 # Primero lo de dentro y al final la carpeta.
 function SteamEnvejece($path, [int]$dias) {
   if (Test-Path -LiteralPath $path -PathType Container) {
     foreach ($h in @(Get-ChildItem -LiteralPath $path -Force)) { SteamEnvejece $h.FullName $dias }
   }
-  [EdadSteam]::Pon($path, $dias)
+  [Edad]::Pon($path, $dias)
 }
-function SteamApunte($lib, $id, $nombre, $carpeta) {
-  Archivo "$lib\steamapps\appmanifest_$id.acf" "`"AppState`"`n{`n`t`"appid`"`t`t`"$id`"`n`t`"name`"`t`t`"$nombre`"`n`t`"StateFlags`"`t`t`"4`"`n`t`"installdir`"`t`t`"$carpeta`"`n}`n"
+function SteamHace([int]$dias) { [DateTimeOffset]::UtcNow.AddDays(-$dias).ToUnixTimeSeconds() }
+# $jugado: días desde la última partida.
+function SteamApunte($lib, $id, $nombre, $carpeta, [int]$jugado) {
+  Archivo "$lib\steamapps\appmanifest_$id.acf" "`"AppState`"`n{`n`t`"appid`"`t`t`"$id`"`n`t`"name`"`t`t`"$nombre`"`n`t`"StateFlags`"`t`t`"4`"`n`t`"installdir`"`t`t`"$carpeta`"`n`t`"LastPlayed`"`t`t`"$(SteamHace $jugado)`"`n}`n"
 }
 function SteamEntrada($clave, [hashtable]$valores) {
   New-Item -Force $clave | Out-Null
@@ -71,8 +58,27 @@ if ((Test-Path -LiteralPath $stHome) -or (Test-Path -LiteralPath $stLib) -or (Te
     Programa "$stHome\steam.exe"; Programa "$stHome\uninstall.exe"
     Bulto "$stHome\package\steam-suyo.bin" 40MB
     SteamCarpeta $juego1 300MB; SteamCarpeta $juego2 200MB
-    SteamApunte $stHome 9900001 "Raiz Juego Steam Uno" "RaizSteamUno"
-    SteamApunte $stLib 9900002 "Raiz Juego Steam Dos" "RaizSteamDos"
+    SteamApunte $stHome 9900001 "Raiz Juego Steam Uno" "RaizSteamUno" 300
+    SteamApunte $stLib 9900002 "Raiz Juego Steam Dos" "RaizSteamDos" 100
+    Archivo "$stHome\userdata\9900\config\localconfig.vdf" @"
+"UserLocalConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"apps"
+				{
+					"9900001" { "LastPlayed" "86400" }
+					"9900002" { "LastPlayed" "$(SteamHace 12)" "Playtime" "88" }
+				}
+			}
+		}
+	}
+}
+"@
     Archivo "$stHome\steamapps\libraryfolders.vdf" "`"libraryfolders`"`n{`n`t`"0`"`n`t{`n`t`t`"path`"`t`t`"$($stHome.Replace('\', '\\'))`"`n`t}`n`t`"1`"`n`t{`n`t`t`"path`"`t`t`"$($stLib.Replace('\', '\\'))`"`n`t}`n}`n"
     SteamEntrada "HKCU:\Software\Valve\Steam" @{ SteamPath = $stHome.ToLower().Replace('\', '/') }
     SteamEntrada "HKLM:\SOFTWARE\WOW6432Node\Valve\Steam" @{ InstallPath = $stHome }
@@ -119,7 +125,7 @@ if ((Test-Path -LiteralPath $stHome) -or (Test-Path -LiteralPath $stLib) -or (Te
     }
     Programa $stNada
     Archivo $stPdf "%PDF-1.4`nuna factura"
-    foreach ($f in $stNsis, $stInno, $stMsi, $stNada, $stPdf) { if (Test-Path -LiteralPath $f) { [EdadSteam]::Pon($f, 60) } }
+    foreach ($f in $stNsis, $stInno, $stMsi, $stNada, $stPdf) { if (Test-Path -LiteralPath $f) { [Edad]::Pon($f, 60) } }
 
     # --- Cada uno ocupa lo suyo
     $suma = { param($d) [long](Get-ChildItem -LiteralPath $d -Recurse -File -Force | Measure-Object Length -Sum).Sum }
@@ -136,6 +142,12 @@ if ((Test-Path -LiteralPath $stHome) -or (Test-Path -LiteralPath $stLib) -or (Te
         $s = $e[0].stats
         Comprueba ($null -ne $s.size_bytes -and [math]::Abs($s.size_bytes - $espera[$n]) -le 2MB) "«$n» ocupa lo suyo: $($s.size_bytes), en disco $($espera[$n])"
         if ($n -eq "Steam") { Comprueba ($null -ne $s.data_bytes -and $s.data_bytes -le 2MB) "Steam no vuelve a contar lo suyo ni los juegos como datos: $($s.data_bytes)" }
+      }
+      # Windows no los ha visto abrirse: la fecha la dice Steam, en el apunte del juego o en el archivo de la cuenta.
+      foreach ($c in @(@("Raiz Juego Steam Uno", 300), @("Raiz Juego Steam Dos", 12))) {
+        $u = @($lista | Where-Object { $_.program.name -eq $c[0] })[0].stats.last_used
+        $dias = if ($u) { ([DateTime]::UtcNow - ([DateTime]$u).ToUniversalTime()).TotalDays } else { -1 }
+        Comprueba ([math]::Abs($dias - $c[1]) -lt 0.5) "«$($c[0])»: última partida hace $([math]::Round($dias, 2)) días (esperado $($c[1]))"
       }
     }
 
@@ -171,7 +183,7 @@ if ((Test-Path -LiteralPath $stHome) -or (Test-Path -LiteralPath $stLib) -or (Te
     # --- Limpieza: con Steam cerrado
     $juegos = SteamHuellas $juego1, $juego2, "$stHome\steamapps\appmanifest_9900001.acf", "$stLib\steamapps\appmanifest_9900002.acf"
     $caches = SteamHuellas $shader1, $shader2, $baja1, $baja2
-    foreach ($t in $stTemps) { Archivo $t ("s" * 5000); [EdadSteam]::Pon($t, 60) }
+    foreach ($t in $stTemps) { Archivo $t ("s" * 5000); [Edad]::Pon($t, 60) }
     $nombres = "Sombreadores de los juegos de Steam", "Descargas de Steam a medias"
     $texto = SteamGrupos "Steam cerrado"
     foreach ($n in $nombres) {
@@ -202,7 +214,7 @@ if ((Test-Path -LiteralPath $stHome) -or (Test-Path -LiteralPath $stLib) -or (Te
     Stop-Process -Id $stSteam.Id -Force; $stSteam.WaitForExit(10000) | Out-Null
 
     # Cerrado ya no está ocupado, pero sigue sin venir marcado.
-    Archivo $stTemps[1] ("s" * 5000); [EdadSteam]::Pon($stTemps[1], 60)
+    Archivo $stTemps[1] ("s" * 5000); [Edad]::Pon($stTemps[1], 60)
     $c = RaizJson @("clean", "--yes") "clean --yes con Steam cerrado"
     if ($c) {
       $g = @($c.groups | Where-Object { $_.kind -in "SteamShaders", "SteamDownloads" })

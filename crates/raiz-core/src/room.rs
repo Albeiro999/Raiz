@@ -106,8 +106,8 @@ pub struct Facts<'a> {
     pub kept: Vec<(String, u64)>,
     /// Lo que ocupa en el disco la papelera del usuario.
     pub bin: u64,
-    /// Por qué no se podría quitar un programa junto con otros, si hay algo.
-    pub snag: &'a dyn Fn(&Program) -> Option<Why>,
+    /// Por qué no se podría quitar un programa junto con otros, si hay algo. Con las carpetas en las que está.
+    pub snag: &'a dyn Fn(&Program, &[&str]) -> Option<Why>,
     /// Si una carpeta de fuera de la de un programa tiene cosas del usuario, que se quedan.
     pub mixed: &'a dyn Fn(&Program, &str) -> bool,
 }
@@ -208,10 +208,10 @@ struct Draft {
 impl Draft {
     fn new(thing: Thing, bits: impl IntoIterator<Item = Bit>) -> Self {
         let mut bits: Vec<Bit> = bits.into_iter().collect();
-        // Lo que ya está dentro de otra cosa de la misma lista se va con ella.
+        // Lo que ya está dentro de otra cosa de la misma lista se va con ella. Una piedra, no: la de fuera no la cuenta.
         let all: HashSet<String> = bits.iter().map(|b| b.path.clone()).collect();
         let mut seen = HashSet::new();
-        bits.retain(|b| b.path.is_empty() || (seen.insert(b.path.clone()) && !up(&b.path).skip(1).any(|dir| all.contains(dir))));
+        bits.retain(|b| b.path.is_empty() || (seen.insert(b.path.clone()) && (b.spot.is_some() || !up(&b.path).skip(1).any(|dir| all.contains(dir)))));
         Self { thing, days: None, bits }
     }
 
@@ -328,7 +328,8 @@ pub fn build(mut ground: Ground, known: &Known, facts: &Facts) -> Room {
         let who = match &x.what {
             // Lo que Windows guarda por ahí no es todo Windows.
             What::Windows(_) => None,
-            What::Temp => offer(Thing::Temp),
+            // Puede ser que lo único que se limpia no esté en ella.
+            What::Temp => offer(Thing::Temp).filter(|o| o.is_ok_and(|i| patches.iter().any(|x| x.at == Some(At::Stone(spot)) && x.who.iter().any(|(who, _)| *who == i)))),
             What::Bin => offer(Thing::Bin),
             What::Kept => offer(Thing::Kept),
             What::Program(id) => match of_program.get(id.as_str()) {
@@ -393,7 +394,7 @@ fn drafts<'a>(g: &Ground, known: &Known<'a>, facts: &Facts) -> (Vec<Draft>, Hash
             _ if p.is_runtime => Some(Why::Shared),
             _ if engine::is_self(p) => Some(Why::Raiz),
             bytes if bytes < LEAST => Some(Why::Small),
-            _ => (facts.snag)(p),
+            _ => (facts.snag)(p, &homes.iter().filter(|(spot, _)| g.strata[spot.0].layer != Layer::Data).map(|(_, f)| f.path.as_str()).collect::<Vec<_>>()),
         };
         if let Some(why) = why {
             whys.insert(&p.id, why);

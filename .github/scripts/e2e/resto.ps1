@@ -101,22 +101,6 @@ netsh advfirewall firewall delete rule name="Raiz Fantasma" | Out-Null
 netsh advfirewall firewall delete rule name="Raiz Viva" | Out-Null
 
 Write-Host "`n=================== Limpieza"
-# La edad mira creado, escrito y cambiado; el último solo se puede poner con la API.
-Add-Type -TypeDefinition @'
-using System; using System.ComponentModel; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
-public static class Edad {
-  [StructLayout(LayoutKind.Sequential)] struct Basic { public long Creation, Access, Write, Change; public uint Attributes; }
-  [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetFileInformationByHandle(SafeFileHandle h, int cls, ref Basic info, int size);
-  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sec, uint disposition, uint flags, IntPtr template);
-  public static void Pon(string path, int days) {
-    long t = DateTime.UtcNow.AddDays(-days).ToFileTimeUtc();
-    var b = new Basic { Creation = t, Access = t, Write = t, Change = t };
-    // Vale para carpetas, y en una unión cambia la unión y no lo de detrás.
-    using (var h = CreateFileW(path, 0x100, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero))
-      if (!SetFileInformationByHandle(h, 0, ref b, Marshal.SizeOf(typeof(Basic)))) throw new Win32Exception();
-  }
-}
-'@
 $temp = $env:TEMP
 $viejo = "$temp\raiz-viejo.bin"; $nuevo = "$temp\raiz-hoy.bin"; $doc = "$temp\raiz-viejo.docx"
 foreach ($f in $viejo, $nuevo, $doc) { Archivo $f ("y" * 5000) }

@@ -113,12 +113,27 @@ function Programa($exe) {
   New-Item -ItemType Directory -Force -Path (Split-Path $exe) | Out-Null
   Copy-Item -LiteralPath $nada -Destination $exe -Force
 }
+# Para Raíz la edad es lo último de creado, escrito y cambiado, y lo de cambiado solo se puede poner con la API.
+Add-Type -TypeDefinition @'
+using System; using System.ComponentModel; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class Edad {
+  [StructLayout(LayoutKind.Sequential)] struct Basic { public long Creation, Access, Write, Change; public uint Attributes; }
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetFileInformationByHandle(SafeFileHandle h, int cls, ref Basic info, int size);
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sec, uint disposition, uint flags, IntPtr template);
+  public static void Pon(string path, int days) {
+    long t = DateTime.UtcNow.AddDays(-days).ToFileTimeUtc();
+    var b = new Basic { Creation = t, Access = t, Write = t, Change = t };
+    // Vale para carpetas, y en una unión cambia la unión y no lo de detrás.
+    using (var h = CreateFileW(path, 0x100, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero))
+      if (!SetFileInformationByHandle(h, 0, ref b, Marshal.SizeOf(typeof(Basic)))) throw new Win32Exception();
+  }
+}
+'@
 # Un archivo que ocupa de verdad lo que dice, de hace $dias días.
 function Bulto($path, [long]$bytes, [int]$dias = 0) {
   New-Item -ItemType Directory -Force -Path (Split-Path $path) | Out-Null
   $f = [IO.File]::Create($path); $f.SetLength($bytes); $f.Dispose()
-  $f = Get-Item -LiteralPath $path -Force
-  $f.CreationTime = $f.LastWriteTime = $f.LastAccessTime = (Get-Date).AddDays(-$dias)
+  if ($dias) { [Edad]::Pon($path, $dias) }
 }
 
 # ¿Está en el equipo lo que dice una línea del registro de lo guardado?

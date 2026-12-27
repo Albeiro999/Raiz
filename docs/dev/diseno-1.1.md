@@ -74,14 +74,15 @@ Las cifras: ocupado y libre los da Windows y son exactos. Lo demás se mide carp
 
 Quien abre Raíz con el disco lleno no quiere una lista de programas: quiere 100 GB. Se dice cuánto, con los botones o arrastrando la hierba, y Raíz marca lo justo. El terreno enseña **cómo quedará**, y la columna, qué se va. Es otra forma de ver la página «Disco», no otra página.
 
-- **Raíz solo marca** temporales, cachés, lo que guardaba por si acaso y programas olvidados (180 días o más sin abrirse según Windows, con su desinstalador, sin arrancar solos y cerrados). Lo demás se ofrece sin marcar: la papelera de ese disco, sobras seguras, sobras dudosas de 50 MB o más, instaladores y los programas que sí se usan. Lo que Raíz no sabe quitar no se ofrece (piezas compartidas, el que tiene otros dentro, el que no trae un desinstalador que funcione, el que guarda algo del usuario), y al señalarlo se dice por qué.
+- **Raíz solo marca** temporales, cachés, lo que guardaba por si acaso y programas olvidados (180 días o más sin abrirse según Windows y Steam, con su desinstalador, sin arrancar solos y cerrados). Lo demás se ofrece sin marcar: la papelera de ese disco, sobras seguras, sobras dudosas de 50 MB o más, instaladores y los programas que sí se usan. Lo que Raíz no sabe quitar no se ofrece (piezas compartidas, el que tiene otros dentro, el que no trae un desinstalador que funcione, el que guarda algo del usuario), y al señalarlo se dice por qué.
+- **Cuándo se jugó por última vez** lo dice Steam (`LastPlayed`, en el apunte de cada juego y en `userdata\<cuenta>\config\localconfig.vdf`). UserAssist no ve lo que abre otro programa, y BAM y Prefetch se olvidan: sin esto, un juego abandonado salía como «no se sabe», y uno abierto a mano hace meses y jugado desde Steam ayer podía pasar por abandonado. Vale la fecha más reciente de todas; un 0 o un día de 1970 es que no se sabe.
 - **Lo del usuario no se ofrece**: ni los documentos de Temp, ni un `%TEMP%` puesto a mano, ni una sobra con algo suyo dentro, ni la carpeta de datos de un programa donde haya algo suyo.
 - **El orden** para llegar a lo que se pide: lo que se vuelve a hacer solo, lo guardado y los programas olvidados, primero los que más ocupan por lo que llevan sin abrirse. Después se desmarca lo que ya sobra, empezando por lo que más se echaría en falta.
 - **Las cifras**: el disco se parte en trozos según qué está dentro de qué, y cada trozo cuenta una vez, con lo primero que se lo lleve. Así, lo marcado suma justo lo prometido, y el terreno pierde ese mismo peso. Lo que se queda guardado por si acaso no se gana ahora: pasa a su capa y se dice aparte. Un programa que solo merece la pena por su caché no se marca si la caché ya se va.
 - **Lo que toca el usuario manda**: desde que marca algo a mano, Raíz no elige más hasta que se pulse otro botón, y si la cuenta se rehace, lo suyo sigue marcado.
 - **Hacerlo**: primero lo que quita Raíz y después los programas, con la misma pantalla de varios a la vez. Nada de esto borra por otro camino: son las mismas limpiezas, el mismo «quitar sobras» y los mismos desinstaladores, con sus comprobaciones.
 - **Lo que cambia entre la cuenta y el botón**: se vacía solo lo guardado que se dijo, no lo que entre después. El programa que se acaba de abrir se queda. Y espera si Limpieza está trabajando, para no contar lo que se está yendo.
-- `raiz-cli room` dice lo mismo sin quitar nada, con la orden que haría cada cosa.
+- `raiz-cli room` dice lo mismo sin quitar nada, con las órdenes que quitan lo marcado.
 
 ## 3. Juegos de Epic (`epic.rs`)
 
@@ -164,7 +165,7 @@ Además de lo de siempre (motor en Linux con el Windows simulado, Windows estric
 - `e2e/epic.ps1`: juego de Epic inventado (apuntes, `.egstore` con una lista de verdad, mod y partida dentro) que se quita; su vecino queda idéntico.
 - `e2e/store.ps1`: dos apps empaquetadas y firmadas, con notas dentro: se quitan, las notas siguen con los permisos de la app, y al volver a instalarla las ve y escribe en ellas.
 - `e2e/disco.ps1`: el terreno de la máquina de GitHub: suma lo que Windows dice, cada cosa sembrada sale en su capa, se mide cuánto tarda y, con una medida de hace diez días, se dice justo lo que ha crecido.
-- `e2e/steam.ps1`: dos bibliotecas falsas con un juego, una carpeta sin dueño y sombreadores.
+- `e2e/steam.ps1`: dos bibliotecas falsas con un juego, una carpeta sin dueño y sombreadores, y la última partida según el apunte del juego y según la cuenta.
 - `e2e/otrodisco.ps1`: un juego de 3 GB en `D:` que se guarda sin gastar `C:` y vuelve con sus permisos; una partida que se lleva su desinstalador y vuelve siendo el mismo archivo; y dos discos de mentira, uno que cambia de letra y se desenchufa y otro en exFAT.
 - `e2e/sitio.ps1`: ocho programas en `D:`, cada uno con una razón para salir marcado, sin marcar o no salir, más algo guardado y algo en la papelera. Se comprueba qué propone `raiz-cli room`, que solo mira, y que al quitar lo marcado `D:` queda con los bytes prometidos. Y una vez el disco de Windows, para leer qué dice de un equipo de verdad.
 - `cargo test -- --ignored vaciar_la_de_un_disco`: se vacía la papelera de `D:` y la de `C:` no cambia. Solo en GitHub.

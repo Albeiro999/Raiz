@@ -87,8 +87,18 @@ impl Ui {
 
     /// Deja pasar fotogramas hasta que aparezca algo que empieza así.
     fn wait_for(&mut self, start: &str) {
+        self.wait(start, &|_| true);
+    }
+
+    /// Lo mismo, hasta que se pueda pulsar.
+    fn wait_to_click(&mut self, start: &str) {
+        self.wait(start, &|n| n.supports_action(Action::Click) && !n.is_disabled());
+        self.click(start);
+    }
+
+    fn wait(&mut self, start: &str, ready: &dyn Fn(&Node) -> bool) {
         let from = Instant::now();
-        while self.find(start).is_empty() {
+        while !self.find(start).into_iter().any(ready) {
             assert!(from.elapsed() < Duration::from_secs(60), "no aparece «{start}»:\n{}", self.dump());
             std::thread::sleep(Duration::from_millis(5));
             self.run(Vec::new());
@@ -658,8 +668,8 @@ fn se_vacia_lo_que_se_dijo_y_nada_mas() {
     ui.open_room();
     ui.wait_for("Guardado por si acaso, ");
     ui.click("Volver a medir");
-    ui.wait_for("Guardado por si acaso, ");
-    ui.click("Hacer sitio");
+    // Hasta que esté la cuenta nueva no se puede pulsar.
+    ui.wait_to_click("Hacer sitio");
     assert!(asked(&ui).unwrap().contains(" que Raíz guardaba por si acaso: ya no se podrán devolver."), "{:?}", asked(&ui));
     let after = keep(&mut ui, "Acrobat");
     ui.key(Key::Tab, Modifiers::NONE);
@@ -764,9 +774,9 @@ fn el_que_se_acaba_de_abrir_se_queda() {
     assert!(ui.app.engine.programs().iter().any(|p| p.name == "VLC media player"));
 }
 
-/// Al preguntar se dicen todos los que ha elegido el usuario, y antes que los olvidados.
+/// Al preguntar se dicen todos los que se van, y antes los que ha elegido el usuario.
 #[test]
-fn se_pregunta_por_todos_los_que_se_usan() {
+fn se_pregunta_por_todos_los_que_se_van() {
     let mut ui = Ui::new(Page::Disk);
     ui.open_room();
     let mine = ["Marea de Cobre", "Adobe Acrobat (64-bit)", "Discord", "Epic Games Launcher", "NVIDIA Graphics Driver 560.94", "Clipchamp"];
@@ -775,7 +785,109 @@ fn se_pregunta_por_todos_los_que_se_usan() {
     ui.click("Hacer sitio");
     let text = asked(&ui).unwrap();
     assert!(text.starts_with("Desinstala 11 programas: Marea de Cobre, "), "{text}");
-    assert!(mine.iter().all(|n| text.contains(n)) && text.contains(" y 5 más. ") && !text.contains("Hollow Grove"), "{text}");
+    let at: Vec<usize> = mine.iter().chain(&["Hollow Grove", "Zoom Workplace", "Node.js", "VLC media player"]).map(|n| text.find(n).unwrap_or_else(|| panic!("{n}: {text}"))).collect();
+    assert!(at[..6].iter().max() < at[6..].iter().min() && !text.contains(" más. "), "{text}");
+    assert!(!text.contains("::"), "{text}");
+}
+
+/// Lo que se marca en el dibujo se ve en la lista: su piedra ya no está, y es donde se puede deshacer.
+#[test]
+fn lo_que_se_pulsa_en_el_dibujo_se_ve_en_la_lista() {
+    let mut ui = Ui::new(Page::Disk);
+    ui.open_room();
+    let bounds = |ui: &Ui, n: &str| ui.find(n)[0].bounds().map(|b| egui::Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32))).unwrap();
+    let canvas = bounds(&ui, "Dibujo de cómo quedará");
+    // Se pasa el ratón por el dibujo hasta dar con la piedra.
+    let spots = (0..40).flat_map(|y| (0..12).map(move |x| (x, y))).map(|(x, y)| canvas.lerp_inside(vec2(x as f32 / 12.0 + 0.04, y as f32 / 40.0 + 0.01)));
+    let say = "Pulsa para desinstalar Marea de Cobre.";
+    let at = spots.into_iter().find(|at| {
+        ui.run(vec![Event::PointerMoved(*at)]);
+        ui.settle();
+        !ui.find(say).is_empty()
+    });
+    let at = at.expect("la piedra no está en el dibujo");
+    let button = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    ui.run(vec![button(true)]);
+    ui.run(vec![button(false)]);
+    ui.settle();
+    let (row, foot) = (bounds(&ui, "Marea de Cobre, "), bounds(&ui, "141 GB libres. 80,1 GB más que ahora"));
+    assert_eq!(ui.find("Marea de Cobre, ")[0].toggled(), Some(Toggled::True));
+    assert!(row.top() >= canvas.top() && row.bottom() <= foot.top(), "{row:?} {foot:?}");
+}
+
+/// Con la pregunta abierta no cambia lo que se está diciendo, y mientras se rehace la cuenta no se puede aceptar la de antes.
+#[test]
+fn lo_que_se_pregunta_no_cambia_solo() {
+    let mut ui = Ui::new(Page::Disk);
+    ui.open_room();
+    ui.click("Hacer sitio");
+    let text = asked(&ui).unwrap();
+    keep(&mut ui, "Free PDF");
+    for _ in 0..20 {
+        ui.settle();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(asked(&ui).as_deref(), Some(text.as_str()));
+    ui.key(Key::Escape, Modifiers::NONE);
+    // La cuenta nueva se acaba de pedir: lo que se ve es lo de antes.
+    let main = |ui: &Ui| ui.find("Hacer sitio").iter().any(|n| n.role() == Role::Button && !n.is_disabled());
+    ui.wait_for("Guardado por si acaso, ");
+    ui.settle();
+    assert!(main(&ui), "{}", ui.dump());
+}
+
+/// Lo que solo se guarda no da sitio en el momento: al acabar se dice qué ha pasado con ello.
+#[test]
+fn siempre_se_dice_como_ha_acabado() {
+    let mut ui = Ui::new(Page::Disk);
+    ui.open_room();
+    for n in ["Archivos que ya no sirven, ", "Cachés, ", "Hollow Grove, ", "NVIDIA GeForce Experience", "Zoom Workplace, ", "Node.js, ", "VLC media player, ", "Nimbus Backup, "] {
+        ui.click(n);
+    }
+    ui.click("Hacer sitio");
+    assert_eq!(asked(&ui).as_deref(), Some("Guarda por si acaso 86,0 MB de sobras: ese sitio se gana al vaciarlo."));
+    ui.key(Key::Tab, Modifiers::NONE);
+    ui.key(Key::Enter, Modifiers::NONE);
+    ui.wait_for("86,0 MB se guardan por si acaso: ese sitio se gana al vaciarlos en Historial.");
+}
+
+/// Pedir otra cosa en Programas mientras se hace sitio no mezcla las dos listas.
+#[test]
+fn lo_marcado_en_programas_no_se_mezcla() {
+    let mut ui = Ui::new(Page::Disk);
+    ui.open_room();
+    ui.click("Hacer sitio");
+    ui.key(Key::Tab, Modifiers::NONE);
+    let mine: std::collections::HashSet<String> = ui.app.inv.programs.iter().filter(|p| ["Discord", "Spotify"].contains(&p.name.as_str())).map(|p| p.id.clone()).collect();
+    ui.app.list.checked = mine.clone();
+    ui.app.make_room();
+    ui.app.confirm = Some(crate::app::Confirm::BatchStart);
+    ui.wait_for("Ver cómo queda el disco");
+    assert!(ui.app.confirm.is_none() && ui.app.list.checked == mine);
+    assert_eq!(ui.find("5 programas ya no están").len(), 1, "{}", ui.dump());
+}
+
+/// Con la hierba en un extremo, la pastilla no llega hasta ella: al cogerla y moverla un punto, la cuenta va desde la hierba.
+#[test]
+fn arrastrar_desde_un_extremo_no_da_un_salto() {
+    let mut ui = Ui::new(Page::Disk);
+    ui.open_room();
+    let grass = ui.find("Cuánto quieres")[0].clone();
+    let id = ui.nodes.iter().find(|(_, n)| Ui::name(n) == Ui::name(&grass)).unwrap().0;
+    let more = Event::AccessKitActionRequest(ActionRequest { action: Action::Increment, target_tree: TreeId::ROOT, target_node: id, data: None });
+    ui.run(vec![more; 100]);
+    ui.settle();
+    let n = ui.find("Cuánto quieres")[0].clone();
+    assert!(Ui::name(&n).ends_with(": 476 GB"), "{}", Ui::name(&n));
+    let b = n.bounds().unwrap();
+    let at = pos2((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
+    let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    for events in [vec![Event::PointerMoved(at)], vec![button(at, true)], vec![Event::PointerMoved(at - vec2(0.0, 1.0))], vec![button(at - vec2(0.0, 1.0), false)]] {
+        ui.run(events);
+    }
+    ui.settle();
+    let now = Ui::name(ui.find("Cuánto quieres")[0]).to_string();
+    assert!(["476 GB", "475 GB", "474 GB"].iter().any(|g| now.ends_with(g)), "{now}");
 }
 
 /// Quitando varios a la vez también se avisa de los que viven dentro de otro, y ese va el último.
@@ -797,7 +909,8 @@ fn el_que_tiene_otros_dentro_va_el_ultimo() {
     let both = ask(&mut ui, &[&steam, &game]);
     assert!(both.starts_with("Hollow Grove y Steam.") && !both.contains(warn), "{both}");
     ui.app.list.checked = [steam, game, spotify].into();
-    ui.app.start_batch();
+    let ids = std::mem::take(&mut ui.app.list.checked);
+    ui.app.start_batch(&ids);
     ui.settle();
     let mut seen = ["Steam", "Spotify", "Hollow Grove"].map(|n| (ui.find(n).first().unwrap_or_else(|| panic!("{}", ui.dump())).bounds().unwrap().y0 as i64, n));
     seen.sort();
