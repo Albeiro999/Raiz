@@ -445,36 +445,61 @@ struct Ctx<'a> {
     progids: HashSet<String>,
 }
 
+/// Lo que se sabe de cada programa instalado, para no dar lo de uno por lo de otro.
+pub(crate) struct Rivals(Vec<Rival>);
+
+#[derive(Clone)]
+struct Rival {
+    id: String,
+    name: String,
+    /// Sus carpetas, normalizadas.
+    dirs: Vec<String>,
+    keys: NameKeys,
+    signs: Signs,
+}
+
+impl Rivals {
+    pub(crate) fn new(p: &Platform, all: &[Program]) -> Self {
+        let dirs: Vec<Vec<String>> = all.iter().map(|o| needed_dirs(p, o).iter().map(|d| winpath::norm(d)).collect()).collect();
+        let inside = |d: &str| dirs.iter().flatten().any(|o| winpath::is_strictly_within(d, o));
+        let rival = |(o, dirs): (&Program, &Vec<String>)| Rival {
+            id: o.id.clone(),
+            name: o.name.clone(),
+            dirs: dirs.clone(),
+            keys: NameKeys::new(o.search_name(), o.publisher.as_deref()),
+            signs: Signs::new(p, o, dirs, &inside),
+        };
+        Self(all.iter().zip(&dirs).map(rival).collect())
+    }
+}
+
 impl<'a> Ctx<'a> {
     fn new(p: &'a Platform, prog: &'a Program, anchors: &'a Anchors, others: &'a [Program], progress: &'a dyn Fn(ScanEvent)) -> Self {
+        Self::among(p, prog, anchors, others, &Rivals::new(p, others), progress)
+    }
+
+    /// `rivals`: lo que se sabe de `others`. Puede estar también él.
+    fn among(p: &'a Platform, prog: &'a Program, anchors: &'a Anchors, others: &'a [Program], rivals: &Rivals, progress: &'a dyn Fn(ScanEvent)) -> Self {
         let mut keys = NameKeys::new(prog.search_name(), prog.publisher.as_deref());
         if prog.is_store() {
             // Lo suyo está en su paquete: la carpeta «Realtek» no es de «Realtek Audio Console»,
             // sino del controlador, que no sale en la lista.
             (keys.name_is_brand, keys.first_word) = (false, String::new());
         }
-        let other_dirs = other_program_dirs(p, prog, others);
+        let rivals: Vec<&Rival> = rivals.0.iter().filter(|r| r.id != prog.id).collect();
+        let other_dirs: Vec<(String, String)> = rivals.iter().flat_map(|r| r.dirs.iter().map(|d| (d.clone(), r.name.clone()))).collect();
+        let other_keys: Vec<(NameKeys, String)> = rivals.iter().map(|r| (r.keys.clone(), r.name.clone())).collect();
+        let other_signs = rivals.iter().map(|r| (r.signs.clone(), r.name.clone())).collect();
         let mut raw = anchors.dirs.clone();
         if raw.is_empty() {
             raw = raw_anchor_dirs(p, prog);
         }
-        let other_keys: Vec<(NameKeys, String)> = others
-            .iter()
-            .filter(|o| o.id != prog.id)
-            .map(|o| (NameKeys::new(o.search_name(), o.publisher.as_deref()), o.name.clone()))
-            .collect();
         // Una carpeta que contiene la de otro programa instalado no es «del programa».
         let dirs: Vec<String> = validate_with(p, prog, &raw, &other_dirs)
             .into_iter()
             .filter(|d| safety::contains_other_program(p, d, &other_keys, &other_dirs).is_none())
             .collect();
-        let inside = |d: &str| other_dirs.iter().any(|(o, _)| winpath::is_strictly_within(d, o));
-        let signs = Signs::new(p, prog, &dirs, &inside);
-        let sign = |o: &Program| {
-            let theirs: Vec<String> = other_dirs.iter().filter(|(_, n)| *n == o.name).map(|(d, _)| d.clone()).collect();
-            (Signs::new(p, o, &theirs, &inside), o.name.clone())
-        };
-        let other_signs = others.iter().filter(|o| o.id != prog.id).map(sign).collect();
+        let signs = Signs::new(p, prog, &dirs, &|d| other_dirs.iter().any(|(o, _)| winpath::is_strictly_within(d, o)));
         let mut dir_norms: Vec<String> = dirs.iter().map(|d| winpath::norm(d)).collect();
         for (long, short) in &anchors.aliases {
             if dirs.iter().any(|d| winpath::eq(d, long)) {
@@ -1050,6 +1075,11 @@ impl<'a> Ctx<'a> {
     }
 
     fn scan_registry_refs(&mut self) {
+        for note in self.prog.epic.iter().flat_map(|g| g.notes.clone()) {
+            if self.p.fs.exists(&note) {
+                self.add(LeftoverKind::File, Target::Path { path: note, is_dir: false }, Confidence::High, Evidence::LauncherNote { store: "Epic Games".into() });
+            }
+        }
         // Entrada de «Agregar o quitar programas».
         if let Some(k) = &self.anchors.uninstall_key
             && self.p.reg.key_exists(k.hive, &k.path) {
@@ -1540,6 +1570,9 @@ impl<'a> Ctx<'a> {
         if let Some(store) = &self.prog.store {
             return self.p.sys.store_apps().iter().any(|a| a.full_name == store.full_name);
         }
+        if let Some(game) = &self.prog.epic {
+            return crate::epic::is_noted(self.p, game);
+        }
         let Some(k) = &self.anchors.uninstall_key else { return false };
         if !self.p.reg.key_exists(k.hive, &k.path) {
             return false;
@@ -1659,6 +1692,34 @@ pub(crate) fn yours(p: &Platform, prog: &Program, others: &[Program]) -> Vec<Lef
     let mut items = ctx.finish(ScanMode::Forced, Instant::now()).items;
     items.retain(|i| i.personal.is_some() && i.confidence >= Confidence::Medium);
     items
+}
+
+/// Las carpetas de fuera de la suya en las que guarda sus cosas: las que la búsqueda daría como suyas sin
+/// ninguna duda. Lo que podría ser de otro no sale. Es para medir: dentro puede vivir otro programa.
+pub(crate) fn data_dirs(p: &Platform, prog: &Program, rivals: &Rivals) -> Vec<String> {
+    if let Some(s) = &prog.store {
+        let dir = winpath::join(&winpath::join(&p.dirs.local_app_data, "Packages"), &s.family_name);
+        return if p.fs.exists(&dir) { vec![dir] } else { Vec::new() };
+    }
+    let (anchors, quiet) = (Anchors { dirs: raw_anchor_dirs(p, prog), ..Default::default() }, |_: ScanEvent| {});
+    let mut ctx = Ctx::among(p, prog, &anchors, &[], rivals, &quiet);
+    ctx.scan_files();
+    ctx.scan_known();
+    let lost = |path: &str| ctx.in_anchor(path) || safety::is_protected_path(p, path) || (!p.dirs.temp.is_empty() && winpath::is_within(path, &p.dirs.temp));
+    // Lo de dentro de la carpeta de otro es del otro.
+    let foreign = |path: &str| ctx.other_dirs.iter().any(|(d, _)| winpath::within_norm(&winpath::norm(path), d));
+    let mut dirs: Vec<String> = ctx.items.iter().filter(|i| i.confidence == Confidence::High).filter_map(|i| match &i.target {
+        Target::Path { path, is_dir: true } if !lost(path) && !foreign(path) => Some(path.clone()),
+        _ => None,
+    }).collect();
+    dirs.sort_by_key(String::len);
+    let mut out: Vec<String> = Vec::new();
+    for d in dirs {
+        if !out.iter().any(|o| winpath::is_within(&d, o)) {
+            out.push(d);
+        }
+    }
+    out
 }
 
 /// Busca los restos de `prog`. `others` son los demás programas instalados (después de

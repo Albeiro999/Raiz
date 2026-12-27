@@ -297,6 +297,8 @@ pub enum Evidence {
     KnownPlace { shared: bool },
     /// Su desinstalador lo borró sin preguntar y Raíz lo ha devuelto a su sitio.
     PutBack,
+    /// Con esto sabe ese lanzador que el juego está instalado.
+    LauncherNote { store: String },
     /// Está donde ese lanzador (Steam, Epic) pone sus juegos, y no lo tiene apuntado.
     NoGame { store: String },
     /// Una biblioteca entera que el lanzador ya no conoce.

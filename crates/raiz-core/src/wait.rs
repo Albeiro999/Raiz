@@ -220,11 +220,19 @@ pub fn launcher_url(token: &str) -> Option<String> {
     (valid_scheme && !blocked && valid_rest).then(|| t.to_string())
 }
 
+const EPIC: &str = "com.epicgames.launcher";
+
 /// El juego del que habla la dirección de un lanzador: `steam://rungameid/730` lo abre y
 /// `steam://uninstall/730` lo quita.
 pub fn launcher_game(url: &str) -> Option<(String, String)> {
     let (scheme, rest) = url.trim().split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();
+    if scheme == EPIC {
+        // `apps/<tienda>%3A<artículo>%3A<juego>?action=launch`. Los de antes, solo el juego.
+        let (_, app) = rest.split_once('/').filter(|(verb, _)| verb.eq_ignore_ascii_case("apps"))?;
+        let app = app.split(['?', '/']).next()?.to_lowercase().replace("%3a", ":");
+        return Some((scheme, app.rsplit(':').next()?.to_string())).filter(|(_, app)| !app.is_empty());
+    }
     let mut parts = rest.split(['/', '?']);
     let (verb, id) = (parts.next()?.to_ascii_lowercase(), parts.next()?);
     let known = match scheme.as_str() {
@@ -236,13 +244,20 @@ pub fn launcher_game(url: &str) -> Option<(String, String)> {
     (known && (1..=10).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())).then(|| (scheme, id.to_string()))
 }
 
-/// El juego que es un programa de la lista, si lo quita su lanzador.
+/// El juego que es un programa de la lista, si lo puso un lanzador.
 pub fn game_of(prog: &Program) -> Option<(String, String)> {
+    if let Some(game) = &prog.epic {
+        return Some((EPIC.into(), game.app.to_lowercase()));
+    }
     prog.uninstall_string.as_deref()?.split_whitespace().find_map(|t| launcher_game(t.trim_matches('"')))
 }
 
 /// ¿Es un juego? Lo dice quien lo instaló: Steam, Ubisoft, GOG, EA, Battle.net, Rockstar...
 pub fn is_game(prog: &Program) -> bool {
+    // Epic también reparte el motor con el que se hacen (`UE_5.3`).
+    if let Some(game) = &prog.epic {
+        return !game.app.starts_with("UE_");
+    }
     let how = prog.uninstall_string.as_deref().unwrap_or_default().to_lowercase();
     let gog = prog.publisher.as_deref().is_some_and(|p| p.to_lowercase().contains("gog.com")) && !prog.name.to_lowercase().contains("galaxy");
     gog || how.split_whitespace().any(|t| launcher_url(t).is_some())
@@ -395,7 +410,13 @@ mod tests {
             assert_eq!(launcher_game(url), game("steam", "730"), "{url}");
         }
         assert_eq!(launcher_game("uplay://launch/635/0"), game("uplay", "635"));
-        for url in ["steam://store/730", "steam://rungameid/13835058055282163712", "steam://rungameid/", "steam://730", "steam://run/7x", "https://run/730", "com.epicgames.launcher://apps/730", ""] {
+        for url in ["com.epicgames.launcher://apps/742f%3A3524%3ATuraco?action=launch&silent=true", "com.epicgames.launcher://apps/742f:3524:Turaco?action=uninstall", "COM.EpicGames.Launcher://apps/turaco?action=launch"] {
+            assert_eq!(launcher_game(url), game("com.epicgames.launcher", "turaco"), "{url}");
+        }
+        for url in ["com.epicgames.launcher://store/library", "com.epicgames.launcher://apps/", "com.epicgames.launcher://apps/742f%3A3524%3A?action=launch"] {
+            assert_eq!(launcher_game(url), None, "{url}");
+        }
+        for url in ["steam://store/730", "steam://rungameid/13835058055282163712", "steam://rungameid/", "steam://730", "steam://run/7x", "https://run/730", ""] {
             assert_eq!(launcher_game(url), None, "{url}");
         }
         let of = |cmd: &str| game_of(&Program { uninstall_string: Some(cmd.into()), ..Default::default() });

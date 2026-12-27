@@ -179,6 +179,13 @@ pub fn registry_programs(p: &Platform) -> Vec<Program> {
     out
 }
 
+/// Los programas de la lista de Windows y los juegos de Epic que no salen en ella. Rápido.
+pub fn programs(p: &Platform) -> Vec<Program> {
+    let mut out = registry_programs(p);
+    out.extend(crate::epic::games(p, &out));
+    sorted(out)
+}
+
 fn sorted(mut v: Vec<Program>) -> Vec<Program> {
     v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
     v
@@ -207,6 +214,7 @@ pub fn everything(p: &Platform) -> io::Result<Vec<Program>> {
             out.extend(read_entry(p, hive, base, &sub, tag, values, true));
         }
     }
+    out.extend(crate::epic::games(p, &out));
     out.extend(p.sys.all_store_apps()?.into_iter().map(store::program));
     Ok(sorted(out))
 }

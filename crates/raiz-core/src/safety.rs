@@ -327,8 +327,9 @@ pub fn validate_anchor(p: &Platform, dir: &str, prog: &Program, other_dirs: &[(S
             return Err("carpeta personal del usuario".into());
         }
     }
-    // En otras unidades, una carpeta de primer nivel (D:\Juegos) solo vale si se llama como el programa.
-    if winpath::depth(&n) < 2 {
+    // En otras unidades, una carpeta de primer nivel (D:\Juegos) solo vale si se llama como el programa. Epic
+    // deja dentro de cada juego la prueba de que es suya.
+    if winpath::depth(&n) < 2 && !(prog.is_epic() && p.fs.exists(&winpath::join(dir, crate::epic::STORE))) {
         let keys = NameKeys::new(prog.search_name(), prog.publisher.as_deref());
         if keys.product_match(&winpath::file_name(dir)) < NameMatch::ExactShort {
             return Err("demasiado general".into());

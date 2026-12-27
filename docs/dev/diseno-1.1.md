@@ -24,7 +24,7 @@ No entra: vigilar instalaciones (1.2), borrar archivos personales desde Raíz, t
 - Solo cuentan las carpetas que la búsqueda de restos daría como «Es suyo» (`Confidence::High`). Lo dudoso y lo compartido no suma: si hay error, que sea por poco.
 - La misma lógica que la búsqueda (`scan_files` + `scan_known`), nunca una copia: `scan::data_dirs`.
 - Lo que vive dentro de otro programa es del otro; lo de otros que viva dentro se resta.
-- Para todos los programas a la vez se usa una `Platform` con memoria (`memo.rs`): lo que ya se leyó no se vuelve a leer.
+- Lo que se sabe de los demás programas (`scan::Rivals`) se calcula una vez para todos y vale unos segundos. Leer dos veces las mismas carpetas no se nota: Windows las tiene en memoria.
 
 En pantalla, «Ocupa» es la suma. La ficha lo parte: «480 MB el programa · 1,9 GB lo que guarda», con sus carpetas. La barra de la fila tiene dos tonos. En el jardín, la raíz llega hasta la suma.
 
@@ -62,12 +62,12 @@ El lanzador clásico no apunta sus juegos en Windows. Se leen de sus apuntes, co
 - `ProgramData\Epic\EpicOnlineServicesShared\InstallHelper\InstalledItems\*.egi`, en los equipos donde solo existen esos.
 - El lanzador nuevo sí crea su entrada en Windows (`EpicGames-<AppName>`): esos ya salían y se quitan por el lanzador. Si un juego está en los dos sitios, manda la entrada.
 
-Un juego está instalado si su carpeta existe y dentro está su `.egstore` o su ejecutable. Los complementos (DLC) van con su juego. Los de Ubisoft, EA o Rockstar comprados en Epic tienen su propia entrada: manda ella.
+Un juego está instalado si su carpeta existe y dentro está su `.egstore` o su ejecutable. Los complementos (DLC) van con su juego, y también lo que se abre solo pero vive en su misma carpeta (el editor de Fortnite). Los de Ubisoft, EA o Rockstar comprados en Epic tienen su propia entrada: manda ella.
 
 **Quitarlo lo hace Raíz**, con el lanzador y el juego cerrados, como lo haría Epic: borra los archivos que dice la lista del propio juego (`.egstore\<GUID>.manifest`) y nada más. Lo que no está en esa lista (mods, partidas, capturas) se queda y se revisa después, como siempre.
 
-- Antes, la red: lo del usuario que haya dentro.
-- Cada ruta de la lista tiene que ser relativa, sin `..`, y acabar dentro de la carpeta del juego sin pasar por enlaces. Esa lista la puede escribir cualquiera: no se cree.
+- No hace falta red: lo que ya no mide lo que dice la lista, y las partidas que han cambiado desde que se instaló, no se borran.
+- Cada ruta de la lista tiene que ser relativa, sin `..`. Y no se usa para llegar a ningún archivo: Raíz recorre la carpeta del juego, sin pasar por enlaces, y mira si lo que encuentra está en la lista. La puede escribir cualquiera: no se cree.
 - La carpeta pasa las mismas reglas que cualquier otra (`safety::validate_anchor`), y si otro juego dice vivir en ella no se toca.
 - Los apuntes del lanzador se quitan los últimos, cuando ya no queda ningún archivo de la lista. Si algo falla a la mitad, Epic lo sigue viendo y puede repararlo.
 - Si la lista no se puede leer, no se adivina: se ofrece «Quitar sin su desinstalador», que lo guarda todo por si acaso.
@@ -77,6 +77,8 @@ No se ha podido probar con una cuenta de Epic de verdad: se dice en las notas de
 ## 4. La red para las apps de la Store
 
 Windows borra los datos de una app al quitarla, y no hay vuelta atrás. Antes de pedírselo, la misma red que ya se pone debajo de los desinstaladores silenciosos: cada archivo del usuario en `Packages\<familia>` recibe un segundo nombre, y después vuelve a su sitio. Se revisa como lo demás. Así también se pueden quitar varias a la vez.
+
+Visto en un Windows de verdad: Windows borra la carpeta entera en el momento, los segundos nombres sobreviven con su contenido y sus permisos, y al volver a instalar la app encuentra las notas en su sitio. Pero la carpeta hecha de nuevo no tiene el permiso de la app, y Windows no lo arregla: la red apunta los permisos de cada carpeta y los devuelve con ella.
 
 Si algo suyo no se puede poner a salvo, no se quita, y se dice.
 
@@ -97,6 +99,10 @@ Nuevas sobras (recuperables, **nunca marcadas de serie**):
 - **Carpetas de juegos sin dueño**: en `steamapps\common` de una biblioteca donde ningún manifiesto la nombra. Todas las bibliotecas tienen que estar y leerse enteras; nunca `Steamworks Shared` ni `Steam Controller Configs`.
 - **Mods de Steam sin su juego**: `workshop\content\<id>` de un juego que no está en ninguna biblioteca.
 - **Instaladores en Descargas**: por su contenido (MSI, Inno Setup, NSIS, WiX), no por su nombre, y con más de 30 días. Si el programa que instalan ya está, se dice. No son «tuyos» (se vuelven a descargar), pero están en tu carpeta: los eliges tú.
+
+### Cada disco guarda lo suyo
+
+Lo de otro disco se guardaba copiándolo a `C:`: para un juego de 80 GB en `D:` hacían falta 80 GB libres en `C:`. Ahora se queda en su disco (`D:\$Raiz`, solo para administradores) y guardarlo es cambiarle el nombre: es inmediato y no ocupa más. Si un disco no lo permite, se copia a `C:` como antes, si cabe.
 
 ## 6. Brotes nuevos
 

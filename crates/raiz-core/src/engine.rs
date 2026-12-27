@@ -16,7 +16,7 @@ use crate::quarantine::{self, ItemStatus, Record, RecordItem, RestoreReport};
 use crate::startup::{self, StartupEntry};
 use crate::update::{self, Release};
 use crate::usage::{self, UsageIndex};
-use crate::{cmdline, inventory, orphans, rescue, scan, wait, winpath};
+use crate::{cmdline, epic, inventory, orphans, rescue, scan, wait, winpath};
 
 /// Opciones al quitar los restos.
 #[derive(Clone, Debug, Default)]
@@ -53,6 +53,8 @@ struct Cache {
     autostart: Option<Arc<Vec<String>>>,
     /// Ejecutables propios de cada programa (id → nombres): los que comparten dos programas no cuentan.
     exes: Option<Arc<HashMap<String, Vec<String>>>>,
+    /// Lo que se sabe de todos, para buscar lo que guarda cada uno.
+    rivals: Option<Arc<scan::Rivals>>,
 }
 
 /// Carpeta de un programa con otros instalados dentro (la de Steam, con sus juegos). Sirve para
@@ -75,8 +77,8 @@ impl Host {
 pub struct Engine {
     pub p: Platform,
     cache: Arc<Mutex<Cache>>,
-    /// Para que de varios hilos solo uno calcule `exes`.
-    exes_gate: Arc<Mutex<()>>,
+    /// Para que de varios hilos solo uno calcule `exes` o `rivals`.
+    gate: Arc<Mutex<()>>,
     /// Por qué no habría punto de restauración, si es que Windows no los da.
     no_points: Arc<Mutex<Option<&'static str>>>,
     /// Lo del usuario que borró el desinstalador de cada programa (por id) y Raíz devolvió.
@@ -126,7 +128,7 @@ fn only_setup(dirs: &[String]) -> bool {
 
 impl Engine {
     pub fn new(p: Platform) -> Self {
-        Self { p, cache: Arc::default(), exes_gate: Arc::default(), no_points: Arc::default(), put_back: Arc::default(), nets: Arc::default() }
+        Self { p, cache: Arc::default(), gate: Arc::default(), no_points: Arc::default(), put_back: Arc::default(), nets: Arc::default() }
     }
 
     /// Olvida lo calculado (después de desinstalar o restaurar).
@@ -165,7 +167,7 @@ impl Engine {
         if let Some(e) = self.with_cache(|c| c.exes.clone()) {
             return e;
         }
-        let _gate = self.exes_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let _gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(e) = self.with_cache(|c| c.exes.clone()) {
             return e;
         }
@@ -242,9 +244,9 @@ impl Engine {
 
     // ------------------------------------------------------------ Inventario
 
-    /// Programas clásicos (registro). Rápido.
+    /// Los programas de la lista de Windows y los juegos de Epic. Rápido.
     pub fn programs(&self) -> Vec<Program> {
-        inventory::registry_programs(&self.p)
+        inventory::programs(&self.p)
     }
 
     /// Aplicaciones de Microsoft Store. Lento (segundos): llamar en segundo plano.
@@ -295,28 +297,64 @@ impl Engine {
         let mut total = 0u64;
         let mut stack = vec![host.dir.clone()];
         while let Some(dir) = stack.pop() {
-            for e in self.p.fs.list_dir(&dir) {
-                let n = winpath::norm(&e.path);
+            for e in self.p.fs.weigh_dir(&dir).unwrap_or_default() {
+                let path = winpath::join(&dir, &e.name);
+                let n = winpath::norm(&path);
                 total = total.saturating_add(if e.is_link || host.guests.iter().any(|(g, _)| *g == n) {
                     0
                 } else if !e.is_dir {
-                    e.size
+                    e.bytes
                 } else if host.guests.iter().any(|(g, _)| winpath::within_norm(g, &n)) {
-                    stack.push(e.path);
+                    stack.push(path);
                     0
                 } else {
-                    self.p.fs.dir_size(&e.path)
+                    self.p.fs.dir_size(&path)
                 });
             }
         }
         total
     }
 
+    fn rivals(&self, all: &[Program]) -> Arc<scan::Rivals> {
+        if let Some(r) = self.with_cache(|c| c.rivals.clone()) {
+            return r;
+        }
+        let _gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = self.with_cache(|c| c.rivals.clone()) {
+            return r;
+        }
+        // Lo de una app de la Store está en su paquete: no compite por las demás carpetas.
+        let all: Vec<Program> = all.iter().filter(|o| !o.is_store()).cloned().collect();
+        let r = Arc::new(scan::Rivals::new(&self.p, &all));
+        self.with_cache(|c| c.rivals = Some(r.clone()));
+        r
+    }
+
+    /// Las carpetas de fuera de la suya en las que guarda sus cosas, con lo que hay que descontar de
+    /// cada una: los programas que viven dentro.
+    fn data_hosts(&self, prog: &Program, all: &[Program]) -> Vec<Host> {
+        let guests = |dir: &str| {
+            let n = winpath::norm(dir);
+            all.iter().flat_map(|o| self.raw_dirs(o).into_iter().map(|d| (winpath::norm(&d), o.name.clone()))).filter(|(d, _)| winpath::within_norm(d, &n)).collect()
+        };
+        scan::data_dirs(&self.p, prog, &self.rivals(all)).into_iter().map(|dir| Host { guests: guests(&dir), dir }).collect()
+    }
+
+    /// Lo que guarda fuera de su carpeta, lo mayor primero. Solo lo que es suyo sin ninguna duda: si hay
+    /// error, que sea por poco. Puede tardar: llamar en segundo plano.
+    pub fn data(&self, prog: &Program, all: &[Program]) -> Vec<DataDir> {
+        let weigh = |h: Host| DataDir { bytes: if h.guests.is_empty() { self.p.fs.dir_size(&h.dir) } else { self.own_size(&h) }, path: h.dir };
+        let mut out: Vec<DataDir> = self.data_hosts(prog, all).into_iter().map(weigh).filter(|d| d.bytes > 0).collect();
+        out.sort_by_key(|d| std::cmp::Reverse(d.bytes));
+        out
+    }
+
     /// Tamaño, uso, procesos y arranque automático de un programa. Puede tardar (calcula
     /// el tamaño de la carpeta): llamar en segundo plano. Las carpetas de los programas y lo
     /// que arranca con Windows se calculan una vez y se reutilizan unos segundos.
     pub fn stats(&self, prog: &Program, all: &[Program], procs: &[ProcessInfo], usage: &UsageIndex) -> ProgramStats {
-        ProgramStats { size_bytes: self.size(prog, all), ..self.activity(prog, all, procs, usage) }
+        let data = self.data(prog, all).iter().map(|d| d.bytes).sum();
+        ProgramStats { size_bytes: self.size(prog, all), data_bytes: Some(data), ..self.activity(prog, all, procs, usage) }
     }
 
     /// Lo que ocupa en el disco o, si no se sabe dónde está, lo que declara su instalador.
@@ -405,8 +443,8 @@ impl Engine {
     fn yours<'a>(&self, prog: &Program, dirs: impl Iterator<Item = &'a String>) -> Option<(String, Personal)> {
         let places: Vec<String> = match &prog.store {
             Some(s) => vec![winpath::join(&winpath::join(&self.p.dirs.local_app_data, "Packages"), &s.family_name)],
-            // Steam solo quita lo que descargó: las partidas se quedan.
-            None if self.launcher_of(prog, false).as_deref() == Some("Steam") => return None,
+            // Steam solo quita lo que descargó: las partidas se quedan. Raíz hace lo mismo con los de Epic.
+            None if prog.is_epic() || self.launcher_of(prog, false).as_deref() == Some("Steam") => return None,
             None => dirs.cloned().collect(),
         };
         places.into_iter().filter_map(|d| crate::personal::inspect(&self.p, &d).map(|k| (d, k))).max_by_key(|(_, k)| *k)
@@ -441,7 +479,8 @@ impl Engine {
             .into_iter()
             .filter(|pr| pr.pid != me)
             .filter(|pr| {
-                pr.exe.as_ref().is_some_and(|e| {
+                // Con su lanzador abierto, un juego de Epic volvería a salir como instalado.
+                prog.is_epic() && epic::LAUNCHER.contains(&pr.name.to_lowercase().as_str()) || pr.exe.as_ref().is_some_and(|e| {
                     let e = winpath::norm(e);
                     norms.iter().any(|d| winpath::within_norm(&e, d))
                 })
@@ -480,7 +519,7 @@ impl Engine {
 
     /// ¿Se puede desinstalar sin ventanas (para la desinstalación en lote)?
     pub fn can_uninstall_silently(&self, prog: &Program) -> bool {
-        prog.is_store() || self.uninstall_command(prog, true).is_some_and(|c| c.silent)
+        prog.is_store() || prog.is_epic() || self.uninstall_command(prog, true).is_some_and(|c| c.silent)
     }
 
     /// Ejecuta el desinstalador oficial y espera a que acabe del todo.
@@ -500,6 +539,9 @@ impl Engine {
             self.p.sys.remove_store_app(&store.full_name, last)?;
             self.invalidate();
             return Ok(UninstallOutcome::Finished { exit_code: Some(0) });
+        }
+        if let Some(game) = &prog.epic {
+            return self.remove_game(prog, game, cancel);
         }
         let Some(cmd) = self.uninstall_command(prog, silent) else {
             return Ok(UninstallOutcome::NoUninstaller);
@@ -554,6 +596,20 @@ impl Engine {
             Err(e) if wait::needs_admin(&e) => Ok(UninstallOutcome::NeedsAdmin { exe: cmd.exe }),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Un juego de Epic no tiene desinstalador: lo quita Raíz, con la lista que dejó Epic en su carpeta.
+    fn remove_game(&self, prog: &Program, game: &EpicInfo, cancel: &AtomicBool) -> Result<UninstallOutcome> {
+        let dirs = self.program_dirs(prog, &self.programs());
+        let Some(plan) = dirs.first().and_then(|d| epic::plan(&self.p, game, d)) else { return Ok(UninstallOutcome::NoUninstaller) };
+        if !self.blocking_processes(prog, &Anchors { dirs, ..Default::default() }).is_empty() {
+            return Err(anyhow!(epic::OPEN));
+        }
+        let _lock = self.lock()?;
+        let done = epic::remove(&self.p, &plan, cancel);
+        self.invalidate();
+        self.p.sys.notify_changes();
+        Ok(if done? { UninstallOutcome::Finished { exit_code: Some(0) } } else { UninstallOutcome::Cancelled })
     }
 
     /// Pone a salvo lo del usuario mientras trabaja un desinstalador en silencio. Da cuál es la red.
@@ -857,8 +913,9 @@ impl Engine {
         } else if ext == "url"
             && let Some(link) = crate::lnk::read_url(&self.p, &target) {
             // El icono de un juego: dice cuál es, o usa el dibujo de su programa.
-            if let Some(game) = wait::launcher_game(&link.url) {
-                return programs.iter().position(|p| wait::game_of(p).as_ref() == Some(&game));
+            if let Some(game) = wait::launcher_game(&link.url)
+                && let Some(i) = programs.iter().position(|p| wait::game_of(p).as_ref() == Some(&game)) {
+                return Some(i);
             }
             if let Some(icon) = link.icon.filter(|i| winpath::extension(i).as_deref() == Some("exe")) {
                 target = self.p.expand_path(&icon);
@@ -922,6 +979,105 @@ mod tests {
         let out = e.run_uninstaller(&program(hive, exe), false, admin, &AtomicBool::new(false)).unwrap();
         let calls = sys.calls.lock().unwrap().iter().filter(|c| c.starts_with("run")).map(|c| !c.starts_with("run-user")).collect();
         (out, calls)
+    }
+
+    const ROAMING: &str = r"C:\Users\Ana\AppData\Roaming";
+    const LOCAL: &str = r"C:\Users\Ana\AppData\Local";
+
+    /// Un equipo con estos programas (nombre, fabricante, carpeta) y estos archivos.
+    fn pc(programs: &[(&str, &str, &str)], files: &[(&str, u64)]) -> Engine {
+        let dirs = KnownDirs::standard("Ana");
+        let (reg, fs, now) = (MemRegistry::new(), MemFs::new(), std::time::SystemTime::now());
+        for (name, publisher, dir) in programs {
+            let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{name}");
+            for (value, data) in [("DisplayName", name.to_string()), ("Publisher", publisher.to_string()), ("InstallLocation", dir.to_string()), ("UninstallString", format!(r"{dir}\unins000.exe"))] {
+                reg.put(Hive::LocalMachine, &key, RegValue::sz(value, &data));
+            }
+            fs.add_file(&format!(r"{dir}\unins000.exe"), 1, now);
+        }
+        for (path, size) in files {
+            fs.add_file(path, *size, now);
+        }
+        Engine::new(Platform { reg: Arc::new(reg), fs: Arc::new(fs), sys: Arc::new(NullSystem::default()), env: Arc::new(dirs.env_map()), dirs, demo: false })
+    }
+
+    /// Lo que guarda fuera de su carpeta el programa `name`.
+    fn data(e: &Engine, name: &str) -> Vec<(String, u64)> {
+        let all = e.programs();
+        let prog = all.iter().find(|p| p.name == name).expect("está");
+        let out: Vec<_> = e.data(prog, &all).into_iter().map(|d| (d.path, d.bytes)).collect();
+        assert_eq!(e.stats(prog, &all, &[], &UsageIndex::default()).data_bytes, Some(out.iter().map(|d| d.1).sum()));
+        out
+    }
+
+    #[test]
+    fn lo_que_guarda_cada_uno_fuera_de_su_carpeta() {
+        let e = pc(
+            &[("Discord", "Discord Inc.", r"C:\Users\Ana\AppData\Local\Discord"), ("Foo Player", "Foo", r"C:\Program Files\Foo Player"), ("Foo Editor", "Foo", r"C:\Program Files\Foo Editor")],
+            &[
+                (&format!(r"{LOCAL}\Discord\app\Discord.exe"), 90),
+                (&format!(r"{ROAMING}\discord\Cache\uno"), 700),
+                (&format!(r"{ROAMING}\discord\ajustes.json"), 5),
+                // En la de temporales no se guarda nada.
+                (&format!(r"{LOCAL}\Temp\Discord\x"), 40),
+                (&format!(r"{ROAMING}\Foo Player\lista"), 90),
+                (r"C:\ProgramData\Foo Player\datos", 60),
+                // Del fabricante, y tiene dos programas: no se sabe de cuál es. Tampoco si solo se le parece.
+                (&format!(r"{ROAMING}\Foo\comun"), 1000),
+                (&format!(r"{ROAMING}\Foo Player Deluxe\x"), 2000),
+                // Vacía: no hay nada que contar.
+                (&format!(r"{LOCAL}\Foo Editor\nada"), 0),
+            ],
+        );
+        assert_eq!(data(&e, "Discord"), [(format!(r"{ROAMING}\discord"), 705)]);
+        assert_eq!(data(&e, "Foo Player"), [(format!(r"{ROAMING}\Foo Player"), 90), (r"C:\ProgramData\Foo Player".to_string(), 60)]);
+        assert_eq!(data(&e, "Foo Editor"), []);
+        // Una carpeta dentro de otra suya se cuenta una vez, y su propia carpeta no cuenta.
+        let home = format!(r"{LOCAL}\Kingsoft\WPS Office\12.2");
+        let e = pc(&[("WPS Office", "Kingsoft Corp.", &home)], &[(&format!(r"{ROAMING}\Kingsoft\WPS Office\x"), 100), (&format!(r"{ROAMING}\Kingsoft\office6\y"), 50), (&format!(r"{LOCAL}\Kingsoft\WPS Cloud\z"), 8), (&format!(r"{home}\wps.exe"), 900)]);
+        assert_eq!(data(&e, "WPS Office"), [(format!(r"{ROAMING}\Kingsoft"), 150), (format!(r"{LOCAL}\Kingsoft"), 8)]);
+    }
+
+    #[test]
+    fn lo_de_otro_que_vive_dentro_no_se_cuenta() {
+        // Su propia carpeta y la de una app web, dentro de lo que guarda.
+        let exe = format!(r"{LOCAL}\Acme Browser\Application\browser.exe");
+        let inside = format!(r"{LOCAL}\Acme Browser\User Data\Default\Web Applications\_crx_abcdef");
+        let e = pc(
+            &[("Acme Browser", "Acme", &format!(r"{LOCAL}\Acme Browser\Application")), ("Notas Rosas", "Acme", &inside), ("Acme Suite", "Acme", r"C:\ProgramData\Acme")],
+            &[
+                (&exe, 200),
+                (&format!(r"{LOCAL}\Acme Browser\User Data\Default\historial"), 50),
+                (&format!(r"{inside}\Notas Rosas.ico"), 7),
+                // Se llama como él, pero está en la carpeta de otro programa: es una pieza de ese.
+                (r"C:\ProgramData\Acme\Acme Browser\pieza", 3000),
+            ],
+        );
+        let key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Notas Rosas";
+        for (name, text) in [("UninstallString", format!(r#""{exe}" --profile-directory=Default --uninstall-app-id=abcdef"#)), ("DisplayIcon", format!(r"{inside}\Notas Rosas.ico"))] {
+            e.p.reg.set_value(Hive::LocalMachine, key, &RegValue::sz(name, &text)).unwrap();
+        }
+        assert_eq!(data(&e, "Acme Browser"), [(format!(r"{LOCAL}\Acme Browser"), 50)]);
+        let all = e.programs();
+        let browser = all.iter().find(|p| p.name == "Acme Browser").unwrap();
+        assert_eq!(e.size(browser, &all), Some(201));
+        assert_eq!(data(&e, "Notas Rosas"), []);
+        assert_eq!(e.size(all.iter().find(|p| p.name == "Notas Rosas").unwrap(), &all), Some(8));
+    }
+
+    #[test]
+    fn lo_de_una_app_de_la_store_esta_en_su_paquete() {
+        let family = "SpotifyAB.SpotifyMusic_zpdnekdrzrea0";
+        let e = pc(&[], &[(&format!(r"{LOCAL}\Packages\{family}\LocalCache\x"), 400), (&format!(r"{ROAMING}\Spotify\otro"), 9)]);
+        let mut app = Program { id: "s".into(), name: "Spotify".into(), source: ProgramSource::Store, ..Default::default() };
+        app.store = Some(StoreInfo { family_name: family.into(), full_name: "SpotifyAB.SpotifyMusic_1.2_x64__zpdnekdrzrea0".into() });
+        let got = |app: &Program| e.data(app, std::slice::from_ref(app)).into_iter().map(|d| (d.path, d.bytes)).collect::<Vec<_>>();
+        assert_eq!(got(&app), [(format!(r"{LOCAL}\Packages\{family}"), 400)]);
+        app.store.as_mut().unwrap().family_name = "Otra_123".into();
+        assert_eq!(got(&app), []);
+        // El mismo programa, también en su versión de siempre: lo de cada uno está en su sitio.
+        let classic = Program { id: "c".into(), name: "Spotify".into(), install_location: Some(format!(r"{LOCAL}\Spotify")), ..Default::default() };
+        assert_eq!(e.data(&classic, &[classic.clone(), app])[0].path, format!(r"{ROAMING}\Spotify"));
     }
 
     #[test]

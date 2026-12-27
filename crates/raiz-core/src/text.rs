@@ -150,6 +150,9 @@ pub fn installer_label(lang: Lang, p: &Program) -> &'static str {
     if p.is_store() {
         return "Microsoft Store";
     }
+    if p.is_epic() {
+        return "Epic Games";
+    }
     match p.installer {
         InstallerKind::Msi => "Windows Installer (MSI)",
         InstallerKind::Inno => "Inno Setup",
@@ -298,6 +301,7 @@ pub fn evidence_text(lang: Lang, e: &Evidence) -> String {
         KnownPlace { shared: true } => lang.pick("Este programa guarda cosas ahí, pero puede que otros también.", "This program keeps things there, but others may too.").into(),
         PutBack => lang.pick("Su desinstalador lo borró sin preguntar. Raíz lo había guardado y lo ha devuelto a su sitio.", "Its uninstaller deleted it without asking. Raíz had saved it and put it back.").into(),
         Cache => lang.pick("Se vuelve a hacer o a descargar solo. Lo tuyo, que está al lado, se queda.", "It gets made or downloaded again by itself. What is yours, next to it, stays.").into(),
+        LauncherNote { store } => lang.fill("Con esto sabe {} que el juego está instalado.", "This is how {} knows the game is installed.", &[store]),
         NoGame { store } => lang.fill("Está donde {} pone sus juegos, y ya no lo tiene apuntado.", "It is where {} puts its games, and {} no longer lists it.", &[store, store]),
         LostLibrary { store } => lang.fill("Es una biblioteca de juegos que {} ya no conoce.", "It is a game library {} no longer knows about.", &[store]),
         Setup { made_with } => lang.fill("Es un instalador ({}): solo hace falta para volver a instalar.", "It is an installer ({}): it is only needed to install again.", &[made_with]),
@@ -309,6 +313,7 @@ pub fn evidence_text(lang: Lang, e: &Evidence) -> String {
 const REASONS: &[(&str, &str)] = &[
     ("Raíz ya está trabajando en otra ventana. Espera a que termine.", "Raíz is already working in another window. Wait for it to finish."),
     ("podría llevarse cosas tuyas y no se han podido poner a salvo. Quítalo con sus ventanas", "it could take things of yours and they could not be saved. Remove it with its own windows"),
+    (crate::epic::OPEN, "Epic Games or the game is still open. Close them and try again"),
     ("Windows no contestó a tiempo", "Windows did not answer in time"),
     ("Windows no ha guardado el cambio", "Windows did not save the change"),
     ("Windows no devolvió el proceso", "Windows did not return the process"),

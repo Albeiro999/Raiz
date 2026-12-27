@@ -21,6 +21,7 @@ pub mod cleanup;
 pub mod cmdline;
 pub mod demo;
 pub mod engine;
+mod epic;
 pub mod history;
 pub mod inventory;
 pub mod lnk;

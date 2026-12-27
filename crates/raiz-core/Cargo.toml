@@ -11,6 +11,8 @@ serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
+# La lista de archivos de cada juego de Epic va comprimida.
+miniz_oxide = "0.9"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

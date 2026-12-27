@@ -455,6 +455,12 @@ pub(crate) fn files(p: &Platform, root: &str, game: bool) -> Vec<(FsEntry, bool)
     out
 }
 
+/// Dice cuáles de los archivos de `dir` son de lo del usuario. `list`: lo que hay en ella.
+pub(crate) fn sorter(p: &Platform, dir: &str, list: &[FsEntry]) -> impl Fn(&FsEntry) -> bool + use<> {
+    let spot = Spot::new(p, dir, list, false);
+    move |e| spot.file(e).is_some()
+}
+
 /// Mira los nombres de dentro. Gana lo más difícil de recuperar (el orden de [`Personal`]).
 fn scan(p: &Platform, path: &str, game: bool) -> Option<Personal> {
     let root = p.fs.stat(path)?;
