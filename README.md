@@ -94,7 +94,7 @@ Y además:
 ## Por qué puedes fiarte
 
 - **Pruebas, no parecidos.** Cada cosa que encuentra trae escrito por qué es de ese programa. Solo se marca sola la que está demostrada.
-- **Se puede deshacer.** Lo que quita se guarda 7 días (o los que elijas) y lo devuelves con un botón, aunque se vaya la luz a mitad de camino. Lo tuyo no caduca: se queda hasta que lo borres tú. Cada disco guarda lo suyo: quitar un juego enorme de `D:` no te llena `C:`. Los archivos temporales y los de un juego de Epic, que se vuelve a descargar, sí se borran para siempre, y te avisa antes.
+- **Se puede deshacer.** Lo que quita se guarda 7 días (o los que elijas) y lo devuelves con un botón, aunque se vaya la luz a mitad de camino. Lo tuyo no caduca: se queda hasta que lo borres tú. Cada disco guarda lo suyo: quitar un juego enorme de `D:` no te llena `C:`. Los archivos temporales, lo de la papelera y los archivos de un juego de Epic, que se vuelve a descargar, sí se borran para siempre, y te avisa antes.
 - **Lo tuyo no se toca.** Partidas guardadas, notas, marcadores, contraseñas y documentos se enseñan aparte y nunca se marcan solos. Si se fueran a ir con el programa, te avisa antes. Y si su desinstalador las borra sin preguntar, Raíz las devuelve a su sitio.
 - **Ni Windows ni otros programas.** Lo que usa otro programa se queda, y te dice cuál es.
 - **Sin anuncios, sin cuentas y sin espiarte.** Raíz solo se conecta para preguntar a GitHub si hay una versión nueva, y lo puedes apagar.

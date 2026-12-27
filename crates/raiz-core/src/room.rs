@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 
 use crate::cleanup::{JunkGroup, JunkItem, JunkKind};
 use crate::disk::{Ground, Layer, Part, Stone, Stratum, What};
@@ -57,6 +57,8 @@ pub struct Offer {
     pub later: u64,
     /// Los días que lleva sin abrirse.
     pub days: Option<i64>,
+    /// Los días que lleva en el disco.
+    pub here: Option<i64>,
     pub ticked: bool,
 }
 
@@ -131,13 +133,14 @@ pub fn works_unseen(p: &Program) -> bool {
 }
 
 /// ¿Lleva meses sin abrirse? De lo que usan otros, de lo que trabaja sin que lo abran y de lo que está abierto no se puede
-/// decir.
+/// decir. De lo que llegó al disco hace menos, tampoco: la fecha es de cuando estuvo instalado antes, o en otro equipo.
 pub fn is_forgotten(p: &Program, s: &ProgramStats) -> bool {
-    days(s).is_some_and(|d| d >= IDLE_DAYS) && !s.autostart && s.running_processes == 0 && !p.is_runtime && !works_unseen(p)
+    let long = |d| d >= IDLE_DAYS;
+    days(s.last_used).is_some_and(long) && days(s.here_since).is_none_or(long) && !s.autostart && s.running_processes == 0 && !p.is_runtime && !works_unseen(p)
 }
 
-fn days(s: &ProgramStats) -> Option<i64> {
-    s.last_used.map(|at| (Utc::now() - at).num_days())
+fn days(since: Option<DateTime<Utc>>) -> Option<i64> {
+    since.map(|at| (Utc::now() - at).num_days())
 }
 
 /// De qué va un grupo de Limpieza. `None`: puede ser del usuario.
@@ -217,6 +220,7 @@ impl Bit {
 struct Draft {
     thing: Thing,
     days: Option<i64>,
+    here: Option<i64>,
     bits: Vec<Bit>,
 }
 
@@ -227,7 +231,7 @@ impl Draft {
         let all: HashSet<String> = bits.iter().map(|b| b.path.clone()).collect();
         let mut seen = HashSet::new();
         bits.retain(|b| b.path.is_empty() || (seen.insert(b.path.clone()) && (b.spot.is_some() || !up(&b.path).skip(1).any(|dir| all.contains(dir)))));
-        Self { thing, days: None, bits }
+        Self { thing, days: None, here: None, bits }
     }
 
     fn sum(&self, stays: bool) -> u64 {
@@ -328,7 +332,7 @@ pub fn build(mut ground: Ground, known: &Known, facts: &Facts) -> Room {
     let patches: Vec<Patch> = patches.filter(|x| x.bytes > 0 && !x.who.is_empty()).collect();
     let alone = |i: usize, stays: bool| patches.iter().filter(|x| x.who.contains(&(i, stays))).fold(0u64, |n, x| n.saturating_add(x.bytes));
     let offers: Vec<Offer> = drafts.iter().zip(&at)
-        .filter_map(|(d, i)| i.map(|i| Offer { thing: d.thing.clone(), now: alone(i, false), later: alone(i, true), days: d.days, ticked: false }))
+        .filter_map(|(d, i)| i.map(|i| Offer { thing: d.thing.clone(), now: alone(i, false), later: alone(i, true), days: d.days, here: d.here, ticked: false }))
         .collect();
 
     // ---- Con qué se va cada piedra
@@ -434,7 +438,8 @@ fn drafts<'a>(g: &Ground, known: &Known<'a>, facts: &Facts) -> (Vec<Draft>, Hash
         }).collect();
         let stats = facts.stats.get(&p.id);
         let forgotten = stats.is_some_and(|s| is_forgotten(p, s));
-        let draft = Draft { days: stats.and_then(days), ..Draft::new(if forgotten { Thing::Idle(p.id.clone()) } else { Thing::Used(p.id.clone()) }, bits) };
+        let (used_at, here) = (days(stats.and_then(|s| s.last_used)), days(stats.and_then(|s| s.here_since)));
+        let draft = Draft { days: used_at, here, ..Draft::new(if forgotten { Thing::Idle(p.id.clone()) } else { Thing::Used(p.id.clone()) }, bits) };
         if forgotten { idle.push(draft) } else { used.push(draft) }
     }
     idle.sort_by_key(|d| Reverse(d.worth()));

@@ -504,6 +504,9 @@ impl Engine {
         if stats.running_processes > 0 {
             stats.last_used = Some(chrono::Utc::now());
         }
+        // La de una app de la Store es nueva con cada versión; la de sus datos, no.
+        let home = prog.store.as_ref().map_or_else(|| dirs.clone(), |s| scan::package_dir(&self.p, &s.family_name).into_iter().collect());
+        stats.here_since = home.iter().filter_map(|d| self.p.fs.stat(d)?.created).min().map(Into::into);
         let texts = self.autostart_texts();
         stats.autostart = (!dirs.is_empty() && scan::references_any(&texts, &dirs))
             || hosts.iter().any(|h| {
@@ -1454,6 +1457,7 @@ mod tests {
         }
         fs.add_file(r"C:\Program Files\Google\Chrome\Application\chrome.exe", 1, now);
         fs.add_file(r"C:\Users\Ana\AppData\Local\Google\Chrome\User Data\Default\Web Applications\_crx_abc\app.ico", 1, now);
+        fs.add_file(r"C:\Program Files\Foo Setup\quitar.exe", 1, day(900));
         for (f, d) in [("FOO.EXE", 40), ("TOOL.EXE", 1), ("SETUP.EXE", 0), ("BAR.EXE", 400)] {
             fs.add_file(&format!(r"C:\Windows\Prefetch\{f}-1A2B3C4D.pf"), 1, day(d));
         }
@@ -1528,6 +1532,24 @@ mod tests {
             assert_eq!((last("Viejo"), last("Nunca"), last("Mañana")), (Some(300), None, None));
             assert_eq!(last("steam"), None, "la partida es del juego, no del programa que lo lleva dentro");
         }
+    }
+
+    /// Steam recuerda la última partida aunque se quite el juego. Si hoy se ha vuelto a instalar, no está olvidado.
+    #[test]
+    fn el_que_se_acaba_de_instalar_otra_vez_no_esta_olvidado() {
+        let (e, mut progs) = usage_machine(true);
+        // Al actualizarse estrena carpeta, pero la de su desinstalador es la de siempre.
+        progs.push(Program { id: "dos".into(), name: "Foo Setup".into(), install_location: Some(r"C:\Program Files\Foo".into()), uninstall_string: Some(r"C:\Program Files\Foo Setup\quitar.exe".into()), ..Default::default() });
+        let (day, usage) = (|n: i64| Utc::now() - chrono::Duration::days(n), e.usage_index());
+        let stats = |name: &str| {
+            let p = progs.iter().find(|p| p.name == name).unwrap();
+            let s = e.activity(p, &progs, &[], &usage);
+            (age(s.here_since), room::is_forgotten(p, &ProgramStats { last_used: Some(day(700)), ..s }))
+        };
+        assert_eq!((stats("Bar"), stats("Tienda"), stats("Foo Setup")), ((Some(0), false), (None, true), (Some(900), true)));
+        // La carpeta de una app de la Store es otra con cada versión: cuenta la de sus datos.
+        e.p.fs.create_dir_all(r"C:\Users\Ana\AppData\Local\Packages\FAM_abc").unwrap();
+        assert_eq!(stats("Tienda"), (Some(0), false));
     }
 
     #[test]

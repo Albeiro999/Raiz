@@ -94,7 +94,7 @@ And also:
 ## Why you can trust it
 
 - **Proof, not resemblance.** Everything it finds says why it belongs to that program. Only what is proven gets ticked on its own.
-- **You can undo it.** What it removes is kept for 7 days (or as many as you choose) and one button puts it back, even if the power went out halfway. What is yours never expires: it stays until you delete it. Each drive keeps its own: removing a huge game from `D:` doesn't fill up `C:`. Temporary files, and those of an Epic game, which can be downloaded again, are deleted for good, and it warns you first.
+- **You can undo it.** What it removes is kept for 7 days (or as many as you choose) and one button puts it back, even if the power went out halfway. What is yours never expires: it stays until you delete it. Each drive keeps its own: removing a huge game from `D:` doesn't fill up `C:`. Temporary files, what is in the Recycle Bin and the files of an Epic game, which can be downloaded again, are deleted for good, and it warns you first.
 - **What is yours stays.** Saved games, notes, bookmarks, passwords and documents are shown separately and never ticked on their own. If they were about to go with the program, it warns you first. And if its uninstaller deletes them without asking, Raíz puts them back.
 - **Not Windows, not other programs.** What another program uses stays, and it tells you which one.
 - **No ads, no accounts, no spying.** Raíz only goes online to ask GitHub whether there is a new version, and you can turn that off.

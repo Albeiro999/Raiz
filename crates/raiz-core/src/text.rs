@@ -599,6 +599,9 @@ pub fn offer_text(lang: Lang, o: &Offer, programs: &[Program]) -> (String, Strin
             let note = match (o.days, prog.is_some_and(works_unseen)) {
                 (Some(days), true) if days >= IDLE_DAYS => lang.fill("Se abrió {}, pero trabaja sin que lo abras: puede hacer falta.", "Last opened {}, but it works without you opening it: it may be needed.", &[&ago(days)]),
                 (None, true) => lang.pick("Trabaja sin que lo abras: puede hacer falta.", "It works without you opening it: it may be needed.").into(),
+                (Some(days), _) if days >= IDLE_DAYS && o.here.is_some_and(|d| d < IDLE_DAYS) => {
+                    lang.fill("Se abrió {}, pero está en el disco desde {}.", "Last opened {}, but it came to this disk {}.", &[&ago(days), &ago(o.here.unwrap_or(0))])
+                }
                 (Some(days), _) => lang.fill("Se abrió por última vez {}.", "Last opened {}.", &[&ago(days)]),
                 (None, _) => lang.pick("No se sabe cuándo se abrió.", "It is not known when it was opened.").into(),
             };

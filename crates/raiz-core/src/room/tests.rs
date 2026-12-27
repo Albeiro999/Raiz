@@ -272,9 +272,7 @@ fn lo_que_trabaja_sin_abrirse_no_esta_olvidado() {
         if !opened {
             pc.stats.get_mut("olvidado").unwrap().last_used = None;
         }
-        let room = pc.room(&ground());
-        let o = room.offers().iter().find(|o| matches!(&o.thing, Thing::Idle(x) | Thing::Used(x) if x == "olvidado")).unwrap();
-        (o.is_easy(), crate::text::offer_text(crate::text::Lang::Es, o, &pc.programs).1)
+        said_of(&pc, "olvidado")
     };
     let (said, plain) = ("Se abrió hace 1 año, pero trabaja sin que lo abras: puede hacer falta.", "Se abrió por última vez hace 1 año.");
     for (name, publisher) in [("NVIDIA Graphics Driver 551.23", "NVIDIA Corporation"), ("Realtek Audio", "Realtek Semiconductor Corp."), ("Norton 360", "Gen Digital Inc."), ("DeskJet 2700", "HP Inc."), ("Controlador de la tableta", "Otra casa"), ("K-Lite Codec Pack", "KLCP"), ("Java 8 Update 401 (64-bit)", "Oracle Corporation")] {
@@ -289,6 +287,29 @@ fn lo_que_trabaja_sin_abrirse_no_esta_olvidado() {
     // Lo que usan otros programas tampoco está olvidado.
     let old = pc().stats["olvidado"].clone();
     assert_eq!([false, true].map(|is_runtime| is_forgotten(&Program { is_runtime, ..Default::default() }, &old)), [true, false]);
+    // De un controlador que se abrió hace poco no hay nada que explicar.
+    let mut pc = pc();
+    (pc.programs[2].publisher, pc.stats.get_mut("olvidado").unwrap().last_used) = (Some(id("NVIDIA Corporation")), Some(Utc::now() - Duration::days(3)));
+    assert_eq!(said_of(&pc, "olvidado"), (false, id("Se abrió por última vez hace 3 días.")));
+}
+
+/// La última partida puede ser de cuando el juego estuvo instalado antes: el que acaba de llegar al disco no lo marca Raíz.
+#[test]
+fn lo_que_acaba_de_llegar_no_esta_olvidado() {
+    let since = |days: i64| {
+        let mut pc = pc();
+        pc.stats.get_mut("olvidado").unwrap().here_since = Some(Utc::now() - Duration::days(days));
+        said_of(&pc, "olvidado")
+    };
+    assert_eq!(since(3), (false, id("Se abrió hace 1 año, pero está en el disco desde hace 3 días.")));
+    assert_eq!((since(179).0, since(180)), (false, (true, id("Se abrió por última vez hace 1 año."))));
+}
+
+/// Si puede marcarlo Raíz, y lo que se dice de él.
+fn said_of(pc: &Pc, who: &str) -> (bool, String) {
+    let room = pc.room(&ground());
+    let o = room.offers().iter().find(|o| matches!(&o.thing, Thing::Idle(x) | Thing::Used(x) if x == who)).unwrap();
+    (o.is_easy(), crate::text::offer_text(crate::text::Lang::Es, o, &pc.programs).1)
 }
 
 #[test]
@@ -352,7 +373,7 @@ fn elegir_con_listas_al_azar() {
     for round in 0..3000 {
         let offers: Vec<Offer> = (0..1 + dice.roll(12)).map(|i| {
             let thing = match dice.roll(6) { 0 => Thing::Temp, 1 => Thing::Caches, 2 => Thing::Kept, 3 => Thing::Bin, 4 => Thing::Used(i.to_string()), _ => Thing::Idle(i.to_string()) };
-            Offer { thing, now: if dice.roll(8) == 0 { 0 } else { dice.roll(100) }, later: dice.roll(9), days: None, ticked: false }
+            Offer { thing, now: if dice.roll(8) == 0 { 0 } else { dice.roll(100) }, later: dice.roll(9), days: None, here: None, ticked: false }
         }).collect();
         let total: u64 = offers.iter().filter(|o| o.is_easy()).map(|o| o.now).sum();
         let patches = offers.iter().enumerate().flat_map(|(i, o)| [Patch { who: vec![(i, false)], at: None, bytes: o.now }, Patch { who: vec![(i, true)], at: None, bytes: o.later }]).collect();

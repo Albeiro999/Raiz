@@ -140,11 +140,14 @@ class U { static void Main(string[] a) {
       @("Raiz Sitio Mudo", 90MB, "Fabricante Mudo", "ninguno", 400),
       @("Raiz Sitio Anfitrion", 120MB, "Fabricante Anfitrion", "de verdad", 400),
       @("Raiz Sitio Mio", 110MB, "Fabricante Mio", "de verdad", 400),
+      # Se abrió hace mucho, pero se acaba de instalar otra vez: su carpeta es de hoy. Las de los demás son viejas.
+      @("Raiz Sitio Reinstalado", 100MB, "Fabricante Reinstalado", "de verdad", 500),
       # Su desinstalador no está: con --force lo quita Raíz y lo guarda.
       @("Raiz Sitio Guardado", 80MB, "Fabricante Guardado", "que no está", -1))) {
     $siDir = "$siRaiz\$($siP[0])"
     SitioInstala $siP[0] $siDir $siP[1] $siP[2] $siP[3]
     if ($siP[4] -ge 0) { SitioUso "$siDir\juego.exe" $siP[4] }
+    if ($siP[0] -ne "Raiz Sitio Reinstalado") { [Edad]::Pon($siDir, 700) }
   }
   $siDir = "$siRaiz\Raiz Sitio Anfitrion\Otro"
   SitioInstala "Raiz Sitio Inquilino" $siDir 60MB "Fabricante Inquilino" "de verdad"
@@ -179,6 +182,8 @@ class U { static void Main(string[] a) {
   $null = SitioEspera $siR "Raiz Sitio Usado" "used" $false 1200MB
   $siF = SitioEspera $siR "Raiz Sitio Nunca" "used" $false 100MB
   if ($siF) { Comprueba ($null -eq $siF.days) "de Nunca no se sabe cuándo se abrió (days=$($siF.days))" }
+  $siF = SitioEspera $siR "Raiz Sitio Reinstalado" "used" $false 100MB
+  if ($siF) { Comprueba ($siF.days -ge 499 -and $siF.days -le 501) "Reinstalado se abrió hace unos 500 días ($($siF.days)), y no se da por olvidado" }
   $null = SitioEspera $siR "Raiz Sitio Abierto" "used" $false 130MB
   $null = SitioEspera $siR "Raiz Sitio Inquilino" "used" $false 60MB
   foreach ($siN in "Raiz Sitio Mudo", "Raiz Sitio Anfitrion", "Raiz Sitio Mio", "Raiz Sitio Guardado") {
@@ -225,6 +230,7 @@ class U { static void Main(string[] a) {
   Write-Host $siT.out
   $siBien = $siT.code -eq 0 -and $siT.out.Contains("[x]") -and $siT.out.Contains("Esta orden no quita nada") -and $siT.out.Contains("tendrá")
   Comprueba $siBien "room D: en texto: código $($siT.code), con [x], «Esta orden no quita nada» y «tendrá» $($siT.err)"
+  Comprueba ($siT.out -match "Raiz Sitio Reinstalado .*Se abrió hace 1 año, pero está en el disco desde hoy\.") "y dice que Reinstalado acaba de llegar"
 
   # ---- 6. Solo mira
   $siAhora = SitioFoto
