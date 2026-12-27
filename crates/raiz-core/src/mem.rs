@@ -186,11 +186,30 @@ pub struct MemFs {
     pub rules: Mutex<BTreeMap<String, String>>,
     /// Lo que ha vuelto a heredar los permisos de su sitio.
     pub inherited: Mutex<Vec<String>>,
+    /// Discos en los que ya no cabe otra copia de nada.
+    pub full: Mutex<Vec<String>>,
 }
 
 impl MemFs {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Otra copia de un archivo.
+    fn duplicate(&self, from: &str, to: &str) -> io::Result<()> {
+        let (from, to) = (&self.way(from)?, &self.way(to)?);
+        let mut nodes = self.nodes.lock().unwrap();
+        let mut node = nodes.get(&winpath::norm(from)).cloned().ok_or_else(|| not_found(from))?;
+        if node.is_dir || node.remote {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "es una carpeta o solo está en la nube"));
+        }
+        let parent = winpath::parent(to).ok_or_else(|| not_found(to))?;
+        if !nodes.get(&winpath::norm(&parent)).is_some_and(|n| n.is_dir) {
+            return Err(not_found(&parent));
+        }
+        (node.path, node.id) = (winpath::clean(to), 0);
+        nodes.insert(winpath::norm(to), node);
+        Ok(())
     }
 
     fn ensure_dirs(nodes: &mut BTreeMap<String, MemNode>, path: &str, when: SystemTime) {
@@ -553,25 +572,16 @@ impl FileSystem for MemFs {
     }
 
     fn copy_file(&self, from: &str, to: &str) -> io::Result<()> {
-        let (from, to) = (&self.way(from)?, &self.way(to)?);
-        let mut nodes = self.nodes.lock().unwrap();
-        let mut node = nodes.get(&winpath::norm(from)).cloned().ok_or_else(|| not_found(from))?;
-        if node.is_dir || node.remote {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "es una carpeta o solo está en la nube"));
+        if self.full.lock().unwrap().iter().any(|d| winpath::is_within(to, d)) {
+            return Err(io::ErrorKind::StorageFull.into());
         }
-        let parent = winpath::parent(to).ok_or_else(|| not_found(to))?;
-        if !nodes.get(&winpath::norm(&parent)).is_some_and(|n| n.is_dir) {
-            return Err(not_found(&parent));
-        }
-        (node.path, node.id) = (winpath::clean(to), 0);
-        nodes.insert(winpath::norm(to), node);
-        Ok(())
+        self.duplicate(from, to)
     }
 
     fn link_file(&self, from: &str, to: &str) -> io::Result<()> {
         let (from, to) = (&self.way(from)?, &self.way(to)?);
         same_drive(from, to)?;
-        self.copy_file(from, to)?;
+        self.duplicate(from, to)?;
         let mut nodes = self.nodes.lock().unwrap();
         let id = nodes[&winpath::norm(from)].id;
         let id = if id == 0 { 1 + nodes.values().map(|n| n.id).max().unwrap_or(0) } else { id };
@@ -580,7 +590,6 @@ impl FileSystem for MemFs {
         }
         Ok(())
     }
-
     fn weigh_dir(&self, path: &str) -> io::Result<Vec<Weighed>> {
         let list = self.try_list_dir(path)?;
         let nodes = self.nodes.lock().unwrap();

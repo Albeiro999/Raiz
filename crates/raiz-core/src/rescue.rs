@@ -397,8 +397,9 @@ impl Net {
         }
         // Mientras siga trabajando se lo puede llevar otra vez: la red se queda con el suyo.
         let back = || if last { p.fs.rename(&from, to) } else { p.fs.link_file(&from, to) };
-        // El enlace conserva sus permisos; una copia toma los de su sitio.
-        (!f.copied && back().is_ok()) || quarantine::copy_missing(p, &from, to).is_ok()
+        // El enlace conserva sus permisos; una copia toma los de su sitio. Si ya no cabe otra, vuelve la que hay y los toma allí.
+        let same = || last && p.fs.rename(&from, to).is_ok_and(|()| p.fs.inherit_again(to).is_ok() || p.fs.exists(to));
+        (!f.copied && back().is_ok()) || quarantine::copy_missing(p, &from, to).is_ok() || same()
     }
 
     /// Vuelve a hacer la carpeta de un archivo, y las de encima que falten, con los permisos que tenían.
@@ -1341,6 +1342,23 @@ mod tests {
             assert_eq!(after.items[0].evidence[..2], [Evidence::PutBack, Evidence::LivedElsewhere { disk: "D:".into() }]);
             assert!(crate::text::put_back(crate::text::Lang::Es, &after).unwrap().contains("vivía en D:"));
         }
+    }
+
+    /// Lo que se copió porque no se le podía dar otro nombre vuelve aunque ya no quepa otra copia, y con los permisos de su
+    /// sitio.
+    #[test]
+    fn vuelve_aunque_ya_no_quepa_otra_copia() {
+        let pc = pc();
+        let prog = far_app(&pc);
+        let e = pc.raiz(|fs, _| {
+            fs.remove_dir_all(NOTES_APP).unwrap();
+            fs.remove_dir_all(r"D:\WpSystem").unwrap();
+            fs.full.lock().unwrap().push(r"C:\".into());
+        });
+        assert_eq!(e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).unwrap(), UninstallOutcome::Finished { exit_code: Some(0) });
+        let plum = format!(r"{NOTES_APP}\LocalState\Notas\plum.sqlite");
+        assert!(pc.fs.exists(&plum) && pc.fs.inherited.lock().unwrap().contains(&plum));
+        assert_eq!(nets(&e), 0);
     }
 
     /// Tras un corte de luz, la app puede volver a estar en su disco: lo que falte vuelve por sus enlaces.
