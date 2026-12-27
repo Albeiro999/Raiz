@@ -9,11 +9,12 @@ use chrono::{DateTime, Datelike, Utc};
 use egui::epaint::{Mesh, Vertex};
 use egui::{Align2, Color32, CursorIcon, Id, Pos2, Rect, RichText, Role, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2};
 use raiz_core::history::{EventKind, Fate, HistoryEvent};
+use raiz_core::platform::KnownDirs;
 use raiz_core::quarantine::{ItemStatus, Record, RecordItem};
 
 use crate::app::{Confirm, RaizApp};
 use crate::garden::ribbon;
-use crate::i18n::{self, Lang, capital, event_fate, event_label, fmt_ago, fmt_day, fmt_month, fmt_size, item_status, kind_label};
+use crate::i18n::{self, Lang, capital, event_fate, event_label, fmt_ago, fmt_day, fmt_month, fmt_size, item_status, kind_label, shown_place};
 use crate::theme::{self, Palette, Soil};
 use crate::{icons, kit, worker};
 
@@ -374,7 +375,7 @@ impl RaizApp {
             }
         }
         if open {
-            kept_items(ui, lang, r, last);
+            kept_items(ui, lang, &self.engine.p.dirs, r, last);
         }
     }
 
@@ -404,7 +405,7 @@ impl RaizApp {
 }
 
 /// Lo que hay dentro de una entrada guardada. Lo que no salió bien, lo primero: puede haber cientos.
-fn kept_items(ui: &mut Ui, lang: Lang, r: &Record, last: bool) {
+fn kept_items(ui: &mut Ui, lang: Lang, dirs: &KnownDirs, r: &Record, last: bool) {
     const SHOWN: usize = 60;
     let p = Palette::of(ui);
     let mut items: Vec<&RecordItem> = r.items.iter().collect();
@@ -419,7 +420,8 @@ fn kept_items(ui: &mut Ui, lang: Lang, r: &Record, last: bool) {
     for (i, it) in items.into_iter().take(SHOWN).enumerate() {
         let y = rect.top() + 20.0 + 24.0 * i as f32;
         let state = if it.status == ItemStatus::Done { if it.size > 0 { fmt_size(lang, it.size) } else { String::new() } } else { item_status(lang, &it.status) };
-        let line = [kind_label(lang, it.kind), &it.location, &state].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
+        let place = shown_place(dirs, &it.location);
+        let line = [kind_label(lang, it.kind), &place, &state].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
         kit::read(ui, Rect::from_min_max(pos2(x, y - 12.0), pos2(rect.right(), y + 12.0)), ("guardada", &r.id, i), line);
         let kind = kit::text_fit(&painter, pos2(x, y), Align2::LEFT_CENTER, kind_label(lang, it.kind), theme::body(13.0), p.dim, 150.0);
         let left = x + 160.0_f32.max(kind.width() + 10.0);
@@ -427,7 +429,7 @@ fn kept_items(ui: &mut Ui, lang: Lang, r: &Record, last: bool) {
         if !state.is_empty() {
             right = kit::text_fit(&painter, pos2(right, y), Align2::RIGHT_CENTER, &state, theme::body(13.0), if it.status == ItemStatus::Done { p.dim } else { p.warn }, 220.0).left() - 12.0;
         }
-        kit::paint_path(&painter, pos2(left, y), Align2::LEFT_CENTER, &it.location, 12.0, p.text, right - left);
+        kit::paint_path(&painter, pos2(left, y), Align2::LEFT_CENTER, &place, 12.0, p.text, right - left);
     }
     if more > 0 {
         painter.text(pos2(x, rect.bottom() - 18.0), Align2::LEFT_CENTER, lang.fill("y {} más", "and {} more", &[&lang.number(more as u64)]), theme::body(13.0), p.dim);

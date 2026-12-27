@@ -117,7 +117,7 @@ impl Ctx<'_> {
     fn path_named_values(&mut self) {
         for path in PATH_VALUES {
             for v in self.p.reg.values(HKCU, path) {
-                let file = resolve_known_folder(self.p, &v.name);
+                let file = resolve_known_folder(&self.p.dirs, &v.name);
                 if self.in_anchor(&file) {
                     self.trace_value(HKCU, path.to_string(), v.name, file);
                 }
@@ -130,7 +130,7 @@ impl Ctx<'_> {
         for guid in self.p.reg.subkeys(HKCU, USER_ASSIST) {
             let path = format!(r"{USER_ASSIST}\{guid}\Count");
             for v in self.p.reg.values(HKCU, &path) {
-                let file = resolve_known_folder(self.p, &rot13(&v.name));
+                let file = resolve_known_folder(&self.p.dirs, &rot13(&v.name));
                 if self.in_anchor(&file) {
                     self.trace_value(HKCU, path.clone(), v.name, file);
                 }
@@ -143,7 +143,7 @@ impl Ctx<'_> {
         for id in self.p.reg.subkeys(HKCU, NOTIFY_ICONS) {
             let path = format!(r"{NOTIFY_ICONS}\{id}");
             let Some(exe) = self.p.reg.string(HKCU, &path, "ExecutablePath") else { continue };
-            let exe = resolve_known_folder(self.p, &exe);
+            let exe = resolve_known_folder(&self.p.dirs, &exe);
             if self.in_anchor(&exe) {
                 self.trace_key(HKCU, path, exe);
             }

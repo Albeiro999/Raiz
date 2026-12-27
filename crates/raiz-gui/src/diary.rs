@@ -42,7 +42,7 @@ pub fn quarantine(op: &QOp) {
     match op {
         QOp::Restored { name, result, .. } => log(&format!("{name}: {}", restored(result))),
         QOp::Deleted { name, result, .. } => log(&format!("{name}: {}", emptied(result))),
-        QOp::AllDeleted(result) => log(&format!("Historial: {}", emptied(result))),
+        QOp::AllDeleted(result, _) => log(&format!("Historial: {}", emptied(result))),
     }
 }
 
@@ -143,7 +143,7 @@ fn failures(list: &[(&str, &str)]) -> String {
     }
     let mut out = format!("; {} que no:", list.len());
     for (place, why) in list.iter().take(FEW) {
-        out += &format!("\n    {place}: {why}");
+        out += &format!("\n    {}: {why}", raiz_core::text::shown_place(&Default::default(), place));
     }
     if list.len() > FEW {
         out += &format!("\n    y {} más", list.len() - FEW);
@@ -163,6 +163,13 @@ mod tests {
 
     fn item(location: &str, status: ItemStatus) -> RecordItem {
         RecordItem { kind: LeftoverKind::File, location: location.into(), size: 1, status }
+    }
+
+    #[test]
+    fn el_registro_lee_los_rastros_de_uso() {
+        let place = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist\{X}\Count → P:\Sbb\sbb.rkr";
+        let text = failures(&[(place, "acceso denegado")]);
+        assert!(text.contains(r"Count → C:\Foo\foo.exe"), "{text}");
     }
 
     #[test]

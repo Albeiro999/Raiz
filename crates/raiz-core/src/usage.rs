@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use chrono::{DateTime, Duration, Utc};
 
 use crate::model::Hive;
-use crate::platform::Platform;
+use crate::platform::{KnownDirs, Platform};
 use crate::winpath;
 
 /// Sin seguimiento de Windows, solo se cree lo de los últimos días.
@@ -104,8 +104,7 @@ fn read_u64(data: &[u8], off: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b))
 }
 
-fn known_folder(p: &Platform, guid: &str) -> Option<String> {
-    let d = &p.dirs;
+fn known_folder(d: &KnownDirs, guid: &str) -> Option<String> {
     let g = guid.to_ascii_lowercase();
     let r = match g.as_str() {
         "{6d809377-6af0-444b-8957-a3773f02200e}" | "{905e63b6-c1bf-494e-b29c-65b732d3d21a}" => &d.program_files,
@@ -128,10 +127,10 @@ fn known_folder(p: &Platform, guid: &str) -> Option<String> {
 }
 
 /// Sustituye `{GUID}\resto` por la carpeta conocida.
-pub(crate) fn resolve_known_folder(p: &Platform, name: &str) -> String {
+pub(crate) fn resolve_known_folder(d: &KnownDirs, name: &str) -> String {
     if name.starts_with('{')
         && let Some(end) = name.find('}')
-        && let Some(dir) = known_folder(p, &name[..=end]) {
+        && let Some(dir) = known_folder(d, &name[..=end]) {
         let rest = name[end + 1..].trim_start_matches('\\');
         return if rest.is_empty() { dir } else { winpath::join(&dir, rest) };
     }
@@ -143,6 +142,14 @@ const USERASSIST: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Us
 const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 /// Windows 10 y 11 guardan BAM en `State`; las versiones antiguas, sin él.
 const BAM: [&str; 2] = [r"SYSTEM\CurrentControlSet\Services\bam\State\UserSettings", r"SYSTEM\CurrentControlSet\Services\bam\UserSettings"];
+
+/// El nombre de verdad de un valor apuntado por UserAssist, solo para enseñarlo. `None` si la
+/// clave no es una de las suyas: fuera de ellas no se descifra nada.
+pub(crate) fn userassist_name(path: &str, name: &str) -> Option<String> {
+    let rest = path.get(USERASSIST.len()..)?;
+    let ours = path[..USERASSIST.len()].eq_ignore_ascii_case(USERASSIST) && rest.starts_with('\\') && rest.to_ascii_lowercase().ends_with(r"\count");
+    ours.then(|| rot13(name))
+}
 
 /// `Familia!App` (las apps de la Store no guardan una ruta): la familia.
 fn store_family(name: &str) -> Option<&str> {
@@ -164,7 +171,7 @@ fn scan_userassist(p: &Platform, idx: &mut UsageIndex, now: DateTime<Utc>) -> Op
             if when - now <= Duration::days(FUTURE_SLACK_DAYS) {
                 newest = newest.max(Some(when));
             }
-            let name = resolve_known_folder(p, &rot13(&v.name));
+            let name = resolve_known_folder(&p.dirs, &rot13(&v.name));
             if name.is_empty() {
                 continue;
             }
