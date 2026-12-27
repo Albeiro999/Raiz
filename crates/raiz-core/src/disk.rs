@@ -119,6 +119,8 @@ pub struct Stratum {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ground {
     pub drive: Drive,
+    /// Es el de Windows.
+    pub windows: bool,
     /// Las que ocupan algo, de arriba abajo.
     pub strata: Vec<Stratum>,
     /// Lo que está ocupado y aún no se ha mirado.
@@ -538,11 +540,17 @@ impl Walk<'_> {
 }
 
 impl Ground {
+    /// Un disco del que todavía no se ha mirado nada.
+    pub fn unknown(drive: &Drive) -> Self {
+        Self { drive: drive.clone(), windows: false, strata: Vec::new(), pending: drive.total.saturating_sub(drive.free), unseen: 0 }
+    }
+
     /// Lo que se lleva medido, por capas. Al acabar, con lo que hay dentro de cada cosa y lo que ocupan
     /// los puntos de restauración; lo que falta para llegar a lo ocupado es de Windows.
     fn draw(drive: &Drive, st: &State, windows: &str, min: u64, end: Option<(HashMap<u32, Vec<Stone>>, u64)>) -> Self {
         let mut strata: Vec<Stratum> = Layer::ALL.map(|layer| Stratum { layer, bytes: st.loose.get(&layer).copied().unwrap_or(0), stones: Vec::new() }).into();
         let at = |layer: Layer| Layer::ALL.iter().position(|l| *l == layer).unwrap_or(0);
+        let home = if winpath::is_within(windows, &drive.root) { windows } else { "" };
         let (mut inside, points, done) = end.map_or((HashMap::new(), 0, false), |(inside, points)| (inside, points, true));
         // Las carpetas de un mismo programa, o las dos papeleras, son una sola cosa.
         let mut known: HashMap<(Layer, &What), usize> = HashMap::new();
@@ -565,7 +573,6 @@ impl Ground {
             let rest = &mut strata[at(Layer::Windows)];
             rest.bytes += left;
             let points = points.min(left);
-            let home = if winpath::is_within(windows, &drive.root) { windows } else { "" };
             for (part, bytes, path) in [(Part::RestorePoints, points, ""), (Part::System, left - points, home)] {
                 rest.stones.push(Stone { name: winpath::file_name(path), path: path.into(), bytes, what: What::Windows(part), inside: Vec::new() });
             }
@@ -576,7 +583,7 @@ impl Ground {
             s.stones = sorted(std::mem::take(&mut s.stones));
         }
         strata.retain(|s| s.bytes > 0);
-        Self { drive: drive.clone(), strata, pending: left, unseen: st.unseen }
+        Self { drive: drive.clone(), windows: !home.is_empty(), strata, pending: left, unseen: st.unseen }
     }
 }
 

@@ -15,6 +15,7 @@ mod instance;
 mod kit;
 mod rootmap;
 mod settings;
+mod strata;
 mod sys;
 mod theme;
 mod views;

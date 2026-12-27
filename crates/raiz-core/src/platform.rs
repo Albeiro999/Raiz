@@ -407,6 +407,10 @@ pub trait System: Send + Sync {
     fn open_protection(&self) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
+    /// Abre la pantalla de Windows donde se borran las actualizaciones viejas y el Windows anterior.
+    fn open_storage(&self) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     /// Aplicaciones de Microsoft Store del usuario actual.
     fn store_apps(&self) -> Vec<StoreApp>;
     /// Quita la app de la cuenta de quien mira la pantalla. Con `last`, nadie más la usa: se va

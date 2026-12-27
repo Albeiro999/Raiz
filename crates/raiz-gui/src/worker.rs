@@ -13,6 +13,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use raiz_core::Engine;
 use raiz_core::cleanup::{CleanOutcome, JunkGroup, JunkKind};
+use raiz_core::disk::Ground;
 use raiz_core::engine::ExecuteOptions;
 use raiz_core::history::HistoryEvent;
 use raiz_core::model::*;
@@ -70,8 +71,18 @@ pub enum Msg {
     StartupChanged { id: String, enabled: bool, result: Res<()> },
     Orphans(u64, OrphanMsg),
     Junk(u64, JunkMsg),
+    /// Los discos del equipo, el de Windows el primero.
+    Drives(Vec<Drive>),
+    Ground(u64, GroundMsg),
     /// `asked`: lo pidió el usuario, así que también se le dice que no hay nada nuevo.
     Update { asked: bool, result: Res<Option<Release>> },
+}
+
+pub enum GroundMsg {
+    /// Lo que se lleva medido.
+    Partial(Box<Ground>),
+    /// `None`: no se pudo medir entero.
+    Done(Option<Box<Ground>>),
 }
 
 pub enum InvMsg {
@@ -321,6 +332,24 @@ fn send_disk(engine: &Engine, tx: &Tx) {
     if let Ok(Some(d)) = catch(|| engine.disk()) {
         tx.send(Msg::Disk(d));
     }
+}
+
+pub fn load_drives(engine: Engine, tx: Tx) {
+    thread::spawn(move || tx.send(Msg::Drives(catch(|| engine.drives()).unwrap_or_default())));
+}
+
+/// Mide en qué se va un disco, y va contando lo que encuentra.
+pub fn measure_disk(engine: Engine, tx: Tx, id: u64, mut drive: Drive, programs: Vec<Program>, cancel: Arc<AtomicBool>) {
+    thread::spawn(move || {
+        // Lo que queda libre ha podido cambiar desde que se miró.
+        if let Ok(all) = catch(|| engine.drives()) {
+            drive = all.iter().find(|d| d.root == drive.root).cloned().unwrap_or(drive);
+            tx.send(Msg::Drives(all));
+        }
+        let send = |g: Ground| tx.send(Msg::Ground(id, GroundMsg::Partial(Box::new(g))));
+        let done = catch(|| engine.ground(&drive, &programs, &cancel, &send)).ok().flatten();
+        tx.send(Msg::Ground(id, GroundMsg::Done(done.map(Box::new))));
+    });
 }
 
 pub fn load_records(engine: Engine, tx: Tx) {

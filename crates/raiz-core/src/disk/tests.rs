@@ -6,6 +6,7 @@ use crate::engine::Engine;
 use crate::mem::{MemFs, MemRegistry, NullSystem};
 use crate::model::*;
 use crate::platform::{KnownDirs, RegValue, Registry};
+use crate::text::{Lang, layer_label};
 
 const GB: u64 = 1 << 30;
 
@@ -217,6 +218,22 @@ fn lo_que_dice_windows_al_acabar() {
         let g = pc.ground(0);
         check(&g);
         assert_eq!((g.drive.free, &layer(&g, Layer::Windows)[..want.len()]), (90 * GB, &want[..]));
+    }
+}
+
+/// En un disco sin Windows, la última capa es lo que gasta él mismo, y así se llama. Se sabe desde el principio.
+#[test]
+fn el_disco_sin_windows_no_lo_nombra() {
+    let mut pc = pc();
+    for points in [None, Some(999 * GB)] {
+        pc.points = points;
+        for (i, windows, name) in [(0, true, "Windows"), (1, false, "El propio disco")] {
+            let e = pc.engine();
+            let half = |g: Ground| assert_eq!(g.windows, windows);
+            let g = e.ground(&pc.drives[i], &e.programs(), &AtomicBool::new(false), &half).unwrap();
+            assert_eq!((g.windows, layer_label(Lang::Es, &g, Layer::Windows)), (windows, name));
+            assert_eq!(layer_label(Lang::Es, &g, Layer::Other), "Otras carpetas");
+        }
     }
 }
 

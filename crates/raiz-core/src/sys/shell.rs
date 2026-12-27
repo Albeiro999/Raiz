@@ -332,6 +332,11 @@ pub(super) fn open_web(url: &str) -> io::Result<()> {
     run_explorer(&format!("\"{url}\""))
 }
 
+/// Configuración, Sistema, Almacenamiento.
+pub(super) fn open_storage() -> io::Result<()> {
+    run_explorer("\"ms-settings:storagesense\"")
+}
+
 /// Lo que se le pasa al Explorador: una carpeta se abre, un archivo se selecciona (nunca se ejecuta).
 fn explorer_args(path: &str) -> io::Result<String> {
     if !is_local_absolute(path) {

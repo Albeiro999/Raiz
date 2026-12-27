@@ -6,7 +6,7 @@ use std::fmt::Display;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
 use crate::cleanup::JunkKind;
-use crate::disk::{Layer, Part, Place, Stone, What};
+use crate::disk::{Ground, Layer, Part, Place, Stone, What};
 use crate::history::{EventKind, Fate, HistoryEvent};
 use crate::model::*;
 use crate::quarantine::{self, ItemStatus};
@@ -164,8 +164,8 @@ pub fn installer_label(lang: Lang, p: &Program) -> &'static str {
     }
 }
 
-/// Las capas de un disco.
-pub fn layer_label(lang: Lang, l: Layer) -> &'static str {
+/// Las capas de un disco. En uno sin Windows, la suya es lo que gasta el propio disco.
+pub fn layer_label(lang: Lang, g: &Ground, l: Layer) -> &'static str {
     match l {
         Layer::Yours => lang.pick("Tus cosas", "Your things"),
         Layer::Programs => lang.pick("Programas", "Programs"),
@@ -174,7 +174,8 @@ pub fn layer_label(lang: Lang, l: Layer) -> &'static str {
         Layer::Trash => lang.pick("Papelera y temporales", "Recycle Bin and temporary files"),
         Layer::Kept => lang.pick("Guardado por si acaso", "Kept just in case"),
         Layer::Other => lang.pick("Otras carpetas", "Other folders"),
-        Layer::Windows => "Windows",
+        Layer::Windows if g.windows => "Windows",
+        Layer::Windows => lang.pick("El propio disco", "The drive itself"),
     }
 }
 
@@ -201,7 +202,7 @@ pub fn stone_label(lang: Lang, s: &Stone) -> String {
         What::Windows(Part::Updates) => ("Actualizaciones descargadas", "Downloaded updates"),
         What::Windows(Part::Installers) => ("Instaladores que guarda Windows", "Installers Windows keeps"),
         // En un disco sin Windows solo quedan sus índices y lo que no se deja leer.
-        What::Windows(Part::System) if s.path.is_empty() => ("Lo que gasta el propio disco", "What the drive itself uses"),
+        What::Windows(Part::System) if s.path.is_empty() => ("Índices del disco", "Drive records"),
         What::Windows(Part::System) => ("Windows", "Windows"),
     };
     lang.pick(es, en).into()

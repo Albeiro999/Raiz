@@ -23,6 +23,7 @@ use crate::settings::{Motion, Settings, TextSize, ThemePref};
 use crate::theme::{self, Palette, Soil};
 use crate::views::batch::BatchState;
 use crate::views::cleanup::CleanupState;
+use crate::views::disk::DiskState;
 use crate::views::history::HistoryState;
 use crate::views::home::HomeState;
 use crate::views::programs::ListState;
@@ -204,6 +205,8 @@ pub struct RaizApp {
     pub is_admin: bool,
     pub inv: Inventory,
     pub disk: Option<DiskSpace>,
+    /// La página «Disco».
+    pub land: DiskState,
     pub home: HomeState,
     pub list: ListState,
     pub cleanup: CleanupState,
@@ -261,6 +264,7 @@ impl RaizApp {
             is_admin: engine.p.sys.is_elevated(),
             inv: Inventory::default(),
             disk: None,
+            land: DiskState::default(),
             home: HomeState::default(),
             list: ListState::default(),
             cleanup: CleanupState::default(),
@@ -314,6 +318,7 @@ impl RaizApp {
         self.inv.measuring = true;
         self.inv.complete = false;
         self.inv.steps = 0;
+        self.land.outdated();
         worker::load_inventory(self.engine.clone(), self.tx.clone(), self.inv.load, self.settings.quarantine_days);
     }
 
@@ -436,6 +441,8 @@ impl RaizApp {
             Msg::StartupChanged { id, enabled, result } => self.on_startup_changed(ctx, &id, enabled, result),
             Msg::Orphans(id, m) => self.on_orphans(ctx, id, m),
             Msg::Junk(id, m) => self.on_junk(ctx, id, m),
+            Msg::Drives(list) => self.on_drives(list),
+            Msg::Ground(id, m) => self.on_ground(id, m),
             Msg::Update { asked, result } => self.on_update(ctx, asked, result),
         }
     }
@@ -513,6 +520,7 @@ impl RaizApp {
 
     fn on_quarantine_op(&mut self, ctx: &Context, op: QOp) {
         crate::diary::quarantine(&op);
+        self.land.outdated();
         let lang = self.lang;
         match &op {
             QOp::Restored { id, .. } | QOp::Deleted { id, .. } => self.history.working(id, false),
@@ -674,6 +682,7 @@ impl RaizApp {
     pub fn refresh(&mut self) {
         match self.page {
             Page::Home | Page::Programs if !self.inv.measuring => self.reload_inventory(),
+            Page::Disk => self.look_disk(true),
             Page::Cleanup => self.rescan_cleanup(),
             Page::Startup => self.load_startup(),
             Page::History => worker::load_records(self.engine.clone(), self.tx.clone()),

@@ -146,6 +146,7 @@ impl RaizApp {
             JunkMsg::Cleaned(res) => {
                 self.cleanup.cleaning = None;
                 self.cleanup.junk = None;
+                self.land.outdated();
                 crate::diary::junk(&res);
                 match res {
                     Ok(out) => {
@@ -172,6 +173,7 @@ impl RaizApp {
             OrphanMsg::Removed(res) => {
                 self.cleanup.removing = false;
                 self.cleanup.orphans = None;
+                self.land.outdated();
                 crate::diary::orphans(&res);
                 match res {
                     Ok(rec) => {
