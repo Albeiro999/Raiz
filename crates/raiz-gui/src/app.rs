@@ -214,6 +214,8 @@ pub struct RaizApp {
     pub startup: StartupState,
     pub history: HistoryState,
     pub records: Vec<Record>,
+    /// Lo que se está vaciando es todo, no solo lo de una pantalla.
+    emptying_all: bool,
     pub wizard: Option<Wizard>,
     pub batch: Option<BatchState>,
     counter: u64,
@@ -272,6 +274,7 @@ impl RaizApp {
             startup: StartupState::default(),
             history: HistoryState::default(),
             records: Vec::new(),
+            emptying_all: false,
             wizard: None,
             batch: None,
             counter: 0,
@@ -525,6 +528,7 @@ impl RaizApp {
         crate::diary::quarantine(&op);
         self.land.outdated();
         let lang = self.lang;
+        let all = matches!(op, QOp::AllDeleted(..)) && std::mem::take(&mut self.emptying_all);
         match &op {
             QOp::Restored { id, .. } | QOp::Deleted { id, .. } => self.history.working(id, false),
             QOp::AllDeleted(r, total) => {
@@ -550,7 +554,7 @@ impl RaizApp {
                 self.reload_inventory();
             }
             QOp::Deleted { name, result: Ok(e), .. } => self.emptied_notes(ctx, e, lang.fill("Vaciado lo de {}: {} liberados.", "Emptied what was kept from {}: {} freed.", &[&name, &fmt_size(lang, e.bytes)])),
-            QOp::AllDeleted(Ok(e), _) => self.emptied_notes(ctx, e, lang.fill("Todo vacío: {} liberados.", "All emptied: {} freed.", &[&fmt_size(lang, e.bytes)])),
+            QOp::AllDeleted(Ok(e), _) => self.emptied_notes(ctx, e, emptied_text(lang, all, e.bytes)),
             QOp::Restored { result: Err(e), .. } | QOp::Deleted { result: Err(e), .. } | QOp::AllDeleted(Err(e), _) => self.toast(ctx, ToastKind::Error, i18n::fail(lang, &e)),
         }
     }
@@ -887,7 +891,7 @@ impl RaizApp {
                     if self.settings.permanent_delete {
                         lang.fill("{}.\n\nVan uno detrás de otro, sin preguntar cuando se puede. Si alguno abre su ventana, contesta ahí. Tienes activado borrar para siempre: ni los programas ni lo que quede de ellos se podrán devolver.", "{}.\n\nThey go one after another, without asking when possible. If one opens its window, answer there. Permanent delete is on: neither the programs nor what they leave behind can be put back.", &[&who])
                     } else {
-                        lang.fill("{}.\n\nVan uno detrás de otro, sin preguntar cuando se puede: así, alguno borra también sus ajustes. Si otro abre su ventana, contesta ahí. Para volver a usarlos habrá que instalarlos.\n\nLo que quede de ellos se guarda {} por si acaso, y Raíz no toca lo que sea tuyo.", "{}.\n\nThey go one after another, without asking when possible: that way, some also delete their settings. If another opens its window, answer there. To use them again you will have to install them.\n\nWhat they leave behind is kept for {} just in case, and Raíz does not touch what is yours.", &[&who, &days])
+                        lang.fill("{}.\n\nVan uno detrás de otro, y los que pueden se quitan sin preguntar (alguno borra también sus ajustes). Si otro abre su ventana, contesta ahí.\n\nPara volver a usarlos habrá que instalarlos. Lo que quede de ellos se guarda {} por si acaso, y Raíz no toca lo que sea tuyo.", "{}.\n\nThey go one after another, and those that can are removed without asking (some also delete their settings). If another opens its window, answer there.\n\nTo use them again you will have to install them. What they leave behind is kept for {} just in case, and Raíz does not touch what is yours.", &[&who, &days])
                     },
                     lang.pick("Desinstalar", "Uninstall"),
                     cancel,
@@ -1015,6 +1019,7 @@ impl RaizApp {
             _ if !yes => {}
             Confirm::BatchStart => self.start_batch(),
             Confirm::EmptyAll => {
+                self.emptying_all = true;
                 let ids: Vec<String> = self.records.iter().filter(|r| !r.restored && !r.permanent).map(|r| r.id.clone()).collect();
                 ids.iter().for_each(|id| self.history.working(id, true));
                 worker::q_delete_all(engine, tx, ids);
@@ -1025,7 +1030,8 @@ impl RaizApp {
             }
             // El asistente puede estar encima de una tanda acabada: se vacía lo de la pantalla que se ve.
             Confirm::EmptyNow { .. } if self.wizard.is_some() => self.wiz_empty(),
-            Confirm::EmptyNow { .. } => self.batch_empty(),
+            Confirm::EmptyNow { .. } if self.batch.is_some() => self.batch_empty(),
+            Confirm::EmptyNow { .. } => self.cleanup_empty(),
             Confirm::CleanJunk => self.clean_junk(),
             Confirm::Room => self.make_room(),
             Confirm::PermanentOn => self.settings.permanent_delete = true,
@@ -1287,6 +1293,12 @@ fn side_note(ui: &mut Ui, icon: &'static str, color: Color32, label: &str, tip: 
     resp.on_hover_text(tip)
 }
 
+/// Desde una tanda o desde Limpieza solo se vacía lo suyo: no está «todo vacío».
+fn emptied_text(lang: Lang, all: bool, bytes: u64) -> String {
+    let size = fmt_size(lang, bytes);
+    if all { lang.fill("Todo vacío: {} liberados.", "All emptied: {} freed.", &[&size]) } else { lang.fill("{} liberados.", "{} freed.", &[&size]) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1299,5 +1311,12 @@ mod tests {
             assert!(nav_tall(h, notes) <= room, "{room} {notes}: {h}");
         }
         assert_eq!(nav_height(590.0, 2), 40.0);
+    }
+
+    #[test]
+    fn solo_vaciar_todo_dice_que_esta_todo_vacio() {
+        assert_eq!(emptied_text(Lang::Es, true, 2048), format!("Todo vacío: {} liberados.", fmt_size(Lang::Es, 2048)));
+        assert_eq!(emptied_text(Lang::Es, false, 2048), format!("{} liberados.", fmt_size(Lang::Es, 2048)));
+        assert_eq!(emptied_text(Lang::En, false, 2048), format!("{} freed.", fmt_size(Lang::En, 2048)));
     }
 }

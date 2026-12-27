@@ -9,7 +9,7 @@ use raiz_core::model::Program;
 
 use crate::app::{Confirm, Inventory, RaizApp, ToastKind, plant_seed};
 use crate::garden::{Ground, Plant, Roots};
-use crate::i18n::{Lang, fmt_ago, fmt_date, fmt_size, installer_label, not_there};
+use crate::i18n::{Lang, fmt_ago, fmt_date, fmt_size, installer_label, not_there, other_drive};
 use crate::kit::{Look, Tick};
 use crate::theme::{self, Palette, Soil};
 use crate::views::wizard::{Mode, force_label};
@@ -606,6 +606,7 @@ impl RaizApp {
             Some((own, out)) => lang.fill("ocupa {}: {} el programa y {} lo que guarda", "takes up {}: {} the program and {} what it stores", &[&fmt_size(lang, b), &fmt_size(lang, own), &fmt_size(lang, out)]),
             None => fmt_size(lang, b),
         }));
+        parts.extend(self.drive_of(q).map(|d| lang.fill("en el disco {}", "on drive {}", &[&d])));
         parts.push(self.last_use(q).0);
         parts.push(if ticked { lang.pick("marcado", "ticked") } else { lang.pick("sin marcar", "not ticked") }.into());
         if q.is_broken {
@@ -616,6 +617,10 @@ impl RaizApp {
             parts.push(lang.pick("nuevo", "new").into());
         }
         parts.join(", ")
+    }
+
+    fn drive_of(&self, q: &Program) -> Option<String> {
+        other_drive(&self.engine.p.dirs.system_drive, q.install_location.as_deref())
     }
 
     /// Su carpeta y lo que guarda fuera, si las dos cosas se saben: sin medir la suya no se reparte.
@@ -695,7 +700,10 @@ impl RaizApp {
             Some(b) => {
                 // Mientras no se mide es lo que dice su instalador: se ve más tenue.
                 let sure = self.inv.sized.contains(&q.id);
-                painter.text(pos2(cols.size, y - 6.0), Align2::LEFT_CENTER, fmt_size(lang, b), theme::strong(13.5), if sure { p.text } else { p.faint });
+                let size = painter.text(pos2(cols.size, y - 6.0), Align2::LEFT_CENTER, fmt_size(lang, b), theme::strong(13.5), if sure { p.text } else { p.faint });
+                if let Some(d) = self.drive_of(q) {
+                    painter.text(pos2(size.right() + 6.0, y - 6.0), Align2::LEFT_CENTER, d, theme::body(12.5), p.dim);
+                }
                 let frac = (b as f32 / biggest as f32).sqrt();
                 let track = Rect::from_min_size(pos2(cols.size, y + 9.0), vec2(84.0, 4.0));
                 let (back, color) = (p.border.gamma_multiply(0.7), if self.inv.idle(q) { p.warn } else { p.accent });
@@ -705,6 +713,9 @@ impl RaizApp {
                 }
             }
             None => {
+                if let Some(d) = self.drive_of(q) {
+                    painter.text(pos2(cols.size + 24.0, y), Align2::LEFT_CENTER, d, theme::body(12.5), p.dim);
+                }
                 painter.text(pos2(cols.size, y), Align2::LEFT_CENTER, if self.inv.sized.contains(&q.id) { "—" } else { "…" }, theme::body(13.5), p.faint);
             }
         }

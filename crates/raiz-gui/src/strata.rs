@@ -22,6 +22,14 @@ pub struct Tone {
     pub stone: Color32,
 }
 
+impl Tone {
+    /// La tierra, arriba y abajo de su franja, y la línea que la separa de la de encima.
+    fn shades(self) -> [Color32; 3] {
+        let dim = |k| self.earth.lerp_to_gamma(Color32::BLACK, k);
+        [self.earth.lerp_to_gamma(self.stone, 0.22), dim(0.12), dim(0.42)]
+    }
+}
+
 /// Mantillo, arcilla, pizarra, ocre, ceniza, malaquita, turba y roca. `None`: lo que falta por mirar.
 pub fn tone(layer: Option<Layer>, dark: bool) -> Tone {
     let (d, l) = match layer {
@@ -170,7 +178,7 @@ pub fn earth(mesh: &mut Mesh, x: Rangef, top: impl Fn(f32) -> f32, bottom: impl 
     }
     let cols = ((x.span() / 8.0).ceil() as usize + 1).min(500);
     let xs: Vec<f32> = (0..cols).map(|i| lerp(x, i as f32 / (cols - 1) as f32)).collect();
-    let (light, shade) = (tone.earth.lerp_to_gamma(tone.stone, 0.22), tone.earth.lerp_to_gamma(Color32::BLACK, 0.12));
+    let [light, shade, edge] = tone.shades();
     let base = mesh.vertices.len() as u32;
     for &x in &xs {
         let y = top(x);
@@ -182,7 +190,7 @@ pub fn earth(mesh: &mut Mesh, x: Rangef, top: impl Fn(f32) -> f32, bottom: impl 
         mesh.indices.extend_from_slice(&[a, a + 1, a + 2, a + 2, a + 1, a + 3]);
     }
     let line: Vec<_> = xs.iter().map(|&x| pos2(x, top(x))).collect();
-    ribbon(mesh, &line, |_| 0.7, |_| tone.earth.lerp_to_gamma(Color32::BLACK, 0.42), feather);
+    ribbon(mesh, &line, |_| 0.7, |_| edge, feather);
     let mid = x.center();
     let tall = bottom(mid) - top(mid);
     if tall < 7.0 {
@@ -217,6 +225,27 @@ pub fn fan(mesh: &mut Mesh, x: Rangef, from: Rangef, to: Rangef, start: Color32,
         for k in 0..3 {
             mesh.indices.extend_from_slice(&[a + k, a + k + 1, b + k, b + k, a + k + 1, b + k + 1]);
         }
+    }
+}
+
+/// En cuántos pasos se deshace algo hacia la derecha, y cuánto queda en cada uno.
+const FADE: u32 = 12;
+
+fn fading(step: u32) -> f32 {
+    let t = step as f32 / FADE as f32;
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+/// Una franja que se deshace hacia la derecha: su color de arriba y el de abajo.
+pub fn fade(mesh: &mut Mesh, x: Rangef, y: Rangef, colors: [Color32; 2]) {
+    let base = mesh.vertices.len() as u32;
+    for i in 0..=FADE {
+        for (at, c) in [y.min, y.max].into_iter().zip(colors) {
+            mesh.vertices.push(Vertex::untextured(pos2(lerp(x, i as f32 / FADE as f32), at), c.gamma_multiply(fading(i))));
+        }
+    }
+    for a in (0..FADE).map(|i| base + i * 2) {
+        mesh.indices.extend([a, a + 1, a + 2, a + 2, a + 1, a + 3]);
     }
 }
 
@@ -586,11 +615,7 @@ impl Shown {
         }
         self.plants(mesh, Rangef::new(plants, canvas.right()), &soil, free, feather);
         for (i, b) in s.bands.iter().enumerate().skip(1).filter(|(_, b)| b.height() > 0.2) {
-            let (mut tone, rock) = (b.what.tone(p.dark), Slice::Pending.tone(p.dark));
-            if self.is_rock(b) {
-                tone = Tone { earth: tone.earth.lerp_to_gamma(rock.earth, self.rock), stone: tone.stone.lerp_to_gamma(rock.stone, self.rock) };
-            }
-            earth(mesh, canvas.x_range(), |x| s.edge(i, x), |x| s.edge(i + 1, x), 71 * b.what.order() as u64, tone, feather);
+            earth(mesh, canvas.x_range(), |x| s.edge(i, x), |x| s.edge(i + 1, x), 71 * b.what.order() as u64, self.tone_of(b, p.dark), feather);
         }
         self.grass(mesh, canvas, &soil, feather);
         let put = |mesh: &mut Mesh, q: &Piece, alpha: f32| {
@@ -611,6 +636,14 @@ impl Shown {
             stone(mesh, c.rect, c.key, tone.stone.lerp_to_gamma(tone.earth, k), ((1.0 - k) * 4.0).min(1.0), feather);
         }
         above.0.iter().for_each(|q| put(mesh, q, above.1));
+    }
+
+    fn tone_of(&self, b: &Band, dark: bool) -> Tone {
+        let (tone, rock) = (b.what.tone(dark), Slice::Pending.tone(dark));
+        if !self.is_rock(b) {
+            return tone;
+        }
+        Tone { earth: tone.earth.lerp_to_gamma(rock.earth, self.rock), stone: tone.stone.lerp_to_gamma(rock.stone, self.rock) }
     }
 
     /// La franja de lo que falta por mirar, o la de Windows mientras sale de ella.
@@ -695,16 +728,17 @@ impl Shown {
     /// Sin nombres al lado, el cielo y la tierra se deshacen en el hueco.
     pub fn crumble(&self, mesh: &mut Mesh, x: Rangef, p: &Palette, free: f32, feather: f32) {
         let s = &self.scene;
-        if let Some(sky) = s.bands.first() {
-            let base = mesh.vertices.len() as u32;
-            for (at, y, c) in [(x.min, sky.top, Color32::TRANSPARENT), (x.max, sky.top, Color32::TRANSPARENT), (x.min, s.edge(1, x.min), glow(p, free)), (x.max, s.edge(1, x.min), Color32::TRANSPARENT)] {
-                mesh.vertices.push(Vertex::untextured(pos2(at, y), c));
+        for (i, b) in s.bands.iter().enumerate().filter(|(i, b)| *i == 0 || b.height() > 0.2) {
+            if i == 0 {
+                fade(mesh, x, Rangef::new(b.top, b.bottom + 6.0), [Color32::TRANSPARENT, glow(p, free)]);
+                continue;
             }
-            mesh.indices.extend([0, 1, 2, 2, 1, 3].map(|i| base + i));
-        }
-        for (i, b) in s.bands.iter().enumerate().skip(1) {
+            let [light, shade, edge] = self.tone_of(b, p.dark).shades();
             let y = Rangef::new(s.edge(i, x.min), s.edge(i + 1, x.min));
-            fan(mesh, x, y, y, b.what.tone(p.dark).earth.gamma_multiply(0.8), Color32::TRANSPARENT, feather);
+            fade(mesh, x, y, [light, shade]);
+            let line = if i == 1 { Soil::get(p.dark).grass } else { edge };
+            let pts: Vec<Pos2> = (0..=FADE).map(|k| pos2(lerp(x, k as f32 / FADE as f32), y.min)).collect();
+            ribbon(mesh, &pts, |_| if i == 1 { 1.5 } else { 0.7 }, |k| line.gamma_multiply(fading(k as u32)), feather);
         }
     }
 

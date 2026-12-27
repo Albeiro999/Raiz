@@ -159,9 +159,46 @@ impl Category {
     }
 }
 
+/// La letra («D:») de una carpeta que no está en el disco de Windows.
+pub fn other_drive(system: &str, location: Option<&str>) -> Option<String> {
+    let d = location?.get(..2)?;
+    let letter = d.ends_with(':') && d.as_bytes()[0].is_ascii_alphabetic();
+    (letter && !system.get(..2).is_some_and(|s| s.eq_ignore_ascii_case(d))).then(|| d.to_ascii_uppercase())
+}
+
+/// En qué disco se ha ganado el sitio, según dónde estaban los programas. Sin saberlo, «en tu disco».
+pub fn won_on<'a>(lang: Lang, system: &str, locations: impl IntoIterator<Item = Option<&'a str>>) -> String {
+    let all: Vec<Option<&str>> = locations.into_iter().collect();
+    let drives: Vec<Option<String>> = all.iter().map(|l| other_drive(system, *l)).collect();
+    // Los discos que se conocen: el de Windows es uno más.
+    let known: std::collections::BTreeSet<String> = all.iter().zip(&drives).filter_map(|(l, d)| d.clone().or_else(|| l.filter(|l| l.get(..2).is_some_and(|x| system.get(..2).is_some_and(|s| s.eq_ignore_ascii_case(x)))).map(|_| system[..2].to_ascii_uppercase()))).collect();
+    match drives.first() {
+        _ if known.len() > 1 => lang.pick("entre tus discos", "across your drives").to_string(),
+        Some(Some(d)) if drives.iter().all(|x| x.as_deref() == Some(d)) => lang.fill("en el disco {}", "on drive {}", &[d]),
+        _ => lang.pick("en tu disco", "on your disk").to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn el_disco_en_el_que_se_gana() {
+        let on = |l: &[Option<&str>]| won_on(Lang::Es, r"C:\", l.iter().copied());
+        assert_eq!(other_drive(r"C:\", Some(r"d:\Juegos\x")).as_deref(), Some("D:"));
+        for none in [None, Some(r"c:\Archivos"), Some(r"\\nas\x"), Some("")] {
+            assert_eq!(other_drive(r"C:\", none), None);
+        }
+        assert_eq!(on(&[Some(r"D:\a")]), "en el disco D:");
+        assert_eq!(on(&[Some(r"D:\a"), Some(r"d:\b")]), "en el disco D:");
+        assert_eq!(on(&[Some(r"D:\a"), Some(r"E:\b")]), "entre tus discos");
+        assert_eq!(on(&[Some(r"D:\a"), Some(r"C:\b")]), "entre tus discos");
+        for unsure in [&[None][..], &[Some(r"C:\a")], &[Some(r"D:\a"), None], &[]] {
+            assert_eq!(on(unsure), "en tu disco", "{unsure:?}");
+        }
+        assert_eq!(won_on(Lang::En, r"C:\", [Some(r"D:\a")]), "on drive D:");
+    }
 
     #[test]
     fn desde_cuando_no_estaba() {

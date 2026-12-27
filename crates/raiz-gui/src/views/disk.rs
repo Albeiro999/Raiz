@@ -349,6 +349,7 @@ impl RaizApp {
         if !list.iter().any(|d| d.root == st.root) {
             st.root = list.first().map(|d| d.root.clone()).unwrap_or_default();
             st.spot = None;
+            st.room.iter_mut().filter(|r| !r.busy()).for_each(room::RoomState::restart);
         }
         st.drives = Some(list);
     }
@@ -369,6 +370,20 @@ impl RaizApp {
         let land = self.land.lands.entry(drive.root.clone()).or_insert_with(|| Land { ground: Ground::unknown(&drive), next: None, work: None, done: None, recalled: false, old: false });
         (land.work, land.old) = (Some((id, 0.0)), false);
         worker::measure_disk(self.engine.clone(), self.tx.clone(), id, drive, self.inv.programs.clone(), Arc::new(AtomicBool::new(false)));
+    }
+
+    /// Hacer sitio en el disco de Windows, que es el primero.
+    pub fn open_room(&mut self) {
+        self.page = Page::Disk;
+        let st = &mut self.land;
+        if st.room.as_ref().is_some_and(room::RoomState::busy) {
+            return;
+        }
+        if let Some(d) = st.drives.iter().flatten().next() {
+            st.root.clone_from(&d.root);
+        }
+        st.room = None;
+        self.room_act(room::Act::Open);
     }
 
     pub fn ui_disk(&mut self, ui: &mut Ui) {
@@ -1396,7 +1411,7 @@ mod tests {
     fn de_una_capa_a_otra_no_hay_lupa() {
         let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0));
         let g = land(Layer::Yours, vec![stone("fotos", 800, vec![stone("2024", 500, Vec::new())]), stone("nada", 1, Vec::new())]).ground;
-        let made = |spot: Option<&Spot>| Made { canvas, room: canvas.y_range(), root: ROOT.into(), spot: spot.cloned(), news: 0, dark: true, feather: 1.0 };
+        let made = |spot: Option<&Spot>| Made { canvas, room: canvas.y_range(), root: ROOT.into(), spot: spot.cloned(), news: (0, None), dark: true, feather: 1.0 };
         let layer = Spot { layer: Layer::Yours, keys: Vec::new() };
         let inside = |i: usize| Spot { layer: Layer::Yours, keys: vec![strata::key(Layer::Yours, &g.strata[0].stones[i])] };
         let (big, tiny) = (inside(0), inside(1));

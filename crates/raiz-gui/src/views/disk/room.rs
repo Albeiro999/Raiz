@@ -54,6 +54,7 @@ pub(super) struct RoomState {
 /// Lo que se está haciendo.
 struct Work {
     id: u64,
+    root: String,
     cancel: Arc<AtomicBool>,
     now: Vec<Thing>,
     done: Vec<Thing>,
@@ -243,11 +244,11 @@ impl RaizApp {
     pub fn on_room(&mut self, ctx: &Context, id: u64, msg: RoomMsg) {
         crate::diary::room(&msg);
         let lang = self.lang;
-        let Some(g) = self.land.lands.get(&self.land.root).map(|l| &l.ground) else { return };
         let Some(st) = self.land.room.as_mut() else { return };
         if let RoomMsg::Offers(offers) = msg {
-            if st.asked.as_ref().is_some_and(|(a, _)| *a == id) && !st.busy() {
-                st.take(offers, g);
+            let Some((_, basis)) = st.asked.as_ref().filter(|(a, _)| *a == id && !st.busy()) else { return };
+            if let Some(l) = self.land.lands.get(&basis.root) {
+                st.take(offers, &l.ground);
             }
             return;
         }
@@ -269,8 +270,11 @@ impl RaizApp {
                 if let Some(w) = &mut self.land.won {
                     w.stuck += stuck;
                 }
-                st.settle(g);
+                if let Some(l) = self.land.lands.get(&work.root) {
+                    st.settle(&l.ground);
+                }
                 if let Did::Removed(Ok(rec)) = &did {
+                    self.cleanup.keep(rec);
                     self.forget_entries(rec);
                 }
                 if let Some(e) = error {
@@ -339,8 +343,11 @@ impl RaizApp {
             if names.len() > SHOWN {
                 who += &lang.fill(" y {} más", " and {} more", &[&(names.len() - SHOWN)]);
             }
-            let n = lang.count(names.len(), ("programa", "programas"), ("program", "programs"));
-            out.push(lang.fill("Desinstala {}: {}. Van uno detrás de otro; si alguno abre su ventana, contesta ahí. Para volver a usarlos habrá que instalarlos.", "Uninstalls {}: {}. They go one after another; if one opens its window, answer there. To use them again you will have to install them.", &[&n, &who]));
+            out.push(if names.len() == 1 {
+                lang.fill("Desinstala {}. Si abre su ventana, contesta ahí. Para volver a usarlo habrá que instalarlo.", "Uninstalls {}. If it opens its window, answer there. To use it again you will have to install it.", &[&who])
+            } else {
+                lang.fill("Desinstala {} programas: {}. Van uno detrás de otro; si alguno abre su ventana, contesta ahí. Para volver a usarlos habrá que instalarlos.", "Uninstalls {} programs: {}. They go one after another; if one opens its window, answer there. To use them again you will have to install them.", &[&names.len(), &who])
+            });
         }
         let easy = of(|t| matches!(t, Thing::Temp | Thing::Caches));
         if !easy.is_empty() {
@@ -400,7 +407,7 @@ impl RaizApp {
             steps.push((things, RoomStep::Remove { name: cleanup::removed_name(lang, &report), report: Box::new(report) }));
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        st.work = Some(Work { id, cancel: cancel.clone(), now: Vec::new(), done: Vec::new(), programs });
+        st.work = Some(Work { id, root: root.clone(), cancel: cancel.clone(), now: Vec::new(), done: Vec::new(), programs });
         st.settle(g);
         self.land.won = Some(Won { root: root.clone(), free: g.drive.free, stuck: 0 });
         self.cleanup.held = true;
@@ -481,9 +488,16 @@ impl RaizApp {
             shown.scene.pieces.iter().filter(|q| stone_of(q).is_some_and(|s| o.is_of(s))).for_each(|q| strata::stone_lit(&mut m, q, &p, kit::feather(ui)));
             ground.add(Shape::mesh(m));
         }
-        self.stone_signs(ui, ground, shown, &stone_of, 1.0);
         let line = shown.scene.band(Slice::Free).map_or(canvas.top(), |b| b.bottom);
-        self.room_sky(ui, ground, canvas, line, room, g, ready, act);
+        // Hasta dónde se quiere que baje la hierba, por debajo de los nombres.
+        let aim = room.goal.map_or(line, |goal| level(canvas, goal, g.drive.total)).clamp(canvas.top() + 15.0, canvas.bottom() - 15.0);
+        if ready && room.goal.is_some() && (aim - line).abs() > 3.0 {
+            // La tierra es oscura en los dos temas.
+            let c = if aim > line { Palette::dark().warn } else { p.accent };
+            ground.extend(Shape::dashed_line(&[pos2(canvas.left() + 28.0, aim), pos2(canvas.right(), aim)], Stroke::new(1.5, c), 6.0, 5.0));
+        }
+        self.stone_signs(ui, ground, shown, &stone_of, 1.0);
+        self.room_sky(ui, ground, canvas, column.left(), line, aim, room, g, ready, act);
     }
 
     /// La columna: qué se puede quitar y, abajo, cómo quedará. `lit`: lo señalado en el corte. Da la fila señalada.
@@ -642,9 +656,9 @@ impl RaizApp {
         out
     }
 
-    /// Lo que se ve en el cielo y la hierba, que se arrastra. `line`: por dónde va ahora.
+    /// Lo que se ve en el cielo y la hierba, que se arrastra. `line`: por dónde va ahora; `aim`: hasta dónde se quiere.
     #[allow(clippy::too_many_arguments)]
-    fn room_sky(&self, ui: &Ui, ground: &Painter, canvas: Rect, line: f32, st: &RoomState, g: &Ground, ready: bool, act: &mut Option<super::Act>) {
+    fn room_sky(&self, ui: &Ui, ground: &Painter, canvas: Rect, beside: f32, line: f32, aim: f32, st: &RoomState, g: &Ground, ready: bool, act: &mut Option<super::Act>) {
         let (p, lang) = (Palette::of(ui), self.lang);
         let (now, total) = (g.drive.free, g.drive.total);
         let after = st.after.as_ref().unwrap_or(g);
@@ -653,14 +667,18 @@ impl RaizApp {
         // ---- Lo que se gana: desde donde está ahora la hierba
         let was = level(canvas, now, total);
         if line - was > 3.0 {
-            ground.rect_filled(Rect::from_x_y_ranges(canvas.x_range(), was..=line), 0, p.accent.gamma_multiply(if p.dark { 0.10 } else { 0.12 }));
+            let won = p.accent.gamma_multiply(if p.dark { 0.10 } else { 0.12 });
+            ground.rect_filled(Rect::from_x_y_ranges(canvas.x_range(), was..=line), 0, won);
+            let mut m = Mesh::default();
+            strata::fade(&mut m, Rangef::new(canvas.right(), beside), Rangef::new(was, line), [won, won]);
+            ui.painter().add(Shape::mesh(m));
             ground.extend(Shape::dashed_line(&[pos2(canvas.left() + 28.0, was), pos2(canvas.right(), was)], Stroke::new(1.0, p.accent.gamma_multiply(0.7)), 3.0, 4.0));
         }
         let sky = line - canvas.top();
         let (title, _) = sky_sign(ground, canvas, lang, after, p.text);
         if sky >= 38.0 {
             let color = p.text.lerp_to_gamma(p.danger, strata::alarm(free as f32 / total.max(1) as f32));
-            let sub = (free > now && sky >= title.size().y + 42.0).then(|| kit::galley_fit(ground, &lang.fill("ahora hay {}", "now there are {}", &[&fmt_size(lang, now)]), theme::body(14.0), p.dim, canvas.width() - 40.0));
+            let sub = (free > now && sky >= title.size().y + 42.0).then(|| kit::galley_fit(ground, &lang.fill("ahora hay {}", "{} now", &[&fmt_size(lang, now)]), theme::body(14.0), p.dim, canvas.width() - 40.0));
             let tall = title.size().y + sub.as_ref().map_or(0.0, |s| s.size().y);
             let at = pos2(canvas.left() + 28.0, canvas.top() + (sky - tall) / 2.0 - 4.0);
             if let Some(sub) = sub {
@@ -672,16 +690,11 @@ impl RaizApp {
             return;
         }
 
-        // ---- Hasta dónde se quiere, y por dónde se coge
-        let y = st.goal.map_or(line, |goal| level(canvas, goal, total)).clamp(canvas.top() + 15.0, canvas.bottom() - 15.0);
-        if st.goal.is_some() && (y - line).abs() > 3.0 {
-            let c = if y > line { p.warn } else { p.accent };
-            ground.extend(Shape::dashed_line(&[pos2(canvas.left() + 28.0, y), pos2(canvas.right(), y)], Stroke::new(1.5, c), 6.0, 5.0));
-        }
+        // ---- Por dónde se coge
         let text = st.goal.map_or_else(|| lang.pick("Arrastra", "Drag").to_string(), |goal| gigs(lang, goal));
         let t = kit::galley(ground, text, theme::strong(13.5), p.on_accent);
         let w = t.size().x + 42.0;
-        let pill = Rect::from_center_size(pos2(canvas.right() - 20.0 - w / 2.0, y), vec2(w, 28.0));
+        let pill = Rect::from_center_size(pos2(canvas.right() - 20.0 - w / 2.0, aim), vec2(w, 28.0));
         let resp = ui.interact(pill.expand2(vec2(8.0, 4.0)), ui.scope_id().with("hierba"), Sense::drag());
         let value = st.goal.unwrap_or(free);
         resp.widget_info(|| WidgetInfo::slider(true, value as f64 / GB as f64, lang.fill("Cuánto quieres tener libre: {}", "How much free space you want: {}", &[&fmt_size(lang, value)])));

@@ -17,6 +17,7 @@ use crate::app::{IDLE_DAYS, Inventory, Page, RaizApp, plant_seed};
 use crate::garden::{Ground, Plant, Plot, Roots, Vigor, disc, sky};
 use crate::i18n::{Lang, fmt_ago, fmt_size, not_there, since_day};
 use crate::theme::{self, Palette, Soil};
+use crate::views::cleanup::Found;
 use crate::views::programs::Filter;
 use crate::{icons, kit, worker};
 
@@ -160,6 +161,8 @@ enum Go {
     Program(String),
     Idle,
     New,
+    /// Hacer sitio en el disco de Windows.
+    Room,
     Page(Page),
 }
 
@@ -178,6 +181,7 @@ impl RaizApp {
                 self.page = Page::Programs;
                 self.list.show(Filter::New);
             }
+            Some(Go::Room) => self.open_room(),
             Some(Go::Page(p)) => self.page = p,
             None => {}
         }
@@ -448,6 +452,17 @@ impl RaizApp {
         if resp.on_hover_text(lang.pick("Ver en qué se va tu disco", "See what fills your disk")).clicked() {
             *go = Some(Go::Page(Page::Disk));
         }
+        // Debajo, o detrás de la barra si ahí cabe.
+        let room = kit::btn(lang.pick("Hacer sitio", "Make room")).icon(icons::SHOVEL).primary().small().tall(26.0);
+        let at = if below { pos2(bar.right() + 18.0, y - 3.0) } else { pos2(x0, y + 42.0) };
+        let mut next = if below { pos2(bar.right() + 18.0, y + 1.5) } else { pos2(x0, y + 42.0) };
+        let slot = Rect::from_min_size(at, vec2(room.measure(ui), 26.0));
+        if slot.right() <= r.right() - 20.0 {
+            next += if below { vec2(slot.width() + 14.0, 0.0) } else { vec2(0.0, 32.0) };
+            if ui.new_child(egui::UiBuilder::new().max_rect(slot).id_salt("sitio")).add(|ui: &mut Ui| room.show(ui)).clicked() {
+                *go = Some(Go::Room);
+            }
+        }
         new_link(ui, go);
         let used = 1.0 - d.free as f32 / d.total as f32;
         kit::bar(&painter, bar, used, p.border, if used > 0.9 { p.danger } else { p.accent });
@@ -460,8 +475,7 @@ impl RaizApp {
                 None => (lang.fill("{} guardados por si acaso", "{} kept just in case", &[&fmt_size(lang, bytes)]), p.dim),
             };
             let g = kit::galley(&painter, text.clone(), theme::body(13.5), calm);
-            let at = if below { pos2(bar.right() + 18.0, y + 1.5) } else { pos2(x0, y + 42.0) };
-            if link(ui, egui::Id::unique("guardado"), at, g, &text, calm, p) {
+            if link(ui, egui::Id::unique("guardado"), next, g, &text, calm, p) {
                 *go = Some(Go::Page(Page::History));
             }
         }
@@ -482,13 +496,7 @@ impl RaizApp {
         };
         let clean = match self.cleanup.found() {
             None => (looking.to_string(), lang.pick("Restos y archivos temporales", "Leftovers and temporary files").to_string()),
-            Some((0, 0)) => (lang.pick("Limpio", "Clean").to_string(), lang.pick("No hay sobras ni temporales", "No leftovers or temporary files").to_string()),
-            Some((bytes, 0)) => (fmt_size(lang, bytes), lang.pick("en archivos temporales", "in temporary files").to_string()),
-            Some((0, ghosts)) => (lang.count(ghosts, ("programa", "programas"), ("program", "programs")), lang.pick(if ghosts == 1 { "que ya no está dejó cosas" } else { "que ya no están dejaron cosas" }, "gone, but left things").to_string()),
-            Some((bytes, ghosts)) => (
-                fmt_size(lang, bytes),
-                lang.count(ghosts, ("programa que ya no está dejó cosas", "programas que ya no están dejaron cosas"), ("program that is gone left things", "programs that are gone left things")),
-            ),
+            Some(found) => clean_card(lang, found),
         };
         let boot = match self.startup.enabled() {
             None => (looking.to_string(), lang.pick("Lo que se abre solo", "What opens by itself").to_string()),
@@ -563,6 +571,18 @@ fn name_under(ui: &Ui, top: egui::Pos2, width: f32, name: &str, size: Option<&st
     }
 }
 
+/// La cifra y la frase de la tarjeta de sobras y temporales.
+fn clean_card(lang: Lang, f: Found) -> (String, String) {
+    let tidy = lang.pick("Limpio", "Clean").to_string();
+    match (f.bytes, f.owners) {
+        (0, _) if f.rest => (tidy, lang.pick("Solo queda lo que no es seguro o es tuyo", "Only what is uncertain or yours is left").to_string()),
+        (0, 0) => (tidy, lang.pick("No hay sobras ni temporales", "No leftovers or temporary files").to_string()),
+        (bytes, 0) => (fmt_size(lang, bytes), lang.pick("en temporales y cosas olvidadas", "in temporary and forgotten files").to_string()),
+        (0, ghosts) => (lang.count(ghosts, ("programa", "programas"), ("program", "programs")), lang.pick(if ghosts == 1 { "que ya no está dejó cosas" } else { "que ya no están dejaron cosas" }, "gone, but left things").to_string()),
+        (bytes, ghosts) => (fmt_size(lang, bytes), lang.count(ghosts, ("programa que ya no está dejó cosas", "programas que ya no están dejaron cosas"), ("program that is gone left things", "programs that are gone left things"))),
+    }
+}
+
 /// Los textos de una tarjeta, ya partidos para su ancho.
 struct CardText {
     /// Falso si el título necesita todo el ancho y no hay sitio para el icono.
@@ -630,6 +650,15 @@ fn finding(ui: &Ui, rect: Rect, i: usize, card: &Finding, text: CardText, low: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn la_tarjeta_no_dice_limpio_de_mas() {
+        let card = |bytes, owners, rest| clean_card(Lang::Es, Found { bytes, owners, rest });
+        assert_eq!(card(0, 0, false), ("Limpio".to_string(), "No hay sobras ni temporales".to_string()));
+        assert_eq!(card(0, 2, true), ("Limpio".to_string(), "Solo queda lo que no es seguro o es tuyo".to_string()));
+        assert_eq!(card(2048, 0, true), (fmt_size(Lang::Es, 2048), "en temporales y cosas olvidadas".to_string()));
+        assert_eq!(card(2048, 1, false).1, "1 programa que ya no está dejó cosas");
+    }
 
     #[test]
     fn las_tarjetas_no_cortan_sus_textos() {

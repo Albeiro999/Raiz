@@ -13,7 +13,7 @@ use super::cleanup;
 use super::home::{self, Pose, SEED};
 use super::review::ReviewState;
 use super::wizard::Mode;
-use crate::app::{Confirm, RaizApp, ToastKind, plant_seed};
+use crate::app::{Confirm, Page, RaizApp, ToastKind, plant_seed};
 use crate::garden::{Ground, Plot, Vigor, disc, sky};
 use crate::i18n::{self, Lang, fmt_size};
 use crate::rootmap::crumbs;
@@ -152,6 +152,12 @@ impl BatchState {
     /// ¿Se cortaría algo si se cierra ahora?
     pub fn busy(&self) -> bool {
         !self.finished || self.rest.working
+    }
+
+    /// Dónde estaban los que han liberado algo.
+    fn won_from(&self) -> impl Iterator<Item = Option<&str>> {
+        let gone = self.permanent || self.kept == Kept::Emptied;
+        self.items.iter().filter(move |it| matches!(it.status, BatchStatus::Done { bytes, freed, .. } if freed > 0 || (gone && bytes > 0))).map(|it| it.prog.install_location.as_deref())
     }
 
     fn sums(&self) -> Sums {
@@ -356,7 +362,9 @@ impl RaizApp {
             ui.spacing_mut().item_spacing.x = 10.0;
             if b.finished {
                 let free = !b.rest.working;
-                if kit::btn(lang.pick("Volver a la lista", "Back to the list")).icon(icons::CHECK).primary().enabled(free).show(ui).clicked() {
+                // Haciendo sitio se vuelve al disco, que dice cuánto se ha ganado.
+                let back = if self.page == Page::Disk { lang.pick("Ver cómo queda el disco", "See how the disk looks now") } else { lang.pick("Volver a la lista", "Back to the list") };
+                if kit::btn(back).icon(icons::CHECK).primary().enabled(free).show(ui).clicked() {
                     *act = Some(Act::Back);
                 }
                 let kept = b.sums().kept;
@@ -444,7 +452,7 @@ impl RaizApp {
             if b.finished && freed.saturating_add(held) > 0 {
                 let mut list = Vec::new();
                 if freed > 0 {
-                    list.push(kit::Figure { name: lang.pick("Liberado ya", "Freed now"), value: fmt_size(lang, freed), note: lang.pick("en tu disco", "on your disk").into(), color: p.accent });
+                    list.push(kit::Figure { name: lang.pick("Liberado ya", "Freed now"), value: fmt_size(lang, freed), note: i18n::won_on(lang, &self.engine.p.dirs.system_drive, b.won_from()), color: p.accent });
                 }
                 if held > 0 {
                     let days = lang.count(self.settings.quarantine_days as usize, ("día", "días"), ("day", "days"));
