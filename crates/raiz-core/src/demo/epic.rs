@@ -26,7 +26,7 @@ pub(crate) fn list(files: &[(&str, u64)], how: u8, version: u32) -> Vec<u8> {
     let mut meta = vec![0];
     meta.extend(version.to_le_bytes());
     meta.extend([0, 0, 0, 0, 0]);
-    for s in ["Turaco", "1.0", "nuclearthrone.exe", ""] {
+    for s in ["Juego", "1.0", "juego.exe", ""] {
         put_string(&mut meta, s);
     }
     block(&mut body, meta);
@@ -86,6 +86,6 @@ pub(crate) fn list(files: &[(&str, u64)], how: u8, version: u32) -> Vec<u8> {
 /// Un apunte de verdad, recortado. `dir`: con `/` o con `\\`.
 pub(crate) fn item(app: &str, title: &str, dir: &str, guid: &str, kinds: &str, main: &str) -> String {
     format!(
-        r#"{{"FormatVersion":0,"bIsIncompleteInstall":false,"AppVersionString":"1.2","LaunchExecutable":"nuclearthrone.exe","AppName":"{app}","MainGameAppName":"{main}","DisplayName":"{title}","AppCategories":[{kinds}],"InstallationGuid":"{guid}","InstallLocation":"{dir}","ManifestLocation":"{dir}/.egstore","InstallSize":164670619}}"#
+        r#"{{"FormatVersion":0,"bIsIncompleteInstall":false,"AppVersionString":"1.2","LaunchExecutable":"juego.exe","AppName":"{app}","MainGameAppName":"{main}","DisplayName":"{title}","AppCategories":[{kinds}],"InstallationGuid":"{guid}","InstallLocation":"{dir}","ManifestLocation":"{dir}/.egstore","InstallSize":164670619}}"#
     )
 }

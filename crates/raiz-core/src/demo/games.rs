@@ -59,7 +59,7 @@ fn epic_game(c: &Ctx, app: &str, title: &str, dir: &str, guid: &str, exe: &str, 
     }
     let total: u64 = files.iter().map(|f| f.1).sum();
     let note = super::epic::item(app, title, &dir.replace('\\', "/"), guid, r#""public","games","applications""#, app)
-        .replace("nuclearthrone.exe", exe)
+        .replace("juego.exe", exe)
         .replace("164670619", &total.to_string());
     let notes = format!(r"{}\Epic\EpicGamesLauncher\Data\Manifests", c.d.program_data);
     c.text(&format!(r"{notes}\{guid}.item"), &note, t);

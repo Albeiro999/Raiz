@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::demo::epic::{item, list};
+use crate::demo::epic::list;
 use crate::engine::{Engine, ExecuteOptions};
 use crate::mem::{MemFs, MemRegistry, NullSystem};
 use crate::model::*;
@@ -12,6 +12,11 @@ const RECORDS: &str = r"C:\ProgramData\Epic\EpicOnlineServicesShared\InstallHelp
 const DIR: &str = r"D:\Epic Games\NuclearThrone";
 const GUID: &str = "0B5BCCB6454D17D42D663B9E3C28B935";
 const DLC: &str = "1C6CDDC7565E28E53E774CAF4D39CA46";
+
+/// El apunte de la demo, con el ejecutable de estas pruebas.
+fn item(app: &str, title: &str, dir: &str, guid: &str, kinds: &str, main: &str) -> String {
+    crate::demo::epic::item(app, title, dir, guid, kinds, main).replace("juego.exe", "nuclearthrone.exe")
+}
 
 struct Pc {
     fs: Arc<MemFs>,

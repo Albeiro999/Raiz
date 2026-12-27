@@ -2004,6 +2004,14 @@ mod tests {
     }
 
     #[test]
+    fn lo_que_comparte_con_las_pruebas_de_epic_no_nombra_juegos_de_verdad() {
+        // Va dentro de `raiz.exe`: sin comprimir, para que se lea todo.
+        let mut text = String::from_utf8_lossy(&epic::list(&[("a.pak", 1)], 0, 21)).to_lowercase();
+        text += &epic::item("A", "B", "C:/C", "D", "", "A").to_lowercase();
+        assert!(!text.contains("nuclear") && !text.contains("turaco"), "{text}");
+    }
+
+    #[test]
     fn helpers() {
         assert_eq!(rot13("C:\\Abc"), "P:\\Nop");
         assert_eq!(pack_guid("{AC76BA86-1033-1033-7760-BC15014EA700}"), "68AB67CA330133017706CB5110E47A00");
