@@ -153,7 +153,7 @@ impl Session {
             }
             match (Handle::new(pi.hProcess), Handle::new(pi.hThread)) {
                 (Some(p), Some(t)) => Ok((p, t)),
-                _ => Err(io::Error::other("Windows no devolvió el proceso")),
+                _ => Err(io::Error::other("Windows no dijo qué había abierto")),
             }
         }
     }

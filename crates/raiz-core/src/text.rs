@@ -455,7 +455,7 @@ const REASONS: &[(&str, &str)] = &[
     (crate::epic::OPEN, "Epic Games or the game is still open. Close them and try again"),
     ("Windows no contestó a tiempo", "Windows did not answer in time"),
     ("Windows no ha guardado el cambio", "Windows did not save the change"),
-    ("Windows no devolvió el proceso", "Windows did not return the process"),
+    ("Windows no dijo qué había abierto", "Windows did not say what it had opened"),
     ("este Windows no deja vaciar las copias de actualizaciones", "this Windows cannot empty the update copies"),
     ("Windows no pudo vaciar la papelera ", "Windows could not empty the Recycle Bin "),
     ("Raíz se ejecuta con otra cuenta de Windows: la papelera que vería no es la de quien mira la pantalla", "Raíz runs with another Windows account: the Recycle Bin it would see is not the one of whoever is looking at the screen"),
@@ -619,6 +619,14 @@ mod tests {
     use chrono::Duration;
 
     /// Windows guarda los nombres de UserAssist girados: se enseñan leídos, y lo demás como está.
+    #[test]
+    fn los_avisos_no_usan_palabras_que_no_se_dicen() {
+        for (es, _) in REASONS {
+            let es = es.to_lowercase();
+            assert!(["cuarentena", "huérfan", "proceso", "lote"].iter().all(|w| !es.contains(w)), "{es}");
+        }
+    }
+
     #[test]
     fn los_rastros_de_uso_se_leen() {
         use crate::usage::rot13;
