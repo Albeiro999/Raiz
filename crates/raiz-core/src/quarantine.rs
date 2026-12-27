@@ -372,7 +372,8 @@ fn load(p: &Platform, dir: &str) -> Result<Manifest> {
     if m.version > MANIFEST_VERSION {
         bail!("{NEWER_RAIZ}{path}");
     }
-    Ok(m)
+    // El código es el nombre de su carpeta, diga lo que diga el apunte.
+    Ok(Manifest { id: winpath::file_name(dir), ..m })
 }
 
 /// Ruta de una copia guardada. Solo vale dentro de las carpetas de su propia entrada, que en los
@@ -439,6 +440,12 @@ fn make_home(p: &Platform, home: &str) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     };
     let root = winpath::parent(home).ok_or(io::ErrorKind::InvalidInput)?;
+    // La que puso otro se aparta, pero no con lo de alguna entrada dentro, o sin poder ver qué tiene: se le
+    // perdería la pista.
+    let taken = [root.as_str(), home].iter().any(|d| p.fs.stat(d).is_some_and(|e| e.is_dir) && !is_own(p, d));
+    if taken && !p.fs.try_list_dir(&root).is_ok_and(|all| all.iter().all(|e| p.fs.missing(&winpath::join(&p.dirs.quarantine, &e.name)))) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     make(&root)?;
     p.fs.hide(&root);
     // Si la de la entrada ya está, no se le vuelven a poner los permisos: Windows se los cambiaría también
@@ -458,6 +465,22 @@ fn settle(p: &Platform, dir: &str) -> io::Result<()> {
     let mark = winpath::join(dir, COPYING);
     p.fs.write_atomic(&mark, b".")?;
     let _ = p.fs.remove_file(&mark);
+    Ok(())
+}
+
+/// Lo mismo con el disco de una entrada, tenga ya su carpeta en él o no.
+fn settle_home(p: &Platform, home: &str) -> io::Result<()> {
+    let at = match make_home(p, home) {
+        Ok(()) => home.to_string(),
+        // En la de otro no se escribe nada.
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(()),
+        // En exFAT no se puede guardar nada en ella, pero para esto vale.
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => winpath::parent(home).unwrap_or_default(),
+        Err(e) => return Err(e),
+    };
+    p.fs.create_dir_all(&at)?;
+    settle(p, &at)?;
+    tidy(p, home);
     Ok(())
 }
 
@@ -486,23 +509,21 @@ fn empty_home(p: &Platform, home: &str) -> io::Result<()> {
 
 /// Por cada letra apuntada, la que tiene hoy ese disco. `None`: guarda algo y no está puesto.
 fn letters(p: &Platform, id: &str, m: &Manifest) -> BTreeMap<String, Option<String>> {
-    let mut out = BTreeMap::new();
+    let mut out: BTreeMap<String, Option<_>> = BTreeMap::new();
     let mut disks = None;
     for e in &m.entries {
         let (Backup::Moved { stored, disk: Some(serial), .. }, Some(was)) = (&e.backup, path_of(&e.target).map(drive)) else { continue };
-        if matches!(out.get(&was), Some(Some(_))) {
-            continue;
-        }
         let disks: &mut Vec<_> = disks.get_or_insert_with(|| other_drives(p).into_iter().map(|d| (p.sys.volume_serial(&d), d)).collect());
-        // Manda el número de serie. Si no lo tiene ninguno, es el que guarda justo esto: se pasó todo a un
-        // disco nuevo.
-        let rank = |s: Option<u32>, d: &str| (s == Some(*serial), stored_path(&home_dir(d, id), stored).is_ok_and(|x| p.fs.exists(&x)), *d == was);
-        let now = disks.iter().map(|(s, d)| (rank(*s, d), d)).filter(|((same, has, _), _)| *same || *has).max().map(|(_, d)| d.clone());
+        // Es el que guarda justo esto, aunque su número sea otro: se pudo pasar todo a un disco nuevo y
+        // seguir el viejo puesto. Si no lo guarda ninguno, el del número apuntado.
+        let rank = |s: Option<u32>, d: &str| (stored_path(&home_dir(d, id), stored).is_ok_and(|x| p.fs.exists(&x)), s == Some(*serial), *d == was);
+        let now = disks.iter().map(|(s, d)| (rank(*s, d), d.clone())).filter(|((has, same, _), _)| *has || *same).max();
         if now.is_some() || e.stayed() {
-            out.insert(was, now);
+            let best = out.entry(was).or_default();
+            *best = best.take().max(now);
         }
     }
-    out
+    out.into_iter().map(|(was, now)| (was, now.map(|(_, d)| d))).collect()
 }
 
 /// ¿Está a mano todo lo que guarda la entrada? Vaciarla sin uno de sus discos sería perderle la pista a
@@ -1234,10 +1255,8 @@ fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: boo
     let home_of = |path: &str| home_dir(&drive(path), &winpath::file_name(dir));
     // Hasta que su disco no lo tenga a salvo no consta como devuelto.
     let landed = |path: &str| {
-        let home = home_of(path);
-        if drive(path) != drive(dir) && make_home(p, &home).is_ok() {
-            settle(p, &home).map_err(|e| e.to_string())?;
-            tidy(p, &home);
+        if drive(path) != drive(dir) {
+            settle_home(p, &home_of(path)).map_err(|e| e.to_string())?;
         }
         Ok(Undo::Restored { reboot: false })
     };
@@ -1277,6 +1296,10 @@ fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: boo
             // Lo que se movió conserva sus permisos y vuelve tal cual; lo que se copió toma
             // los de su sitio.
             starting(false);
+            // Una carpeta vacía no deja mover, y copiarlo todo en el mismo disco pide otro tanto de sitio.
+            if !copied && p.fs.stat(path).is_some_and(|now| !now.is_link) {
+                let _ = p.fs.remove_dir(path);
+            }
             if *copied || p.fs.rename(&src, path).is_err() {
                 starting(true);
                 if copy_missing(p, &src, path).map_err(|e| e.to_string())? {

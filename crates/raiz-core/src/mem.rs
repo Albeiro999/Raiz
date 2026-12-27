@@ -347,7 +347,7 @@ impl FileSystem for MemFs {
         let nodes = self.nodes.lock().unwrap();
         let base = winpath::norm(path);
         match nodes.get(&base) {
-            Some(n) if n.is_dir => {}
+            Some(n) if n.is_dir && !self.unknown.lock().unwrap().iter().any(|u| winpath::norm(u) == base) => {}
             _ => return Vec::new(),
         }
         let prefix = if base.ends_with('\\') { base.clone() } else { format!("{base}\\") };
@@ -357,6 +357,11 @@ impl FileSystem for MemFs {
             .filter(|(k, _)| !k[prefix.len()..].contains('\\') && k.len() > prefix.len())
             .map(|(_, n)| Self::entry(n))
             .collect()
+    }
+
+    fn try_list_dir(&self, path: &str) -> io::Result<Vec<FsEntry>> {
+        let n = winpath::norm(path);
+        if self.unknown.lock().unwrap().iter().any(|u| winpath::norm(u) == n) { Err(io::ErrorKind::PermissionDenied.into()) } else { Ok(self.list_dir(path)) }
     }
 
     fn read_file(&self, path: &str, max_bytes: usize) -> Option<Vec<u8>> {
@@ -392,8 +397,15 @@ impl FileSystem for MemFs {
         !self.foreign.lock().unwrap().iter().any(|f| winpath::norm(f) == n)
     }
 
+    /// Si ya había una de otro, o un enlace, la aparta como en Windows. Donde no hay permisos (`foreign` sin
+    /// que exista) también la nueva es de cualquiera.
     fn create_private_dir(&self, path: &str) -> io::Result<()> {
         self.private.lock().unwrap().push(winpath::clean(path));
+        if self.stat(path).is_some_and(|e| !e.is_dir || e.is_link || !self.is_trusted(path)) {
+            let aside = (0..).map(|n| format!("{}.apartada-{n}", winpath::clean(path))).find(|a| !self.exists(a)).unwrap_or_default();
+            self.rename(path, &aside)?;
+            self.foreign.lock().unwrap().iter_mut().filter(|f| winpath::norm(f) == winpath::norm(path)).for_each(|f| f.clone_from(&aside));
+        }
         self.create_dir_all(path)
     }
 
