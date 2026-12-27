@@ -170,7 +170,7 @@ def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--bin", default=RAIZ + "/target/release/raiz")
     a.add_argument("--salida", default=RAIZ + "/docs/img")
-    a.add_argument("--solo", default="demo,home,programs,disk,room,cleanup,startup")
+    a.add_argument("--solo", default="demo,home,programs,disk,room,cleanup,startup,wizard")
     a.add_argument("--idioma", default="es,en")
     a.add_argument("--tema", default="light,dark")
     a.add_argument("--plan", default="1.6:521,623 8.2:521,623", help="clics de la animación: segundo:x,y")

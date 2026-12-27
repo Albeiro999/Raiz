@@ -1,0 +1,63 @@
+name: Página de descarga
+
+# https://albeiro999.github.io/Raiz/ enseña la última versión publicada: se rehace al cambiar algo suyo y cuando sale una.
+# Si Pages está apagado en Settings, o todavía no hay ninguna versión, lo dice y no publica nada.
+on:
+  push:
+    branches: [main]
+    paths: ["web/**", "docs/img/**", ".github/workflows/web.yml"]
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pagina
+
+jobs:
+  monta:
+    # Los ensayos de Release se lanzan a mano y no publican nada.
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      lista: ${{ steps.mira.outputs.lista }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: ¿Está Pages encendido y hay versión?
+        id: mira
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type)" != workflow ]; then
+            echo "::notice::La página no se publica: falta elegir «GitHub Actions» en Settings → Pages → Source."
+          elif ! gh api "repos/$GITHUB_REPOSITORY/releases/latest" > version.json; then
+            echo "::notice::La página no se publica: todavía no hay ninguna versión que descargar."
+          else
+            echo "lista=si" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Montar la página
+        run: python3 web/construye.py _site ${{ steps.mira.outputs.lista && '--version version.json' }}
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.mira.outputs.lista
+        with:
+          path: _site
+
+  publica:
+    needs: monta
+    if: needs.monta.outputs.lista
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pagina.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: pagina

@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="[[es||en]]">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>[[Raíz: quita los programas de raíz||Raíz: remove programs, roots and all]]</title>
+<meta name="description" content="[[Desinstalador gratis para Windows 10 y 11. Quita el programa y todo lo que dejó por el equipo, te dice cuáles no usas y en qué se te va el disco.||Free uninstaller for Windows 10 and 11. It removes the program and everything it left around your PC, tells you which ones you don't use and what fills your disk.]]">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#e2e8da" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1b1510" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="{{web}}[[||en/]]">
+<link rel="alternate" hreflang="es" href="{{web}}">
+<link rel="alternate" hreflang="en" href="{{web}}en/">
+<link rel="alternate" hreflang="x-default" href="{{web}}">
+<link rel="icon" href="{{raiz}}raiz.png" type="image/png">
+<link rel="preload" href="{{raiz}}fuentes/bricolage-600.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="{{raiz}}fuentes/figtree-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{raiz}}estilo.css?{{sello}}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Raíz">
+<meta property="og:locale" content="[[es_ES||en_US]]">
+<meta property="og:title" content="[[Quita los programas de raíz||Remove programs, roots and all]]">
+<meta property="og:description" content="[[El programa y todo lo que dejó por el equipo. Gratis, para Windows 10 y 11.||The program and everything it left around your PC. Free, for Windows 10 and 11.]]">
+<meta property="og:url" content="{{web}}[[||en/]]">
+<meta property="og:image" content="{{web}}img/compartir-[[es||en]].png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="[[Una planta con todas sus raíces a la vista: el programa y lo que deja.||A plant with all its roots in sight: the program and what it leaves behind.]]">
+<meta name="twitter:card" content="summary_large_image">
+<noscript><style>#tirar { display: none; } .aire { padding-bottom: 72px !important; } .sitio { height: auto !important; } .restos { padding: 48px var(--aire) !important; }</style></noscript>
+<script type="application/ld+json">{{ficha}}</script>
+</head>
+<body>
+{{iconos}}
+<a class="salta" href="#contenido">[[Ir al contenido||Skip to content]]</a>
+
+<div class="corte">
+  <canvas id="suelo" aria-hidden="true"></canvas>
+  <canvas id="planta" aria-hidden="true"></canvas>
+  <button id="agarre" type="button" tabindex="-1" aria-hidden="true"></button>
+
+  <div class="aire">
+    <header class="ancho">
+      <a class="marca" href="./"><img src="{{raiz}}raiz.png" width="40" height="40" alt="">Raíz</a>
+      <nav aria-label="[[Secciones||Sections]]">
+        <a class="lejos" href="#dentro">[[Por dentro||Inside]]</a>
+        <a class="lejos" href="#instalar">[[Instalar||Install]]</a>
+        <a class="lejos" href="#preguntas">[[Preguntas||Questions]]</a>
+        <a href="{{repo}}">GitHub</a>
+        <a href="[[en/||../]]" hreflang="[[en||es]]" lang="[[en||es]]">[[English||Español]]</a>
+      </nav>
+    </header>
+
+    <main id="contenido" class="ancho">
+      <h1>[[Quita los programas de raíz||Remove programs, roots and all]]</h1>
+      <p class="entrada">[[Cuando desinstalas un programa, suele dejar cosas por el equipo. Raíz lo quita entero: el programa y todo lo que dejó.||When you uninstall a program, it usually leaves things around your PC. Raíz (Spanish for “root”) takes out all of it: the program and everything it left.]]</p>
+      <p class="botones">
+        <button class="boton mandar" type="button" hidden data-copiado="[[Enlace copiado||Link copied]]"><svg class="i"><use href="#i-enlace"/></svg><span>[[Mandar el enlace a mi PC||Send the link to my PC]]</span></button>
+        <a class="boton bajar" data-baja href="{{bajar}}Raiz-instalador.exe"><svg class="i"><use href="#i-bajar"/></svg>[[Descargar Raíz||Download Raíz]]</a>
+        <a class="otro" data-baja href="{{bajar}}Raiz-portable.zip">[[Versión sin instalar||No-install version]]</a>
+      </p>
+      <p class="nota">[[Gratis, para Windows 10 y 11.||Free, for Windows 10 and 11.]] <span class="version">{{version}}</span><span class="aviso-movil">[[Ábrela en tu PC: en el teléfono no funciona.||Open it on your PC: it doesn't run on a phone.]]</span></p>
+    </main>
+  </div>
+
+  <section class="tierra" aria-label="[[Lo que deja un programa||What a program leaves behind]]">
+    <div class="ancho">
+      <div class="cuenta" aria-live="polite">
+        <div id="antes">
+          <h2><span>[[Arriba, lo que ves.||Above, what you see.]]</span> <span>[[Abajo, lo que deja.||Below, what it leaves.]]</span></h2>
+          <p>[[Quitar un programa a medias es cortar la planta y dejar la raíz. Arráncala y verás lo que hace Raíz.||Half-removing a program is cutting the plant and leaving the root. Pull it out to see what Raíz does.]]</p>
+          <button id="tirar" class="boton" type="button"><svg class="i"><use href="#i-pala"/></svg>[[Arrancar la planta||Pull out the plant]]</button>
+        </div>
+        <div id="despues" hidden>
+          <h2>[[Fuera, con todo lo que dejó.||Gone, with everything it left.]]</h2>
+          <p>[[Solo se queda lo tuyo: tus partidas, tus notas, tus contraseñas. Y los restos se guardan 7 días, por si te arrepientes.||Only what is yours stays: your saved games, your notes, your passwords. And the leftovers are kept for 7 days, in case you change your mind.]]</p>
+          <button class="boton" type="button"><svg class="i"><use href="#i-volver"/></svg>[[Devolverla a su sitio||Put it back]]</button>
+        </div>
+      </div>
+      <div class="sitio">
+        <ul class="restos" aria-label="[[Lo que suele quedarse||What usually stays]]">
+          <li data-raiz="0"><span>[[Rastros de uso||Usage traces]]</span></li>
+          <li data-raiz="1"><span>[[Accesos directos rotos||Broken shortcuts]]</span></li>
+          <li data-raiz="2"><span>[[Tareas que siguen saltando||Tasks that keep running]]</span></li>
+          <li data-raiz="3"><span>[[Carpetas con gigas dentro||Folders with gigabytes inside]]</span></li>
+          <li data-raiz="4"><span>[[Ajustes en el registro||Registry settings]]</span></li>
+          <li data-raiz="5"><span>[[Opciones del botón derecho||Right-click options]]</span></li>
+          <li data-raiz="6" class="tuyo"><span>[[Tus cosas||Your things]]</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</div>
+
+<section class="capa tuyas" aria-labelledby="t-tuyo">
+  <div class="ancho dos">
+    <div>
+      <h2 id="t-tuyo">[[Lo tuyo no se toca||What is yours stays yours]]</h2>
+      <p>[[Raíz lo enseña aparte y nunca lo marca sola. Si se fuera a ir con el programa, te avisa antes. Y si su desinstalador lo borra sin preguntar, Raíz lo devuelve a su sitio.||Raíz shows it separately and never ticks it for you. If it was about to go with the program, you are warned first. And if the uninstaller deletes it without asking, Raíz puts it back.]]</p>
+    </div>
+    <ul class="piedras">
+      <li class="grande"><svg class="i"><use href="#i-mando"/></svg>[[Partidas guardadas||Saved games]]</li>
+      <li><svg class="i"><use href="#i-notas"/></svg>[[Notas||Notes]]</li>
+      <li><svg class="i"><use href="#i-llave"/></svg>[[Contraseñas||Passwords]]</li>
+      <li class="grande"><svg class="i"><use href="#i-documentos"/></svg>[[Documentos||Documents]]</li>
+      <li><svg class="i"><use href="#i-marcadores"/></svg>[[Marcadores||Bookmarks]]</li>
+      <li><svg class="i"><use href="#i-proyectos"/></svg>[[Proyectos||Projects]]</li>
+    </ul>
+  </div>
+</section>
+
+<section class="capa juegos" aria-labelledby="t-juegos">
+  <div class="ancho">
+    <h2 id="t-juegos">[[Los juegos también salen enteros||Games come out whole too]]</h2>
+    <div class="losas">
+      <article><h3>Steam</h3><p>[[Te dice cuánto ocupa cada juego y cuándo jugaste por última vez. Al quitarlo, se lo pide a Steam y espera a que acabe de verdad.||It tells you how much each game takes and when you last played it. To remove one, it asks Steam and waits until it has really finished.]]</p></article>
+      <article><h3>Epic Games</h3><p>[[Encuentra hasta los que no salen en la lista de Windows, y los quita sin abrir el lanzador. Tus partidas y tus mods se quedan.||It finds even those missing from Windows' own list, and removes them without opening the launcher. Your saves and mods stay.]]</p></article>
+      <article><h3>Ubisoft, EA, Battle.net [[y||and]] GOG</h3><p>[[Cada juego se lo pide a su lanzador y no da nada por hecho hasta que el juego ya no está.||It asks each game's launcher and takes nothing for granted until the game is gone.]]</p></article>
+      <article><h3>[[¿80 GB en otro disco?||80 GB on another drive?]]</h3><p>[[Cada disco guarda lo suyo: quitar un juego enorme del D es inmediato y no te llena el C.||Each drive keeps its own: removing a huge game from D is instant and doesn't fill up C.]]</p></article>
+    </div>
+  </div>
+</section>
+
+<section class="capa datos dentro" id="dentro" aria-labelledby="t-dentro">
+  <div class="ancho">
+    <h2 id="t-dentro">[[Y si lo que falta es sitio, empieza por aquí||And if space is what you need, start here]]</h2>
+    <div class="mirador">
+      <div class="paginas" role="tablist" aria-label="[[Páginas del programa||Pages of the program]]">
+{{pestañas}}
+      </div>
+{{paneles}}
+    </div>
+    <p class="pie-foto">[[Son capturas de verdad, hechas en un equipo inventado.||These are real screenshots, taken on a made-up PC.]]</p>
+  </div>
+</section>
+
+<section class="capa otras" id="instalar" aria-labelledby="t-instalar">
+  <div class="ancho">
+    <h2 id="t-instalar">[[Cómo se instala||How to install it]]</h2>
+    <p class="bajando" role="status">[[Raíz se está descargando. Cuando termine, sigue estos pasos.||Raíz is downloading. When it finishes, follow these steps.]]</p>
+    <ol class="pasos">
+      <li>
+        <h3>[[Descárgala y ábrela||Download it and open it]]</h3>
+        <p>[[El archivo se llama <code>Raiz-instalador.exe</code>. Si el navegador avisa de que se descarga poco, abre los tres puntos que salen junto a la descarga y di que quieres conservarla.||The file is called <code>Raiz-instalador.exe</code>. If the browser says it isn't commonly downloaded, open the three dots next to the download and choose to keep it.]]</p>
+        <p><a class="boton bajar" data-baja href="{{bajar}}Raiz-instalador.exe"><svg class="i"><use href="#i-bajar"/></svg>[[Descargar Raíz||Download Raíz]]</a></p>
+      </li>
+      <li>
+        <h3>[[Dile a Windows que sí||Tell Windows it's fine]]</h3>
+        <p>[[Si dice que «protegió su PC», pulsa <b>Más información</b> y luego <b>Ejecutar de todas formas</b>. Avisa porque Raíz es nueva y no lleva una firma de pago, no porque haya encontrado algo malo.||If it says it “protected your PC”, click <b>More info</b> and then <b>Run anyway</b>. It warns you because Raíz is new and isn't signed with a paid certificate, not because it found something bad.]]</p>
+        <div class="azules" aria-hidden="true">
+          <div class="azul"><b>[[Windows protegió su PC||Windows protected your PC]]</b><i></i><i></i><span class="aqui">[[Más información||More info]]</span><em>[[No ejecutar||Don't run]]</em></div>
+          <div class="azul"><b>[[Windows protegió su PC||Windows protected your PC]]</b><i></i><i></i><i></i><em class="aqui">[[Ejecutar de todas formas||Run anyway]]</em><em>[[No ejecutar||Don't run]]</em></div>
+        </div>
+      </li>
+      <li>
+        <h3>[[Siguiente, Instalar y listo||Next, Install and done]]</h3>
+        <p>[[Raíz se abre sola al terminar. ¿Prefieres no instalar nada? Baja la <a data-baja href="{{bajar}}Raiz-portable.zip">versión sin instalar</a>, saca la carpeta del ZIP y abre <code>raiz.exe</code>.||Raíz opens when it finishes. Rather not install anything? Get the <a data-baja href="{{bajar}}Raiz-portable.zip">no-install version</a>, take the folder out of the ZIP and open <code>raiz.exe</code>.]]</p>
+      </li>
+    </ol>
+
+    <h2 id="preguntas">[[Preguntas||Questions]]</h2>
+    <div class="preguntas">
+      <details><summary>[[¿Puedo recuperar lo que quité?||Can I get back what I removed?]]</summary><p>[[Los restos que quitó Raíz, sí: se guardan 7 días, o los que elijas, y vuelven con un botón desde <b>Historial</b>. El programa en sí hay que instalarlo otra vez, y lo que borre su propio desinstalador no vuelve.||The leftovers Raíz removed, yes: they are kept for 7 days, or as many as you choose, and come back with one button in <b>History</b>. The program itself has to be installed again, and what its own uninstaller deletes doesn't come back.]]</p></details>
+      <details><summary>[[¿Cuándo se libera el espacio?||When is the space freed?]]</summary><p>[[Lo que borra el desinstalador del programa, al momento. Los restos que guarda Raíz por si acaso, pasados 7 días, o antes si los vacías tú en <b>Historial</b>.||What the program's uninstaller deletes, right away. The leftovers Raíz keeps just in case, after 7 days, or sooner if you empty them in <b>History</b>.]]</p></details>
+      <details><summary>[[¿Libera memoria RAM?||Does it free RAM?]]</summary><p>[[Solo si el programa estaba abierto o arrancaba con Windows. En <b>Arranque</b> puedes apagar los que se abren solos sin quitarlos.||Only if the program was open or started with Windows. In <b>Startup</b> you can turn off the ones that open on their own without removing them.]]</p></details>
+      <details><summary>[[¿Por qué pide permisos de administrador?||Why does it ask for administrator permission?]]</summary><p>[[Porque muchos programas se instalan para todo el equipo, y Windows no deja quitar esas cosas sin ese permiso.||Because many programs are installed for the whole PC, and Windows won't let anyone remove those things without it.]]</p></details>
+      <details><summary>[[¿Cómo quito Raíz?||How do I remove Raíz?]]</summary><p>[[Como cualquier programa, desde la <b>Configuración</b> de Windows. No deja nada: si aún guarda cosas por si acaso, te pregunta si las borra o las deja.||Like any other program, from Windows <b>Settings</b>. It leaves nothing: if it still keeps things just in case, it asks whether to delete them or leave them.]]</p></details>
+    </div>
+  </div>
+</section>
+
+<footer class="capa roca">
+  <div class="ancho">
+    <h2>[[Windows no se toca||Windows is left alone]]</h2>
+    <p class="entrada">[[Ni lo que usa otro programa: eso se queda, y te dice cuál es. Cada cosa que encuentra trae escrito por qué es de ese programa, y solo se marca sola la que está demostrada.||And so is anything another program uses: it stays, and you are told which one. Every item comes with the reason why it belongs to that program, and only what is proven is ticked for you.]]</p>
+    <div class="tres">
+      <div><h3>[[Sin anuncios ni cuentas||No ads, no accounts]]</h3><p>[[Y sin espiarte: solo se conecta para preguntar si hay una versión nueva, y lo puedes apagar. Esta página tampoco te sigue.||And no spying: it only goes online to ask if there is a new version, and you can turn that off. This page doesn't track you either.]]</p></div>
+      <div><h3>[[Probada en Windows de verdad||Tested on real Windows]]</h3><p>[[Antes de publicar cada versión, un Windows real instala programas conocidos, los quita con Raíz y comprueba que no queda nada.||Before each version comes out, a real Windows installs well-known programs, removes them with Raíz and checks that nothing is left.]]</p></div>
+      <div><h3>[[A la vista de todos||In plain sight]]</h3><p>[[El código es abierto: cualquiera puede mirar qué hace y <a href="{{repo}}#comprobar-la-descarga">comprobar</a> que la descarga salió de ahí.||The code is open: anyone can see what it does and <a href="{{repo}}/blob/main/README.en.md#check-the-download">check</a> that the download came from it.]]</p></div>
+    </div>
+    <nav class="enlaces" aria-label="[[Más||More]]">
+      <a href="{{repo}}">[[El proyecto en GitHub||The project on GitHub]]</a>
+      <a href="{{repo}}/blob/main/docs/[[COMO-FUNCIONA||HOW-IT-WORKS]].md">[[Cómo funciona por dentro||How it works inside]]</a>
+      <a href="{{repo}}/issues/new/choose">[[Avisar de un fallo||Report a problem]]</a>
+      <a href="{{repo}}/releases">[[Todas las versiones||All versions]]</a>
+      <a href="{{repo}}/blob/main/LICENSE">[[Licencia MIT||MIT licence]]</a>
+    </nav>
+  </div>
+</footer>
+<script src="{{raiz}}raiz.js?{{sello}}"></script>
+</body>
+</html>
