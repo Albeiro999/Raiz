@@ -1020,6 +1020,20 @@ fn para_hacer_sitio_solo_lo_que_esta_entero() {
     let here = execute(&p, "Foo", &items, &[], false).unwrap();
     assert_eq!((ids(&p, r"C:\").into_keys().collect::<Vec<_>>(), ids(&p, r"E:\").len()), (vec![here.id.clone()], 2));
     assert!((9030..12_000).contains(&ids(&p, r"C:\")[&here.id]), "{:?}", ids(&p, r"C:\"));
+    // Con cosas en más discos, en el que más tenga.
+    plug(&mut p, &[("E:", GAMES), ("G:", 5)]);
+    fs.add_file(r"G:\Juegos\Acme\Foo\gordo.bin", 40_000, SystemTime::UNIX_EPOCH);
+    let items: Vec<Leftover> = ["E:", "G:"].iter().flat_map(|d| install(&p, &fs, d)).filter(|i| i.location().ends_with(r"\Acme\Foo")).enumerate().map(|(n, i)| Leftover { id: n as u32, ..i }).collect();
+    let spread = execute(&p, "Foo", &items, &[], false).unwrap();
+    assert!([r"E:\$Raiz", r"G:\$Raiz"].iter().all(|d| fs.dir_size(d) > 0));
+    assert_eq!([r"C:\", r"E:\", r"G:\"].map(|d| ids(&p, d).contains_key(&spread.id)), [false, false, true]);
+    delete(&p, &spread.id).unwrap();
+    // Lo del usuario solo lo vacía él.
+    let mut items = install(&p, &fs, "E:");
+    items[1].personal = Some(Personal::SavedGames);
+    let his = execute(&p, "Foo", &items, &[], false).unwrap();
+    assert!(his.personal && !ids(&p, r"E:\").contains_key(&his.id));
+    delete(&p, &his.id).unwrap();
     // Lo suyo del disco de Windows no puede volver: hay otra cosa en su sitio.
     let prefs = winpath::join(&p.dirs.app_data, r"Foo\c.ini");
     fs.add_file(&prefs, 99, SystemTime::now());
@@ -1044,6 +1058,10 @@ fn vaciar_con_uno_de_sus_discos_quitado() {
     assert!(delete(&p, &rec.id).unwrap().later);
     assert!(!fs.exists(r"G:\$Raiz") && fs.dir_size(r"Z:\$Raiz") > 0);
     assert_eq!(fs.list_dir(&entry_dir(&p, &rec)).iter().map(|e| e.name.clone()).collect::<Vec<_>>(), [MANIFEST]);
+    // Ya está dicho que se borre: al volver el disco no se ofrece otra vez.
+    fs.change_letter("Z:", "E:");
+    plug(&mut p, &[("E:", GAMES), ("G:", 5)]);
+    assert!([r"C:\", r"E:\", r"G:\"].iter().all(|d| kept_on(&p, d).is_empty()) && fs.dir_size(r"E:\$Raiz") > 0);
 }
 
 #[test]

@@ -417,7 +417,8 @@ fn drafts<'a>(g: &Ground, known: &Known<'a>, facts: &Facts) -> (Vec<Draft>, Hash
         let mut leaves = (facts.leaves)(p);
         let bits: Vec<Bit> = homes.iter().filter_map(|&(spot, f)| {
             let data = g.strata[spot.0].layer == Layer::Data;
-            let less = if data { 0 } else { leaves.min(f.bytes) };
+            // Lo que guarda fuera va después en el mapa: lo que deja en su carpeta ya se ha descontado.
+            let less = leaves.min(f.bytes);
             leaves -= less;
             (!data || !(facts.mixed)(p, &f.path)).then(|| Bit { spot: Some(spot), ..Bit::new(&f.path, f.bytes - less, data && !known.permanent && !p.is_store()) })
         }).collect();
@@ -476,11 +477,10 @@ fn split(sites: &Sites, drafts: &[Draft]) -> HashMap<Fate, u64> {
         // De las del mapa, es de la más cercana.
         let site = all.iter().find(|o| nodes[**o].site.is_some());
         let at = Some(site.and_then(|o| nodes[*o].site).map_or(At::Small, At::Stone));
-        let whole: Vec<(usize, bool)> = all.iter().filter(|o| nodes[**o].site.is_none()).filter_map(|o| nodes[*o].who).collect();
-        // De lo que tiene un programa en su carpeta puede quedarse algo, que solo se va con lo demás.
-        let less = of_programs.get(nodes[n].path).filter(|_| nodes[n].site.is_some()).map_or(0, |(_, b)| sites[nodes[n].path].1.saturating_sub(b.bytes).min(rest));
-        add([whole.clone(), site.and_then(|o| nodes[*o].who).into_iter().collect()].concat(), at, rest - less);
-        add(whole, at, less);
+        let who = all.iter().filter(|o| nodes[**o].site.is_none()).chain(site).filter_map(|o| nodes[*o].who).collect();
+        // De lo que tiene un programa en su carpeta puede quedarse algo.
+        let less = of_programs.get(nodes[n].path).map_or(0, |(_, b)| sites[nodes[n].path].1.saturating_sub(b.bytes));
+        add(who, at, rest.saturating_sub(less));
     }
     // Lo que se vacía de una vez, y lo que solo se sabe cuánto ocupa.
     for (d, b) in bits(drafts).filter(|(_, b)| b.path.is_empty()) {

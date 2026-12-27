@@ -728,6 +728,17 @@ pub fn expand_env(s: &str, env: &HashMap<String, String>) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn que_esta_en_archivos_de_programa() {
+        let dirs = KnownDirs::standard("Ana");
+        let is = |path: &str| dirs.in_program_files(path);
+        assert!([r"C:\Program Files\Uno", r"c:\program files (x86)\Dos\Tres", r"C:\Users\Ana\AppData\Local\Programs\Cuatro"].iter().all(|p| is(p)));
+        // Ni la propia carpeta ni la que solo se llama parecido.
+        assert!(![r"C:\Program Files", r"C:\Program Files (x86)", r"C:\Program Files Mios\Uno", r"C:\ProgramData\Uno", r"C:\Users\Ana\AppData\Local\Uno", r"C:\Users\Ana\AppData\Local\Programs"].iter().any(|p| is(p)));
+        // En un Windows de 32 bits no hay más que una: la otra no es todo el disco.
+        assert!(!KnownDirs { program_files_x86: String::new(), ..dirs }.in_program_files(r"C:\Uno"));
+    }
+
     /// Sin su disco, un enlace solo dice a dónde va con `read_link`, que no pone `\\?\`.
     #[test]
     fn a_donde_lleva_un_enlace_se_entiende_de_las_dos_formas() {

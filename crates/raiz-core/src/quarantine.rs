@@ -1534,7 +1534,7 @@ pub fn kept_on(p: &Platform, root: &str) -> Vec<(String, u64)> {
             let far = homes(p, &e.name, Some(&m)).into_iter().map(|d| (drive(&d), p.fs.dir_size(&d))).max_by_key(|(_, bytes)| *bytes);
             // El apunte no cuenta para saber de cuál es.
             let (most, bytes) = far.filter(|(_, bytes)| *bytes > own.saturating_sub(note)).unwrap_or_else(|| (drive(&e.path), own));
-            (most == here && bytes > 0).then_some((e.name, bytes))
+            (most == here).then_some((e.name, bytes))
         })
         .collect()
 }

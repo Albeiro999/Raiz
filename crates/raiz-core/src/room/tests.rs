@@ -210,12 +210,15 @@ fn lo_que_no_es_seguro_se_ofrece_por_quien_lo_dejo() {
     let of = |who: &str, l: Leftover| Leftover { owner: Some(who.into()), ..l };
     pc.gone.items = vec![left(1, r"C:\Juegos\A", 5, Confidence::Medium), of("Be", left(2, r"C:\Juegos\B", 20, Confidence::Medium)), of("Be", left(3, r"C:\ProgramData\B", 1, Confidence::Medium)), setup];
     pc.gone.items.push(Leftover { size: 20 << 20, ..left(4, r"C:\Juegos\Poco", 0, Confidence::Medium) });
+    // Un instalador no se va con las sobras aunque sea seguro lo que es.
+    let sure = Leftover { id: 10, size: 0, confidence: Confidence::High, ..pc.gone.items[3].clone() };
+    pc.gone.items.push(sure);
     let room = pc.room(&ground());
     let maybe: Vec<_> = list(&room).into_iter().filter(|(t, ..)| matches!(t, Thing::Maybe(_) | Thing::Setups)).collect();
     assert_eq!(maybe, [(Thing::Maybe(id("Be")), 0, 21), (Thing::Maybe(id("A")), 0, 5), (Thing::Setups, 0, 2)]);
     assert!(!room.offers().iter().any(|o| o.is_easy() && matches!(o.thing, Thing::Maybe(_) | Thing::Setups)));
     let takes = |t: &Thing| pc.gone.items.iter().filter(|i| takes(t, i, r"C:\", true)).map(|i| i.id).collect::<Vec<_>>();
-    assert_eq!((takes(&Thing::Maybe(id("Be"))), takes(&Thing::Setups), takes(&Thing::Gone)), (vec![2, 3], vec![9], vec![]));
+    assert_eq!((takes(&Thing::Maybe(id("Be"))), takes(&Thing::Setups), takes(&Thing::Gone)), (vec![2, 3], vec![9, 10], vec![]));
 }
 
 #[test]
@@ -297,14 +300,15 @@ fn se_marca_lo_justo() {
 fn una_miga_no_se_quita_si_se_llega_sin_ella() {
     let mut pc = pc();
     pc.programs.push(Program { id: id("miga"), name: id("miga"), ..Default::default() });
-    pc.stats.insert(id("miga"), pc.stats["olvidado"].clone());
+    // Lleva tanto sin abrirse que va antes que el otro, que ocupa ocho veces más.
+    pc.stats.insert(id("miga"), ProgramStats { last_used: Some(Utc::now() - Duration::days(4000)), ..Default::default() });
     let mut g = ground();
     // Un giga de los dos pequeños que había entre los programas.
     g.strata[1].stones.push(stone("Miga", r"C:\Program Files\Miga", 1, app("miga")));
     let mut room = pc.room(&g);
     let miga = |room: &Room| ticked(room).contains(&Thing::Idle(id("miga")));
     // Sin ella se llega a 111.
-    assert!(room.choose(100 * GB) && !miga(&room));
+    assert!([100, 104, 111].iter().all(|n| room.choose(n * GB) && !miga(&room)));
     assert!(room.choose(112 * GB) && miga(&room), "con ella se llega");
     assert!(!room.choose(113 * GB) && miga(&room), "pedir más no da menos");
     // Si lo que falta es poco, también cuenta.
@@ -326,7 +330,7 @@ fn elegir_con_listas_al_azar() {
         let mut room = Room { ground: ground(), offers, patches, owners: BTreeMap::new(), kept: Vec::new() };
         let need = dice.roll(total * 2 + 2);
         assert_eq!(room.choose(need), total >= need, "{round}");
-        assert!(room.ticked().all(Offer::is_easy));
+        assert!(room.ticked().all(|o| o.is_easy() && o.now > 0));
         if total < need {
             assert_eq!(room.gain().0, total, "{round}: si no se llega, todo");
         } else {
@@ -387,6 +391,7 @@ fn se_ve_como_quedara_antes_de_hacerlo() {
     assert_eq!(of(&after, Layer::Yours), Some(100), "lo del usuario sigue entero");
     assert_eq!((of(&after, Layer::Programs), of(&after, Layer::Games), of(&after, Layer::Trash)), (Some(2), None, Some(2)));
     assert_eq!(of(&after, Layer::Kept), Some(18), "se vacía y entra lo que se quita después");
+    assert_eq!(stones(&after).find(|(_, s)| s.what == What::Kept).unwrap().1.bytes, 18 * GB);
     assert_eq!((of(&after, Layer::Data), of(&after, Layer::Windows)), (None, Some(203)), "la caché no estaba a la vista: era de lo pequeño");
     let programs: Vec<_> = stones(&after).filter(|(_, s)| matches!(s.what, What::Program(_))).collect();
     assert!(programs.is_empty(), "{programs:?}");
@@ -425,6 +430,24 @@ fn lo_que_esta_dentro_de_otra_cosa_cuenta_una_vez() {
     assert_eq!(share(&room, &usado), (10, 0));
     // Y para llegar a algo no se cuenta con lo que ya se ha ido.
     assert!(room.goals().iter().all(|goal| *goal <= 20 * GB + (29 + 10 + 8 + 9 + 4 + 90 + 10) * GB));
+}
+
+/// Una sobra puede estar dentro de otra del mismo grupo: se va con ella, y lo que ocupa ya está contado.
+#[test]
+fn una_sobra_dentro_de_otra_no_suma() {
+    let mut pc = pc();
+    pc.gone.items.push(left(3, r"C:\ProgramData\Viejo\datos", 5, Confidence::High));
+    let mut room = pc.room(&ground());
+    for on in [vec![], vec![Thing::Gone]] {
+        tick(&mut room, &on);
+        let gone = room.offers().iter().position(|o| o.thing == Thing::Gone).unwrap();
+        assert_eq!((room.offers()[gone].later, room.shares()[gone]), (12 * GB, (0, 12 * GB)), "{on:?}");
+    }
+    // Y al ordenar tampoco: el que más ocupa va primero.
+    let of = |who: &str, l: Leftover| Leftover { owner: Some(who.into()), ..l };
+    pc.gone.items = vec![of("Dos veces", left(1, r"C:\Juegos\A", 6, Confidence::Medium)), of("Dos veces", left(2, r"C:\Juegos\A\b", 5, Confidence::Medium)), of("Una", left(3, r"C:\Juegos\C", 8, Confidence::Medium))];
+    let maybe: Vec<_> = list(&pc.room(&ground())).into_iter().filter(|(t, ..)| matches!(t, Thing::Maybe(_))).collect();
+    assert_eq!(maybe, [(Thing::Maybe(id("Una")), 0, 8), (Thing::Maybe(id("Dos veces")), 0, 6)]);
 }
 
 /// Un programa del que solo ocupa la caché no se ofrece: con quitar la caché basta.
@@ -527,6 +550,23 @@ fn las_cuentas_salen_con_cualquier_mezcla() {
     }
 }
 
+/// Si las cifras no cuadran (el disco ha cambiado, o hay algo que no se ha podido medir), el dibujo no se rompe.
+#[test]
+fn aunque_las_cifras_no_cuadren() {
+    // Una caché que no sale en el mapa, mayor que lo pequeño que hay en los datos: lo demás sale de Windows.
+    let mut room = Pc { junk: vec![group(JunkKind::AppCache, vec![item(r"C:\Sin mapa\Cache", 5)])], ..pc() }.room(&ground());
+    tick(&mut room, &[Thing::Caches]);
+    let after = room.preview();
+    square(&after);
+    assert_eq!((of(&after, Layer::Data), of(&after, Layer::Windows), after.drive.free), (Some(18), Some(199), 25 * GB));
+    // Se quita más de lo que hay ocupado.
+    let mut g = ground();
+    g.drive.free = 450 * GB;
+    let mut room = pc().room(&g);
+    room.offers.iter_mut().for_each(|o| o.ticked = true);
+    assert_eq!(room.preview().drive.free, 500 * GB);
+}
+
 /// De sus copias de las actualizaciones Windows solo dice cuánto ocupan: salen de lo suyo.
 #[test]
 fn las_copias_de_windows_salen_de_windows() {
@@ -552,6 +592,10 @@ fn de_quien_es_una_piedra() {
     let room = Pc { junk: vec![group(JunkKind::AppCache, vec![item(r"C:\ProgramData\Viejo", 12)])], ..pc() }.room(&g);
     let old = stones(&g).find(|(_, s)| s.name == "Viejo").unwrap().1;
     assert_eq!(room.whose(Layer::Data, old).map(|w| room.offers()[w.unwrap()].thing.clone()), Some(Thing::Caches));
+    let mut up = Pc { junk: vec![group(JunkKind::AppCache, vec![item(r"C:\ProgramData\Viejo", 12)])], ..pc() };
+    up.gone.items = vec![left(1, r"C:\ProgramData", 13, Confidence::High)];
+    let room = up.room(&g);
+    assert_eq!(room.whose(Layer::Data, old).map(|w| room.offers()[w.unwrap()].thing.clone()), Some(Thing::Caches), "aunque la otra esté más arriba");
     // Si lo único de paso está en otro sitio, marcarlo no se lleva nada de ella.
     let room = Pc { junk: vec![group(JunkKind::CrashReports, vec![item(r"C:\Windows\Minidump\a.dmp", 1)])], ..pc() }.room(&g);
     let temp = stones(&g).find(|(_, s)| s.name == "Temp").unwrap().1;
@@ -594,6 +638,9 @@ fn lo_que_deja_un_juego_no_se_promete() {
     // Si se queda todo no hay nada que ganar.
     pc.leaves[0].1 = 90;
     assert!(!pc.room(&g).offers().iter().any(|o| o.thing == Thing::Idle(id("juego"))));
+    // Se descuenta una vez, aunque tenga dos carpetas, y no de lo que guarda fuera.
+    let two = list(&Pc { leaves: vec![("dos", 3), ("olvidado", 5)], ..pc }.room(&g));
+    assert!([(Thing::Used(id("dos")), 7, 0), (Thing::Idle(id("olvidado")), 3, 6)].iter().all(|x| two.contains(x)), "{two:?}");
 }
 
 /// Una carpeta del mapa puede no tener más que lo que se limpia de ella: entonces se va con ello.
@@ -667,6 +714,7 @@ fn en_el_equipo_de_la_demostracion() {
         square(&g);
         let mut room = e.room(g.clone(), &known);
         assert!(!room.offers().is_empty(), "{}", drive.root);
+        assert_eq!(room.offers().iter().any(|o| o.thing == Thing::Bin), drive.root == r"C:\", "la papelera es la de ese disco");
         // Un programa sale de sus piedras, y ninguna de otro se toca: tampoco la de la tienda que lo tiene dentro.
         let others = |g: &Ground, id: &str| stones(g).filter(|(at, s)| g.strata[at.0].layer != Layer::Windows && s.what != What::Kept && s.what != What::Program(id.into())).map(|(_, s)| (s.path.clone(), s.bytes)).collect::<Vec<_>>();
         for i in 0..room.offers().len() {
@@ -676,8 +724,11 @@ fn en_el_equipo_de_la_demostracion() {
             let after = room.preview();
             assert_eq!(others(&after, &id), others(&g, &id), "{id}");
             // De lo que guarda fuera pueden quedar cosas del usuario, y en la carpeta de uno de Epic, lo que no puso Epic.
-            let mine = |g: &Ground| stones(g).filter(|(at, s)| room.whose(g.strata[at.0].layer, s) == Some(Ok(i))).map(|(at, _)| g.strata[at.0].layer).collect::<Vec<_>>();
-            assert!(!mine(&g).is_empty() && mine(&after).iter().all(|l| *l == Layer::Data || id.starts_with("epic:")), "{id}");
+            let mine = |g: &Ground| stones(g).filter(|(at, s)| room.whose(g.strata[at.0].layer, s) == Some(Ok(i))).map(|(at, s)| (g.strata[at.0].layer, s.bytes)).collect::<Vec<_>>();
+            assert!(!mine(&g).is_empty() && mine(&after).iter().all(|(l, _)| *l == Layer::Data || id.starts_with("epic:")), "{id}");
+            if let Some((_, left)) = [("epic:Orbita", 240 << 20), ("epic:Cobre", 0)].iter().find(|(epic, _)| *epic == id) {
+                assert_eq!(mine(&after).iter().filter(|(l, _)| *l != Layer::Data).map(|(_, bytes)| bytes).sum::<u64>(), *left, "{id}: su mod se queda");
+            }
         }
         for goal in room.goals() {
             let enough = room.choose(goal - g.drive.free);
@@ -720,6 +771,34 @@ fn lo_que_no_quitaria_varios_a_la_vez_no_se_ofrece() {
     // Es lo mismo que diría al ir a quitarlos.
     assert!(e.prepare(&programs[1]).yours.is_some());
     assert!(matches!(e.run_uninstaller(&programs[2], false, false, &AtomicBool::new(false)), Ok(UninstallOutcome::NoUninstaller)));
+}
+
+/// Se mira si hay cosas del usuario en la carpeta del programa, que se la lleva su desinstalador, esté en el disco que esté. En
+/// lo que guarda fuera no hace falta: eso lo quita Raíz después, y lo del usuario se queda.
+#[test]
+fn donde_se_mira_si_hay_cosas_del_usuario() {
+    let dirs = KnownDirs::standard("Ana");
+    let (fs, now) = (Arc::new(MemFs::new()), std::time::SystemTime::now());
+    let p = Platform { reg: Arc::new(MemRegistry::new()), fs: fs.clone(), sys: Arc::new(NullSystem::default()), env: Arc::new(dirs.env_map()), dirs, demo: true };
+    let home = |name: &str| format!(r"D:\{name}");
+    let data = |name: &str| format!(r"C:\Users\Ana\AppData\Roaming\{name}");
+    let programs = ["Sereno", "Lejano"].map(|name| {
+        fs.add_file(&format!(r"{}\{name}.exe", home(name)), 200 << 20, now).add_file(&format!(r"{}\unins000.exe", home(name)), 1000, now).add_file(&format!(r"{}\datos.bin", data(name)), 100 << 20, now);
+        Program { id: id(name), name: id(name), install_location: Some(home(name)), uninstall_string: Some(format!(r#""{}\unins000.exe""#, home(name))), ..Default::default() }
+    });
+    // Las partidas de uno están en lo que guarda fuera; las del otro, en su carpeta, que está en otro disco.
+    for dir in [data("Sereno"), home("Lejano")] {
+        fs.add_file(&format!(r"{dir}\saves\partida1.sav"), 1 << 20, now);
+    }
+    let e = Engine::new(p);
+    let room = |root: &str| {
+        let drive = Drive { root: root.into(), label: String::new(), total: 500 * GB, free: 20 * GB };
+        let g = e.ground(&drive, &programs, &AtomicBool::new(false), &|_| {}).unwrap();
+        let room = e.room(g.clone(), &Known { programs: &programs, junk: &[], gone: &ScanReport::default(), permanent: false });
+        stones(&g).filter_map(|(at, s)| Some((s.name.clone(), room.whose(g.strata[at.0].layer, s)?.err()))).collect::<BTreeMap<_, _>>()
+    };
+    assert_eq!(room(r"C:\"), [(id("Lejano"), Some(Why::Yours)), (id("Sereno"), Some(Why::Mixed))].into(), "del segundo no se ofrece lo de fuera, pero el programa sí");
+    assert_eq!(room(r"D:\"), [(id("Lejano"), Some(Why::Yours)), (id("Sereno"), None)].into());
 }
 
 /// Los que se instalan con Windows Installer muchas veces no dicen dónde están. Lo suyo en «Archivos de programa» lo quita su

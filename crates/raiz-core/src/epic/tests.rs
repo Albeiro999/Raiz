@@ -75,6 +75,12 @@ impl Pc {
     fn has(&self, path: &str) -> bool {
         self.fs.exists(path)
     }
+
+    /// Lo que se quedará en su carpeta al quitarlo.
+    fn stays(&self) -> u64 {
+        let p = Platform { reg: self.reg.clone(), fs: self.fs.clone(), sys: Arc::new(NullSystem::default()), env: Arc::default(), dirs: KnownDirs::standard("Ana"), demo: false };
+        plan(&p, self.prog().epic.as_ref().unwrap(), DIR).unwrap().stays(&p)
+    }
 }
 
 const DONE: UninstallOutcome = UninstallOutcome::Finished { exit_code: Some(0) };
@@ -158,9 +164,7 @@ fn quita_lo_que_puso_epic_y_nada_mas() {
     let prog = pc.prog();
     let anchors = pc.e.prepare(&prog);
     assert_eq!(anchors.yours, None);
-    let fs: Arc<dyn FileSystem> = pc.fs.clone();
-    let p = Platform { reg: pc.reg.clone(), fs, sys: Arc::new(NullSystem::default()), env: Arc::default(), dirs: KnownDirs::standard("Ana"), demo: false };
-    let stays = plan(&p, prog.epic.as_ref().unwrap(), DIR).unwrap().stays(&p);
+    let stays = pc.stays();
     assert_eq!(pc.quit().unwrap(), DONE);
     assert_eq!((stays, pc.fs.dir_size(DIR)), (45 + 64 + 10, stays), "se sabe antes");
     for gone in [r"NuclearThrone.exe", r"Saves\ejemplo.sav", r"Data\Música", r"Data\pak.bin", r"Data\dlc.bin", "Vacio", ".egstore"] {
@@ -298,9 +302,11 @@ fn no_pasa_por_enlaces() {
     pc.fs.remove_dir_all(&format!(r"{DIR}\Data")).unwrap();
     pc.file(r"C:\Fotos\pak.bin", 7000);
     pc.fs.add_link_to(&format!(r"{DIR}\Data"), r"C:\Fotos", pc.now);
-    pc.file(&format!(r"{DIR}\Data\pak.bin"), 7000);
+    pc.file(&format!(r"{DIR}\Data\pak.bin"), 7000).file(&format!(r"{DIR}\Data\mio.bin"), 5);
+    let stays = pc.stays();
     assert_eq!(pc.quit().unwrap(), DONE);
     assert!(pc.has(&format!(r"{DIR}\Data\pak.bin")) && pc.has(r"C:\Fotos\pak.bin"));
+    assert_eq!((stays, pc.fs.dir_size(DIR)), (45 + 64, stays), "lo que hay al otro lado no ocupa en su carpeta");
     // Tampoco si el enlace es la carpeta de las listas.
     let pc = Pc::game();
     pc.fs.remove_dir_all(&format!(r"{DIR}\.egstore")).unwrap();
