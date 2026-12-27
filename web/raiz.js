@@ -321,8 +321,27 @@
     hebras = raices(20260, sitio.width, alto - HONDO - 78);
     tope = Math.max(...hebras.map(h => (h.mayor.grupo === TUYO ? 0 : h.antes + h.largo))) + cielo + 90;
     if (fuera) d = tope;
+    separa();
     Object.assign(agarre.style, { left: `${montes[0] - medidas.planta * 0.42}px`, top: `${cielo - medidas.planta * 0.98}px`, width: `${medidas.planta * 0.84}px`, height: `${medidas.planta * 0.98 + HONDO}px` });
     dibuja();
+  };
+
+  // Dónde cuelga cada letrero: de la punta de su raíz, sin salirse de la página.
+  const punta = (li, sube) => {
+    const h = hebras.find(x => x.nivel === 0 && x.grupo === +li.dataset.raiz), [x, y] = h.sale(h.largo, sube), mitad = parseFloat(li.firstElementChild.style.width) / 2;
+    return { h, mitad, x: entre(medidas.pie + x, medidas.tope + mitad, medidas.w - 8 - mitad), y: cima(montes[0]) - AIRE + 2 + HONDO + y + 7 };
+  };
+
+  // Si dos letreros se tocan, el de más abajo cede.
+  const separa = () => {
+    const cajas = [];
+    for (const li of [...restos].sort((a, b) => punta(a, 0).y - punta(b, 0).y)) {
+      const { x, y, mitad } = punta(li, 0), alto = li.firstElementChild.offsetHeight, choca = z => cajas.find(o => Math.abs(o.x - x) < o.mitad + mitad + 5 && z < o.y + o.alto + 5 && o.y < z + alto + 5);
+      let z = y;
+      for (let o; (o = choca(z));) z = o.y + o.alto + 5;
+      cajas.push({ x, y: z, mitad, alto });
+      li.cede = z - y;
+    }
   };
 
   const dibuja = (temblor = 0) => {
@@ -335,9 +354,8 @@
     if (miga >= 0) migas(c, miga, t);
     c.restore();
     for (const li of restos) {
-      const h = hebras.find(x => x.nivel === 0 && x.grupo === +li.dataset.raiz), tuya = h.grupo === TUYO, sube = tuya ? 0 : d;
-      const [x, y] = h.sale(h.largo, sube), mitad = parseFloat(li.firstElementChild.style.width) / 2;
-      li.style.transform = `translate(${(medidas.izq + entre(pie[0] + x, medidas.tope + mitad, w - 8 - mitad)).toFixed(1)}px,${(pie[1] - cielo + HONDO + y + 7).toFixed(1)}px) translateX(-50%)`;
+      const sube = +li.dataset.raiz === TUYO ? 0 : d, { h, x, y } = punta(li, sube);
+      li.style.transform = `translate(${(medidas.izq + x).toFixed(1)}px,${(y + li.cede).toFixed(1)}px) translateX(-50%)`;
       li.style.opacity = suave((crece - 0.62) / 0.2) * (1 - suave(sube / (h.largo * 0.75)));
     }
   };
@@ -444,7 +462,12 @@
       e.preventDefault(); elige(pestañas[otra], true);
     });
   });
-  if (pestañas.length) { uno('.dentro').classList.add('viva'); elige(pestañas[0]); }
+  if (pestañas.length) {
+    uno('.dentro').classList.add('viva'); elige(pestañas[0]);
+    // Quien se acerca a las pestañas va a querer ver las demás: que ya estén cargadas.
+    const trae = () => { for (const i of todos('.foto img')) i.loading = 'eager'; };
+    for (const cuando of ['pointerenter', 'focusin']) pestañas[0].parentElement.addEventListener(cuando, trae, { once: true });
+  }
   // Al pulsar una captura se abre entera, en el mismo tema que se está viendo.
   const fotos = () => { for (const a of todos('.foto')) a.href = a.href.replace(/-(light|dark)\.webp$/, oscuro.matches ? '-dark.webp' : '-light.webp'); };
   fotos(); oscuro.addEventListener('change', fotos);
