@@ -278,6 +278,10 @@ impl RaizApp {
             facts = format!("{} · ", fmt_size(self.lang, b));
         }
         ui.label(RichText::new(facts + used).font(theme::body(13.5)).color(p.text));
+        if let Some((own, data)) = self.inv.parts(prog) {
+            let text = self.lang.fill("{} el programa · {} lo que guarda", "{} the program · {} what it stores", &[&fmt_size(self.lang, own), &fmt_size(self.lang, data)]);
+            ui.label(RichText::new(text).font(theme::body(13.5)).color(p.dim));
+        }
         if prog.is_broken {
             ui.label(RichText::new(self.lang.pick("Su desinstalador ya no existe.", "Its uninstaller is gone.")).font(theme::body(13.5)).color(p.warn));
         }
@@ -296,9 +300,8 @@ impl RaizApp {
                 lang.count(real().count(), ("programa instalado", "programas instalados"), ("program installed", "programs installed"))
             };
             let idle = real().filter(|q| self.inv.idle(q)).count();
-            let (done, all) = self.inv.progress();
-            let sub = if self.inv.measuring && done < all {
-                lang.fill("Midiendo… {} de {}", "Measuring… {} of {}", &[&lang.number(done as u64), &lang.number(all as u64)])
+            let sub = if self.inv.measuring {
+                lang.fill("Midiendo… {}\u{a0}%", "Measuring… {}%", &[&self.inv.progress()])
             } else if idle > 0 {
                 let who = lang.count(idle, ("lleva", "llevan"), ("has not", "have not"));
                 lang.fill("{} más de {} meses sin abrirse, según Windows.", "{} been opened in more than {} months, according to Windows.", &[&who, &(IDLE_DAYS / 30)])
@@ -330,11 +333,23 @@ impl RaizApp {
         let of = kit::galley(&painter, lang.fill(" de {}", " of {}", &[&fmt_size(lang, d.total)]), theme::body(13.5), p.dim);
         let x0 = x1 - w;
         let fw = free.size().x;
-        kit::read(ui, Rect::from_min_size(pos2(x0, y), vec2(w, 22.0)), "disco", lang.fill("{} libres de {}", "{} free of {}", &[&fmt_size(lang, d.free), &fmt_size(lang, d.total)]));
         // Debajo del titular no sobra alto: la barra va al lado del texto, no debajo.
         let bar = if below { Rect::from_min_size(pos2(x0 + fw + of.size().x + 14.0, y + 7.0), vec2(120.0, 7.0)) } else { Rect::from_min_size(pos2(x0, y + 26.0), vec2(w, 7.0)) };
+        let all = Rect::from_min_size(pos2(x0, y), vec2(fw + of.size().x, 22.0)).union(bar);
+        let resp = ui.interact(all.expand(5.0), egui::Id::unique("disco"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, lang.fill("{} libres de {}. Ver en qué se va tu disco", "{} free of {}. See what fills your disk", &[&fmt_size(lang, d.free), &fmt_size(lang, d.total)])));
+        let lit = if resp.hovered() || resp.has_focus() { p.text } else { p.dim };
         painter.galley(pos2(x0, y), free, p.text);
-        painter.galley(pos2(x0 + fw, y + 1.5), of, p.dim);
+        painter.galley_with_override_text_color(pos2(x0 + fw, y + 1.5), of, lit);
+        if !below {
+            painter.text(pos2(x1, y + 10.0), Align2::RIGHT_CENTER, icons::ARROW_RIGHT, theme::icon(15.0), lit);
+        }
+        if resp.has_focus() {
+            painter.rect_stroke(all.expand(5.0), 6, Stroke::new(2.0, p.info), StrokeKind::Outside);
+        }
+        if resp.on_hover_text(lang.pick("Ver en qué se va tu disco", "See what fills your disk")).clicked() {
+            *go = Some(Go::Page(Page::Disk));
+        }
         let used = 1.0 - d.free as f32 / d.total as f32;
         kit::bar(&painter, bar, used, p.border, if used > 0.9 { p.danger } else { p.accent });
         let (count, bytes) = self.kept();

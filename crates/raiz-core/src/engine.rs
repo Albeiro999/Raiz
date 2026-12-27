@@ -350,6 +350,11 @@ impl Engine {
         out
     }
 
+    /// Los programas que no estaban la última vez que se abrió Raíz, y qué día fue esa vez.
+    pub fn news(&self, _programs: &[Program]) -> HashMap<String, chrono::DateTime<Utc>> {
+        HashMap::new()
+    }
+
     /// Los discos fijos del equipo, con el de Windows el primero.
     pub fn drives(&self) -> Vec<Drive> {
         self.p.sys.drives()

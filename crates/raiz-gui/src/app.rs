@@ -38,6 +38,7 @@ pub const IDLE_DAYS: i64 = 180;
 pub enum Page {
     Home,
     Programs,
+    Disk,
     Cleanup,
     Startup,
     History,
@@ -45,12 +46,13 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 6] = [Page::Home, Page::Programs, Page::Cleanup, Page::Startup, Page::History, Page::Settings];
+    pub const ALL: [Page; 7] = [Page::Home, Page::Programs, Page::Disk, Page::Cleanup, Page::Startup, Page::History, Page::Settings];
 
     fn icon(self) -> &'static str {
         match self {
             Page::Home => icons::PLANT,
             Page::Programs => icons::APP_WINDOW,
+            Page::Disk => icons::HARD_DRIVES,
             Page::Cleanup => icons::BROOM,
             Page::Startup => icons::POWER,
             Page::History => icons::CLOCK_COUNTER_CLOCKWISE,
@@ -62,6 +64,7 @@ impl Page {
         match self {
             Page::Home => lang.pick("Inicio", "Home"),
             Page::Programs => lang.pick("Programas", "Programs"),
+            Page::Disk => lang.pick("Disco", "Disk"),
             Page::Cleanup => lang.pick("Limpieza", "Clean-up"),
             Page::Startup => lang.pick("Arranque", "Startup"),
             Page::History => lang.pick("Historial", "History"),
@@ -78,9 +81,13 @@ pub struct Inventory {
     pub load: u64,
     pub programs: Vec<Program>,
     pub stats: HashMap<String, ProgramStats>,
+    /// Lo que guarda cada uno fuera de su carpeta, lo mayor primero.
+    pub data: HashMap<String, Vec<DataDir>>,
+    /// Los que no estaban la última vez que se abrió Raíz, y qué día fue esa vez.
+    pub news: HashMap<String, DateTime<Utc>>,
     pub icons: HashMap<String, TextureHandle>,
-    /// Programas medidos en esta carga.
-    pub measured: HashSet<String>,
+    /// Lo que se lleva medido en esta carga: cada programa, su carpeta y lo que guarda fuera.
+    pub steps: usize,
     /// Los que se midieron alguna vez: su tamaño no es solo lo que declara su instalador.
     pub sized: HashSet<String>,
     /// En esta carga ya llegaron también las aplicaciones de la Store.
@@ -103,9 +110,15 @@ impl Inventory {
         self.programs.iter().filter(|p| !p.is_runtime)
     }
 
-    /// Tamaño medido o, mientras se mide, el que declara su instalador.
+    /// Lo que ocupa con lo que guarda fuera de su carpeta o, mientras se mide, lo que declara su instalador.
     pub fn size(&self, p: &Program) -> Option<u64> {
-        self.stats.get(&p.id).map_or(p.estimated_size, |s| s.size_bytes)
+        self.stats.get(&p.id).map_or(p.estimated_size, ProgramStats::total)
+    }
+
+    /// (su carpeta, lo que guarda fuera), si guarda algo fuera y ya se sabe.
+    pub fn parts(&self, p: &Program) -> Option<(u64, u64)> {
+        let s = self.stats.get(&p.id)?;
+        Some((s.size_bytes.unwrap_or(0), s.data_bytes.filter(|b| *b > 0)?))
     }
 
     pub fn days(&self, p: &Program) -> Option<i64> {
@@ -126,9 +139,9 @@ impl Inventory {
         if p.is_broken { Vigor::Stump } else { Vigor::Days(self.days(p)) }
     }
 
-    /// (medidos, total) de la carga en marcha.
-    pub fn progress(&self) -> (usize, usize) {
-        (self.measured.len().min(self.programs.len()), self.programs.len())
+    /// Cuánto se lleva medido en la carga en marcha, de 0 a 100.
+    pub fn progress(&self) -> usize {
+        (self.steps * 50 / self.programs.len().max(1)).min(100)
     }
 }
 
@@ -300,7 +313,7 @@ impl RaizApp {
         self.inv.load = self.next_id();
         self.inv.measuring = true;
         self.inv.complete = false;
-        self.inv.measured.clear();
+        self.inv.steps = 0;
         worker::load_inventory(self.engine.clone(), self.tx.clone(), self.inv.load, self.settings.quarantine_days);
     }
 
@@ -464,15 +477,21 @@ impl RaizApp {
                 let mut st = *st;
                 // Al volver a mirar, el tamaño de antes vale hasta que llegue el nuevo.
                 if let Some(old) = self.inv.stats.get(&id).filter(|_| self.inv.sized.contains(&id)) {
-                    st.size_bytes = old.size_bytes;
+                    (st.size_bytes, st.data_bytes) = (old.size_bytes, old.data_bytes);
                 }
                 self.inv.stats.insert(id, st);
             }
             InvMsg::Size(id, size) => {
-                self.inv.measured.insert(id.clone());
+                self.inv.steps += 1;
                 self.inv.sized.insert(id.clone());
                 self.inv.stats.entry(id).or_default().size_bytes = size;
             }
+            InvMsg::Data(id, dirs) => {
+                self.inv.steps += 1;
+                self.inv.stats.entry(id.clone()).or_default().data_bytes = Some(worker::sum_bytes(dirs.iter().map(|d| d.bytes)));
+                self.inv.data.insert(id, dirs);
+            }
+            InvMsg::News(news) => self.inv.news = news,
             InvMsg::Icon(id, img) => {
                 if let Some(icon) = scaled_icon(ctx, &img) {
                     self.inv.icons.insert(id.clone(), ctx.load_texture(format!("icon:{id}"), icon, TextureOptions::LINEAR));
@@ -483,6 +502,7 @@ impl RaizApp {
                 self.inv.measuring = false;
                 let alive: HashSet<&str> = self.inv.programs.iter().map(|p| p.id.as_str()).collect();
                 self.inv.stats.retain(|id, _| alive.contains(id.as_str()));
+                self.inv.data.retain(|id, _| alive.contains(id.as_str()));
                 self.inv.sized.retain(|id| alive.contains(id.as_str()));
                 self.inv.icons.retain(|id, _| alive.contains(id.as_str()));
                 self.list.checked.retain(|id| alive.contains(id.as_str()));
@@ -635,7 +655,7 @@ impl RaizApp {
         if self.confirm.is_some() || self.wizard.is_some() || self.batch.is_some() {
             return;
         }
-        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6];
+        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7];
         for (key, page) in keys.into_iter().zip(Page::ALL) {
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) {
                 self.go(page);
@@ -1021,6 +1041,7 @@ impl RaizApp {
         use crate::views::wizard::Mode;
         match (view.as_str(), pick) {
             ("cleanup" | "orphans", _) => self.page = Page::Cleanup,
+            ("disk", _) => self.page = Page::Disk,
             ("startup", _) => self.page = Page::Startup,
             ("history", _) => {
                 // Con algo guardado, para que se vea cómo se devuelve.
@@ -1103,6 +1124,7 @@ impl eframe::App for RaizApp {
             CentralPanel::default().frame(Frame::new().fill(Palette::of(ui).bg)).show(ui, |ui| match self.page {
                 Page::Home => self.ui_home(ui),
                 Page::Programs => self.ui_programs(ui),
+                Page::Disk => self.ui_disk(ui),
                 Page::Cleanup => self.ui_cleanup(ui),
                 Page::Startup => self.ui_startup(ui),
                 Page::History => self.ui_history(ui),

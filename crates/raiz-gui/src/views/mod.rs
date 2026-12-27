@@ -2,6 +2,7 @@
 
 pub mod batch;
 pub mod cleanup;
+pub mod disk;
 #[cfg(debug_assertions)]
 pub mod gallery;
 pub mod history;

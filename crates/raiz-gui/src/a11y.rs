@@ -167,7 +167,7 @@ impl Ui {
 
 /// Todas las pantallas, con las del asistente.
 fn every_screen() -> Vec<(&'static str, Ui)> {
-    let mut v: Vec<(&str, Ui)> = Page::ALL.iter().zip(["Inicio", "Programas", "Limpieza", "Arranque", "Historial vacío", "Ajustes"]).map(|(p, n)| (n, Ui::new(*p))).collect();
+    let mut v: Vec<(&str, Ui)> = Page::ALL.iter().zip(["Inicio", "Programas", "Disco", "Limpieza", "Arranque", "Historial vacío", "Ajustes"]).map(|(p, n)| (n, Ui::new(*p))).collect();
     for (shot, ready) in [("history", "Devolver "), ("wizard-prepare", "1. "), ("wizard", "Quitar "), ("wizard-look", "Cerrar"), ("wizard-done", "Listo")] {
         let mut ui = Ui::open(Page::Home, Some(shot));
         ui.wait_for(ready);

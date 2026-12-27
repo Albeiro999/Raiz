@@ -363,12 +363,11 @@ impl RaizApp {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 kit::title(ui, lang.pick("Programas", "Programs"), 27.0);
-                let (done, all) = self.inv.progress();
                 let bytes = worker::sum_bytes(self.inv.real().filter_map(|q| self.inv.size(q)));
                 let sub = if !self.inv.loaded {
                     lang.pick("Mirando qué hay instalado…", "Looking at what is installed…").to_string()
-                } else if self.inv.measuring && done < all {
-                    lang.fill("Midiendo… {} de {}", "Measuring… {} of {}", &[&done, &all])
+                } else if self.inv.measuring {
+                    lang.fill("Midiendo… {}\u{a0}%", "Measuring… {}%", &[&self.inv.progress()])
                 } else {
                     lang.fill("{} · {}", "{} · {}", &[&lang.count(self.inv.real().count(), ("programa", "programas"), ("program", "programs")), &fmt_size(lang, bytes)])
                 };

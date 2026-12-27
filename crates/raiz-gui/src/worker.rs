@@ -3,12 +3,14 @@
 //!
 //! Ningún pánico deja a la interfaz esperando: cada trabajo manda siempre un mensaje final.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use raiz_core::Engine;
 use raiz_core::cleanup::{CleanOutcome, JunkGroup, JunkKind};
 use raiz_core::engine::ExecuteOptions;
@@ -75,10 +77,14 @@ pub enum Msg {
 pub enum InvMsg {
     Programs(Vec<Program>),
     Store(Vec<Program>),
+    /// Los que no estaban la última vez que se abrió Raíz, y qué día fue esa vez.
+    News(HashMap<String, DateTime<Utc>>),
     /// Uso y actividad. El tamaño que trae es el que declara su instalador.
     Stats(String, Box<ProgramStats>),
-    /// Lo que ocupa de verdad.
+    /// Lo que ocupa de verdad su carpeta.
     Size(String, Option<u64>),
+    /// Lo que guarda fuera de ella.
+    Data(String, Vec<DataDir>),
     Icon(String, IconImage),
     /// Ya se midió todo.
     Done,
@@ -232,16 +238,18 @@ pub fn load_inventory(engine: Engine, tx: Tx, generation: u64, days: u32) {
         // misma cola: un programa enorme no las hace esperar.
         let (know, known) = channel::<Arc<(Vec<ProcessInfo>, UsageIndex)>>();
         let (queue, waiting) = channel::<(Program, Arc<Vec<Program>>)>();
-        thread::scope(|s| {
+        let all = thread::scope(|s| {
             let (engine, send, progs, later) = (&engine, &send, &progs, queue.clone());
-            s.spawn(move || {
+            let store = s.spawn(move || {
                 let list = catch(|| engine.store_programs()).unwrap_or_default();
                 send(InvMsg::Store(list.clone()));
                 let all: Vec<Program> = progs.iter().chain(&list).cloned().collect();
+                send(InvMsg::News(catch(|| engine.news(&all)).unwrap_or_default()));
                 if let Ok(k) = known.recv() {
                     glance(engine, send, &list, &all, &k.0, &k.1);
                 }
-                weigh(&later, list, all);
+                weigh(&later, list, all.clone());
+                all
             });
             s.spawn(move || four_at_once(waiting, |(p, all)| send(InvMsg::Size(p.id.clone(), catch(|| engine.size(&p, &all)).unwrap_or(p.estimated_size)))));
             let k = Arc::new((catch(|| engine.processes()).unwrap_or_default(), catch(|| engine.usage_index()).unwrap_or_default()));
@@ -249,7 +257,13 @@ pub fn load_inventory(engine: Engine, tx: Tx, generation: u64, days: u32) {
             glance(engine, send, progs, progs, &k.0, &k.1);
             weigh(&queue, progs.clone(), progs.clone());
             drop(queue);
+            store.join().unwrap_or_else(|_| progs.clone())
         });
+        // Lo que guardan fuera va al final: de quién es cada carpeta solo se sabe con la lista entera.
+        let (queue, waiting) = channel();
+        weigh(&queue, all.clone(), all);
+        drop(queue);
+        four_at_once(waiting, |(p, all)| send(InvMsg::Data(p.id.clone(), catch(|| engine.data(&p, &all)).unwrap_or_default())));
         send(InvMsg::Done);
     });
 }
@@ -732,7 +746,7 @@ mod tests {
         let engine = Engine::demo();
         let (tx, rx) = channel();
         load_inventory(engine.clone(), Tx::new(tx, egui::Context::default()), 7, 7);
-        let (mut progs, mut store, mut stats, mut sizes) = (Vec::new(), Vec::new(), std::collections::HashMap::new(), std::collections::HashMap::new());
+        let (mut progs, mut store, mut stats, mut sizes, mut data) = (Vec::new(), Vec::new(), HashMap::new(), HashMap::new(), HashMap::new());
         loop {
             match rx.recv_timeout(Duration::from_secs(60)).expect("no termina de mirar") {
                 Msg::Inventory(7, InvMsg::Programs(v)) => progs = v,
@@ -743,6 +757,10 @@ mod tests {
                     assert!(store.iter().any(|p| p.id == id) || progs.iter().all(|p| stats.contains_key(&p.id)), "se pone a medir sin saber aún el uso de todos");
                     assert!(sizes.insert(id, size).is_none());
                 }
+                Msg::Inventory(7, InvMsg::Data(id, dirs)) => {
+                    assert_eq!(sizes.len(), progs.len() + store.len(), "lo de fuera, cuando ya están todos");
+                    assert!(data.insert(id, sum_bytes(dirs.iter().map(|d| d.bytes))).is_none());
+                }
                 Msg::Inventory(7, InvMsg::Done) => break,
                 _ => {}
             }
@@ -752,10 +770,10 @@ mod tests {
         let (procs, usage) = (engine.processes(), engine.usage_index());
         for p in &all {
             let full = engine.stats(p, &all, &procs, &usage);
-            assert_eq!(sizes[&p.id], full.size_bytes, "{}", p.name);
+            assert_eq!((sizes[&p.id], Some(data[&p.id])), (full.size_bytes, full.data_bytes), "{}", p.name);
             assert_eq!((stats[&p.id].last_used.is_some(), stats[&p.id].autostart), (full.last_used.is_some(), full.autostart), "{}", p.name);
         }
-        assert_eq!((stats.len(), sizes.len()), (all.len(), all.len()));
+        assert_eq!((stats.len(), sizes.len(), data.len()), (all.len(), all.len(), all.len()));
     }
 
     /// Un archivo de una app de la Store solo se reconoce cuando ya están en la lista.
