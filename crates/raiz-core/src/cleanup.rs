@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 
 use crate::model::Hive;
 use crate::platform::{FileSystem, FsEntry, Platform, RegValue};
-use crate::{personal, safety, scan, startup, tasks, winpath};
+use crate::{personal, safety, scan, startup, steam, tasks, winpath};
 
 const DAY: Duration = Duration::from_secs(86_400);
 /// Entradas que se miran dentro de un elemento de Temp buscando documentos.
@@ -22,6 +22,8 @@ const MAX_DOCS: usize = 100_000;
 const MAX_CLEAN: usize = 2_000_000;
 const MAX_SETUP: usize = 20_000;
 const MAX_DEPTH: usize = 64;
+/// Menos que esto en copias de actualizaciones no merece una casilla.
+const MIN_DELIVERY: u64 = 50 << 20;
 
 const DOC_EXTS: &[&str] = &[
     "doc", "docx", "docm", "xls", "xlsx", "xlsm", "ppt", "pptx", "pptm", "odt", "ods", "odp", "rtf", "pdf", "psd", "ai", "dwg", "dxf", "sv$", "asd", "wbk",
@@ -47,27 +49,57 @@ const CHROMIUM: &[(&str, &str)] = &[
     ("Opera", r"Opera Software\Opera Stable"),
 ];
 
-/// Un programa de la lista cerrada: sus cachés (dentro de `Roaming` o de `Local`) y sus ejecutables.
+/// De dónde cuelgan las cachés de un programa.
+#[derive(Clone, Copy)]
+enum Base {
+    Roaming,
+    Local,
+    Profile,
+    ProgramData,
+}
+
+/// Un programa de la lista cerrada: sus cachés y sus ejecutables. Una caché acabada en `*` es
+/// cualquier carpeta de al lado cuyo nombre empiece así.
 struct App {
     name: &'static str,
-    local: bool,
+    base: Base,
     dirs: &'static [&'static str],
     exes: &'static [&'static str],
 }
 
 const APPS: &[App] = &[
-    App { name: "Discord", local: false, dirs: &[r"discord\Cache", r"discord\Code Cache", r"discord\GPUCache"], exes: &["discord.exe"] },
-    App { name: "Slack", local: false, dirs: &[r"Slack\Cache", r"Slack\Code Cache", r"Slack\GPUCache"], exes: &["slack.exe"] },
-    App { name: "Teams", local: false, dirs: &[r"Microsoft\Teams\Cache", r"Microsoft\Teams\Code Cache", r"Microsoft\Teams\GPUCache"], exes: &["teams.exe"] },
+    App { name: "Discord", base: Base::Roaming, dirs: &[r"discord\Cache", r"discord\Code Cache", r"discord\GPUCache"], exes: &["discord.exe"] },
+    App { name: "Slack", base: Base::Roaming, dirs: &[r"Slack\Cache", r"Slack\Code Cache", r"Slack\GPUCache"], exes: &["slack.exe"] },
+    App { name: "Teams", base: Base::Roaming, dirs: &[r"Microsoft\Teams\Cache", r"Microsoft\Teams\Code Cache", r"Microsoft\Teams\GPUCache"], exes: &["teams.exe"] },
     App {
         name: "VS Code",
-        local: false,
+        base: Base::Roaming,
         dirs: &[r"Code\Cache", r"Code\Code Cache", r"Code\GPUCache", r"Code\CachedData", r"Code\CachedExtensionVSIXs"],
         exes: &["code.exe"],
     },
-    App { name: "Steam", local: true, dirs: &[r"Steam\htmlcache"], exes: &["steam.exe", "steamwebhelper.exe"] },
-    App { name: "npm", local: true, dirs: &["npm-cache"], exes: &["node.exe", "npm.exe"] },
-    App { name: "pip", local: true, dirs: &[r"pip\Cache"], exes: &["pip.exe", "python.exe", "pythonw.exe"] },
+    App { name: "Steam", base: Base::Local, dirs: &[r"Steam\htmlcache"], exes: &["steam.exe", "steamwebhelper.exe"] },
+    App { name: "npm", base: Base::Local, dirs: &["npm-cache"], exes: &["node.exe", "npm.exe"] },
+    App { name: "pip", base: Base::Local, dirs: &[r"pip\Cache"], exes: &["pip.exe", "python.exe", "pythonw.exe"] },
+    App { name: "Epic Games", base: Base::Local, dirs: &[r"EpicGamesLauncher\Saved\webcache*"], exes: &["epicgameslauncher.exe", "epicwebhelper.exe"] },
+    App { name: "EA app", base: Base::Local, dirs: &[r"EADesktop\cache"], exes: &["eadesktop.exe"] },
+    // Sin `BrowserCaches`: ahí va también la sesión iniciada.
+    App { name: "Battle.net", base: Base::Local, dirs: &[r"Battle.net\Cache", r"Blizzard Entertainment\Battle.net\Cache"], exes: &["battle.net.exe"] },
+    App {
+        name: "GOG Galaxy",
+        base: Base::ProgramData,
+        dirs: &[r"GOG.com\Galaxy\webcache\common\Cache", r"GOG.com\Galaxy\webcache\common\Code Cache", r"GOG.com\Galaxy\webcache\common\GPUCache"],
+        exes: &["galaxyclient.exe"],
+    },
+    // Sin `.nuget\packages`: lo que vino de una carpeta propia no se vuelve a descargar.
+    App { name: "NuGet", base: Base::Local, dirs: &[r"NuGet\v3-cache"], exes: &["nuget.exe", "dotnet.exe", "msbuild.exe", "devenv.exe"] },
+    App { name: "Cargo", base: Base::Profile, dirs: &[r".cargo\registry\cache", r".cargo\registry\src"], exes: &["cargo.exe", "rustc.exe", "rust-analyzer.exe"] },
+    App { name: "Gradle", base: Base::Profile, dirs: &[r".gradle\caches"], exes: &["java.exe", "javaw.exe", "studio64.exe", "idea64.exe"] },
+    App {
+        name: "Adobe",
+        base: Base::Roaming,
+        dirs: &[r"Adobe\Common\Media Cache", r"Adobe\Common\Media Cache Files"],
+        exes: &["adobe premiere pro.exe", "afterfx.exe", "adobe media encoder.exe", "adobe audition.exe"],
+    },
 ];
 
 /// Dentro de `Local` (con `NVIDIA\PerDriverVersion\DXCache` aparte, que cuelga de `LocalLow`).
@@ -81,7 +113,7 @@ const RUN_ONCE: [(Hive, &str); 3] = [
     (Hive::LocalMachine, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce"),
 ];
 
-const KINDS: [JunkKind; 9] = [
+const KINDS: [JunkKind; 12] = [
     JunkKind::UserTemp,
     JunkKind::WindowsTemp,
     JunkKind::TempDocuments,
@@ -90,6 +122,9 @@ const KINDS: [JunkKind; 9] = [
     JunkKind::BrowserCache,
     JunkKind::AppCache,
     JunkKind::GpuCache,
+    JunkKind::SteamShaders,
+    JunkKind::SteamDownloads,
+    JunkKind::DeliveryCache,
     JunkKind::RecycleBin,
 ];
 
@@ -112,6 +147,12 @@ pub enum JunkKind {
     AppCache,
     /// Sombreadores compilados de la tarjeta gráfica.
     GpuCache,
+    /// Sombreadores que Steam guarda de cada juego.
+    SteamShaders,
+    /// Lo que Steam dejó a medias sin tener nada pendiente.
+    SteamDownloads,
+    /// Actualizaciones que Windows guarda para otros equipos (Optimización de distribución).
+    DeliveryCache,
     /// Papelera de reciclaje.
     RecycleBin,
 }
@@ -162,6 +203,10 @@ enum Take {
     Folders,
     /// Carpetas con un instalador dentro.
     Setup,
+    /// Carpetas con nombre de solo cifras: un juego de Steam.
+    Numbered,
+    /// Las descargas de NVIDIA, menos `config` y `status.json`, con los que lleva la cuenta.
+    Nvidia,
     /// El propio sitio es el elemento y es una carpeta de caché: se vacía por dentro.
     This,
     /// El propio sitio es el elemento y es un archivo (`MEMORY.DMP`).
@@ -470,21 +515,39 @@ impl<'a> Ctx<'a> {
             }
             JunkKind::DriverSetups => {
                 v.extend(["NVIDIA", "AMD", "Intel"].iter().map(|n| (winpath::join(&d.system_drive, n), Take::Setup)));
+                v.push((winpath::join(&d.program_data, r"NVIDIA Corporation\Downloader"), Take::Nvidia));
             }
             JunkKind::BrowserCache => {
                 v.extend(app.into_iter().flat_map(|a| self.browser_dirs(a)).map(|c| (c, Take::This)));
             }
             JunkKind::AppCache => {
                 if let Some(a) = APPS.iter().find(|a| app == Some(a.name)) {
-                    let base = if a.local { lad } else { &d.app_data };
-                    v.extend(a.dirs.iter().map(|s| (winpath::join(base, s), Take::This)));
+                    let base = match a.base {
+                        Base::Roaming => &d.app_data,
+                        Base::Local => lad,
+                        Base::Profile => &d.user_profile,
+                        Base::ProgramData => &d.program_data,
+                    };
+                    v.extend(a.dirs.iter().flat_map(|s| self.matching(&winpath::join(base, s))).map(|c| (c, Take::This)));
                 }
             }
             JunkKind::GpuCache => {
                 v.extend(GPU_CACHES.iter().map(|s| (winpath::join(lad, s), Take::Any)));
                 v.push((winpath::join(&d.local_low, r"NVIDIA\PerDriverVersion\DXCache"), Take::Any));
             }
-            JunkKind::TempDocuments | JunkKind::RecycleBin => {}
+            JunkKind::SteamShaders => {
+                for l in steam::find(self.p).iter().flat_map(|s| &s.libraries) {
+                    v.push((winpath::join(&l.apps(), "shadercache"), Take::Numbered));
+                }
+            }
+            JunkKind::SteamDownloads => {
+                // Con una biblioteca sin leer o un juego pendiente, algo de esto puede hacerle falta.
+                let idle = |s: &steam::Steam| s.whole && s.libraries.iter().all(|l| l.games.iter().all(|g| g.ready));
+                for l in steam::find(self.p).filter(idle).iter().flat_map(|s| &s.libraries) {
+                    v.extend(["downloading", "temp", r"workshop\downloads", r"workshop\temp"].iter().map(|n| (winpath::join(&l.apps(), n), Take::Any)));
+                }
+            }
+            JunkKind::TempDocuments | JunkKind::DeliveryCache | JunkKind::RecycleBin => {}
         }
         v.into_iter()
             .filter_map(|(dir, take)| {
@@ -492,6 +555,14 @@ impl<'a> Ctx<'a> {
                 (e.is_dir != (take == Take::File)).then_some(Site { dir: winpath::clean(&dir), take })
             })
             .collect()
+    }
+
+    /// Las carpetas que nombra una caché: ella misma, o las de al lado si acaba en `*`.
+    fn matching(&self, path: &str) -> Vec<String> {
+        let Some(start) = path.strip_suffix('*') else { return vec![path.to_string()] };
+        let Some(up) = winpath::parent(start).filter(|u| self.real(u).is_some()) else { return Vec::new() };
+        let start = winpath::file_name(start).to_lowercase();
+        self.p.fs.list_dir(&up).into_iter().filter(|e| e.name.to_lowercase().starts_with(&start)).map(|e| e.path).collect()
     }
 
     /// ¿Este hijo es de los que se toman del sitio?
@@ -506,6 +577,8 @@ impl<'a> Ctx<'a> {
             Take::Ext(x) => !e.is_dir && ext_in(&e.name, x),
             Take::Folders => e.is_dir,
             Take::Setup => e.is_dir && self.has_setup(&e.path),
+            Take::Numbered => e.is_dir && !e.name.is_empty() && e.name.bytes().all(|b| b.is_ascii_digit()),
+            Take::Nvidia => !e.name.eq_ignore_ascii_case("config") && !e.name.eq_ignore_ascii_case("status.json"),
         }
     }
 
@@ -598,9 +671,10 @@ impl<'a> Ctx<'a> {
         let exes: &[&str] = match kind {
             JunkKind::BrowserCache => BROWSERS.iter().find(|b| app == Some(b.0)).map(|b| std::slice::from_ref(&b.1))?,
             JunkKind::AppCache => APPS.iter().find(|a| app == Some(a.name)).map(|a| a.exes)?,
+            JunkKind::SteamShaders | JunkKind::SteamDownloads => &["steam.exe"],
             _ => return None,
         };
-        exes.iter().any(|x| self.names.iter().any(|n| n == x)).then(|| app.unwrap_or_default().to_string())
+        exes.iter().any(|x| self.names.iter().any(|n| n == x)).then(|| app.unwrap_or("Steam").to_string())
     }
 
     // ------------------------------------------------------------ Buscar
@@ -634,8 +708,8 @@ impl<'a> Ctx<'a> {
                 }
                 let Some(t) = self.vet(kind, &e) else { continue };
                 let size = if e.is_dir { self.p.fs.dir_size(&e.path) } else { e.size };
-                // Una caché vacía no libera nada.
-                if size == 0 && matches!(kind, JunkKind::BrowserCache | JunkKind::AppCache) {
+                // Lo vacío no libera nada.
+                if size == 0 && matches!(kind, JunkKind::BrowserCache | JunkKind::AppCache | JunkKind::SteamShaders | JunkKind::SteamDownloads) {
                     continue;
                 }
                 out.push(item(&e, size, t));
@@ -666,7 +740,8 @@ impl<'a> Ctx<'a> {
                     out.extend(group(kind, Some(a.name), self.collect(kind, Some(a.name)), false, self.busy(kind, Some(a.name))));
                 }
             }
-            JunkKind::TempDocuments | JunkKind::RecycleBin => {}
+            JunkKind::SteamShaders | JunkKind::SteamDownloads => out.extend(group(kind, None, self.collect(kind, None), false, self.busy(kind, None))),
+            JunkKind::TempDocuments | JunkKind::DeliveryCache | JunkKind::RecycleBin => {}
         }
         out
     }
@@ -724,6 +799,10 @@ pub fn find(p: &Platform, progress: &dyn Fn(JunkKind)) -> Vec<JunkGroup> {
             if let Some(b) = p.sys.recycle_bin().filter(|b| b.items > 0 || b.bytes > 0) {
                 out.push(JunkGroup { kind, app: None, items: Vec::new(), bytes: b.bytes, selected: false, busy: None });
             }
+        } else if kind == JunkKind::DeliveryCache {
+            if let Some(bytes) = p.sys.delivery_cache().filter(|b| *b >= MIN_DELIVERY) {
+                out.push(JunkGroup { kind, app: None, items: Vec::new(), bytes, selected: true, busy: None });
+            }
         } else if let Some(cx) = &cx {
             out.extend(cx.groups(kind, &mut Vec::new()));
         }
@@ -745,6 +824,11 @@ pub fn clean(p: &Platform, groups: &[JunkGroup], cancel: &AtomicBool, progress: 
         }
         if g.kind == JunkKind::RecycleBin {
             empty_bin(p, &mut out);
+            progress(out.freed);
+            continue;
+        }
+        if g.kind == JunkKind::DeliveryCache {
+            empty_delivery(p, &mut out);
             progress(out.freed);
             continue;
         }
@@ -796,6 +880,17 @@ fn empty_bin(p: &Platform, out: &mut CleanOutcome) {
     }
 }
 
+fn empty_delivery(p: &Platform, out: &mut CleanOutcome) {
+    let Some(before) = p.sys.delivery_cache().filter(|b| *b > 0) else { return };
+    if p.sys.clear_delivery_cache().is_err() {
+        out.skipped += 1;
+    }
+    if let Some(freed) = p.sys.delivery_cache().map(|after| before.saturating_sub(after)).filter(|f| *f > 0) {
+        out.freed = out.freed.saturating_add(freed);
+        out.removed += 1;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -823,6 +918,8 @@ mod tests {
         /// No se puede saber si algo está en uso.
         blind: AtomicBool,
         short: Mutex<Vec<(String, String)>>,
+        /// Lo que Windows deja al vaciar las copias de actualizaciones: `None`, ya no se puede mirar.
+        left: Mutex<Option<u64>>,
     }
 
     impl System for Sys {
@@ -877,6 +974,14 @@ mod tests {
         }
         fn empty_recycle_bin(&self) -> io::Result<()> {
             *self.bin.lock().unwrap() = Some(RecycleBin::default());
+            Ok(())
+        }
+        fn delivery_cache(&self) -> Option<u64> {
+            self.inner.delivery_cache()
+        }
+        fn clear_delivery_cache(&self) -> io::Result<()> {
+            self.inner.clear_delivery_cache()?;
+            *self.inner.delivery.lock().unwrap() = *self.left.lock().unwrap();
             Ok(())
         }
         fn files_in_use(&self, files: &[String]) -> Option<bool> {
@@ -1343,6 +1448,199 @@ mod tests {
         assert_eq!(g.items[0].path, r"C:\Users\Ana\AppData\Local\D3DSCache\abc");
     }
 
+    const STEAM: &str = r"C:\Program Files (x86)\Steam";
+
+    /// Steam con dos bibliotecas (la suya y `D:\SteamLibrary`) y un juego al día en cada una.
+    fn steam_world() -> W {
+        let w = world();
+        w.reg.put(Hive::CurrentUser, r"Software\Valve\Steam", RegValue::sz("SteamPath", STEAM));
+        w.fs.add_file(&format!(r"{STEAM}\steam.exe"), 1, ago(400));
+        let vdf = r#""libraryfolders" { "1" { "path" "D:\\SteamLibrary" } }"#;
+        w.fs.add_file_bytes(&format!(r"{STEAM}\steamapps\libraryfolders.vdf"), vdf.as_bytes().to_vec(), ago(400));
+        acf(&w, STEAM, "10", "4");
+        acf(&w, r"D:\SteamLibrary", "20", "4");
+        w
+    }
+
+    fn acf(w: &W, lib: &str, id: &str, flags: &str) {
+        let text = format!(r#""AppState" {{ "appid" "{id}" "installdir" "j{id}" "StateFlags" "{flags}" }}"#);
+        w.fs.add_file_bytes(&format!(r"{lib}\steamapps\appmanifest_{id}.acf"), text.into_bytes(), ago(400));
+    }
+
+    fn sorted(g: &JunkGroup) -> Vec<&str> {
+        let mut v = paths(g);
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn sombreadores_de_steam_solo_los_numerados_de_sus_bibliotecas() {
+        let w = steam_world();
+        let (a, b) = (format!(r"{STEAM}\steamapps\shadercache"), r"D:\SteamLibrary\steamapps\shadercache");
+        w.fs.add_file(&format!(r"{a}\10\x"), 30, ago(0));
+        w.fs.add_file(&format!(r"{b}\20\x"), 20, ago(0));
+        w.fs.add_file(&format!(r"{a}\mio\x"), 9, ago(0));
+        w.fs.add_file(&format!(r"{a}\30"), 9, ago(0));
+        w.fs.add_dir(&format!(r"{a}\40"), ago(0));
+        w.fs.add_link(&format!(r"{a}\50"), ago(0));
+        w.fs.add_file(&format!(r"{a}\50\x"), 9, ago(0));
+        // Una biblioteca que Steam no tiene apuntada.
+        let other = r"E:\SteamLibrary\steamapps\shadercache\60";
+        w.fs.add_file(&format!(r"{other}\x"), 9, ago(0));
+        let gs = found(&w.p, JunkKind::SteamShaders);
+        assert_eq!(sorted(&gs[0]), [format!(r"{a}\10"), format!(r"{b}\20")]);
+        assert!(!gs[0].selected && gs[0].busy.is_none() && gs[0].bytes == 50);
+        let mut forged = gs[0].clone();
+        forged.selected = true;
+        forged.items = [other.to_string(), format!(r"{a}\mio"), format!(r"{a}\30"), format!(r"{a}\50"), a.clone()].map(|path| JunkItem { path, is_dir: true, size: 1, modified: None }).to_vec();
+        let out = clean_all(&w.p, &[forged]);
+        assert_eq!((out.removed, out.skipped), (0, 5));
+        // Con Steam abierto se enseña y no se toca, aunque se abra después de buscar.
+        let mut g = gs[0].clone();
+        g.selected = true;
+        w.sys.procs.lock().unwrap().push(proc("Steam.exe", &format!(r"{STEAM}\steam.exe")));
+        assert_eq!(found(&w.p, JunkKind::SteamShaders)[0].busy.as_deref(), Some("Steam"));
+        assert_eq!(clean_all(&w.p, std::slice::from_ref(&g)).removed, 0);
+        w.sys.procs.lock().unwrap().clear();
+        assert_eq!(clean_all(&w.p, &[g]).freed, 50);
+        assert!(w.fs.exists(&a) && !w.fs.exists(&format!(r"{a}\10")) && w.fs.exists(&format!(r"{other}\x")));
+    }
+
+    #[test]
+    fn descargas_de_steam_a_medias_solo_si_no_hay_nada_pendiente() {
+        let w = steam_world();
+        let a = format!(r"{STEAM}\steamapps");
+        let mut want = vec![format!(r"{a}\downloading\10"), format!(r"{a}\temp\resto.bin"), r"D:\SteamLibrary\steamapps\workshop\downloads\20".into(), r"D:\SteamLibrary\steamapps\workshop\temp\20".into()];
+        for d in &want {
+            let file = if d.ends_with(".bin") { d.clone() } else { format!(r"{d}\x") };
+            w.fs.add_file(&file, 5, ago(0));
+        }
+        w.fs.add_dir(&format!(r"{a}\downloading\99"), ago(0));
+        w.fs.add_file(&format!(r"{a}\workshop\content\10\mod"), 5, ago(0));
+        w.fs.add_file(r"E:\SteamLibrary\steamapps\downloading\1\x", 5, ago(0));
+        let gs = found(&w.p, JunkKind::SteamDownloads);
+        want.sort();
+        assert_eq!(sorted(&gs[0]), want);
+        assert!(!gs[0].selected && gs[0].busy.is_none());
+        let mut g = gs[0].clone();
+        g.selected = true;
+        let nothing = |why: &str| {
+            assert!(found(&w.p, JunkKind::SteamDownloads).is_empty(), "{why}");
+            assert_eq!(clean_all(&w.p, std::slice::from_ref(&g)).removed, 0, "{why}");
+        };
+        w.sys.procs.lock().unwrap().push(proc("steam.exe", &format!(r"{STEAM}\steam.exe")));
+        assert_eq!(found(&w.p, JunkKind::SteamDownloads)[0].busy.as_deref(), Some("Steam"));
+        assert_eq!(clean_all(&w.p, std::slice::from_ref(&g)).removed, 0);
+        w.sys.procs.lock().unwrap().clear();
+        acf(&w, r"D:\SteamLibrary", "21", "1026");
+        nothing("un juego pendiente en la otra biblioteca");
+        acf(&w, r"D:\SteamLibrary", "21", "4");
+        w.fs.add_file_bytes(&format!(r"{a}\appmanifest_11.acf"), b"\"AppState\" {".to_vec(), ago(0));
+        nothing("un apunte que no se entiende");
+        w.fs.remove_file(&format!(r"{a}\appmanifest_11.acf")).unwrap();
+        assert_eq!(clean_all(&w.p, &[g]).freed, 20);
+        assert!(w.fs.exists(&format!(r"{a}\downloading")) && w.fs.exists(&format!(r"{a}\workshop\content\10\mod")));
+    }
+
+    #[test]
+    fn copias_de_actualizaciones_desde_50_mb_y_solo_cuenta_lo_que_falta() {
+        let w = world();
+        let set = |b: Option<u64>| *w.sys.inner.delivery.lock().unwrap() = b;
+        assert!(found(&w.p, JunkKind::DeliveryCache).is_empty());
+        set(Some(50 * MB - 1));
+        assert!(found(&w.p, JunkKind::DeliveryCache).is_empty());
+        set(Some(50 * MB));
+        let g = found(&w.p, JunkKind::DeliveryCache).remove(0);
+        assert!(g.selected && g.busy.is_none() && g.items.is_empty() && g.bytes == 50 * MB);
+        *w.sys.left.lock().unwrap() = Some(10 * MB);
+        let out = clean_all(&w.p, std::slice::from_ref(&g));
+        assert_eq!((out.freed, out.removed, out.skipped), (40 * MB, 1, 0));
+        // Si después no se puede volver a mirar, no se cuenta.
+        set(Some(90 * MB));
+        *w.sys.left.lock().unwrap() = None;
+        assert_eq!(clean_all(&w.p, std::slice::from_ref(&g)), CleanOutcome::default());
+        // Sin poder mirar antes, ni se pide.
+        let calls = w.sys.inner.calls.lock().unwrap().len();
+        assert_eq!(clean_all(&w.p, &[g]), CleanOutcome::default());
+        assert_eq!(w.sys.inner.calls.lock().unwrap().len(), calls);
+    }
+
+    #[test]
+    fn las_descargas_de_nvidia_sin_config_ni_estado() {
+        let w = world();
+        let d = r"C:\ProgramData\NVIDIA Corporation\Downloader";
+        w.fs.add_file(&format!(r"{d}\abc123\paquete.exe"), 100, ago(60));
+        w.fs.add_file(&format!(r"{d}\latest\x.7z"), 10, ago(60));
+        w.fs.add_file(&format!(r"{d}\nuevo\x"), 10, ago(10));
+        w.fs.add_file(&format!(r"{d}\Config\x"), 10, ago(60));
+        w.fs.add_file(&format!(r"{d}\status.JSON"), 10, ago(60));
+        let g = found(&w.p, JunkKind::DriverSetups).remove(0);
+        assert_eq!(paths(&g), [format!(r"{d}\abc123"), format!(r"{d}\latest")]);
+        let mut forged = g.clone();
+        forged.items = ["Config", "status.JSON", "nuevo"].map(|n| JunkItem { path: format!(r"{d}\{n}"), is_dir: true, size: 1, modified: None }).to_vec();
+        assert_eq!(clean_all(&w.p, &[forged]).removed, 0);
+        assert_eq!(clean_all(&w.p, &[g]).freed, 110);
+        assert!(w.fs.exists(&format!(r"{d}\Config\x")) && w.fs.exists(&format!(r"{d}\status.JSON")));
+    }
+
+    #[test]
+    fn cache_de_mas_programas_sin_tocar_lo_del_usuario() {
+        let w = world();
+        let (lad, up) = (r"C:\Users\Ana\AppData\Local", r"C:\Users\Ana");
+        let saved = format!(r"{lad}\EpicGamesLauncher\Saved");
+        let caches = [
+            ("Epic Games", format!(r"{saved}\webcache")),
+            ("Epic Games", format!(r"{saved}\webcache_4430")),
+            ("EA app", format!(r"{lad}\EADesktop\cache")),
+            ("Battle.net", format!(r"{lad}\Battle.net\Cache")),
+            ("Battle.net", format!(r"{lad}\Blizzard Entertainment\Battle.net\Cache")),
+            ("GOG Galaxy", r"C:\ProgramData\GOG.com\Galaxy\webcache\common\Cache".into()),
+            ("NuGet", format!(r"{lad}\NuGet\v3-cache")),
+            ("Cargo", format!(r"{up}\.cargo\registry\cache")),
+            ("Cargo", format!(r"{up}\.cargo\registry\src")),
+            ("Gradle", format!(r"{up}\.gradle\caches")),
+            ("Adobe", r"C:\Users\Ana\AppData\Roaming\Adobe\Common\Media Cache".into()),
+            ("Adobe", r"C:\Users\Ana\AppData\Roaming\Adobe\Common\Media Cache Files".into()),
+        ];
+        for (_, c) in &caches {
+            w.fs.add_file(&format!(r"{c}\a"), 10, ago(0));
+        }
+        let mine = [
+            format!(r"{saved}\Config\a"),
+            format!(r"{saved}\mi-webcache\a"),
+            format!(r"{saved}\webcache.ini"),
+            format!(r"{lad}\Battle.net\BrowserCaches\common\Cookies"),
+            format!(r"{up}\.gradle\gradle.properties"),
+            format!(r"{up}\.cargo\credentials.toml"),
+            format!(r"{up}\.cargo\bin\x.exe"),
+            format!(r"{up}\.nuget\packages\a\b"),
+        ];
+        for f in &mine {
+            w.fs.add_file(f, 10, ago(0));
+        }
+        w.fs.add_link(&format!(r"{saved}\webcache_enlace"), ago(0));
+        w.fs.add_file(&format!(r"{saved}\webcache_enlace\a"), 10, ago(0));
+        let mut gs = found(&w.p, JunkKind::AppCache);
+        let mut got: Vec<(&str, String)> = gs.iter().flat_map(|g| g.items.iter().map(|i| (g.app.as_deref().unwrap(), i.path.clone()))).collect();
+        let mut want = caches.to_vec();
+        got.sort();
+        want.sort();
+        assert_eq!(got, want);
+        assert!(gs.iter().all(|g| !g.selected && g.busy.is_none()));
+        gs.iter_mut().for_each(|g| g.selected = true);
+        // Con sus programas abiertos, ninguno.
+        for exe in ["EpicGamesLauncher.exe", "EADesktop.exe", "Battle.net.exe", "GalaxyClient.exe", "dotnet.exe", "cargo.exe", "java.exe", "Adobe Premiere Pro.exe"] {
+            w.sys.procs.lock().unwrap().push(proc(exe, &format!(r"C:\x\{exe}")));
+        }
+        assert!(found(&w.p, JunkKind::AppCache).iter().all(|g| g.busy == g.app));
+        assert_eq!(clean_all(&w.p, &gs).removed, 0);
+        w.sys.procs.lock().unwrap().clear();
+        assert_eq!(clean_all(&w.p, &gs).freed, 120);
+        for f in &mine {
+            assert!(w.fs.exists(f), "{f}");
+        }
+    }
+
     #[test]
     fn papelera_se_vacia_y_lo_liberado_es_lo_que_falto() {
         let w = world();
@@ -1458,7 +1756,8 @@ mod tests {
         let p = crate::demo::demo_platform();
         let gs = find(&p, &|_| {});
         let kinds: Vec<_> = gs.iter().map(|g| g.kind).collect();
-        for k in KINDS {
+        // Lo nuevo tiene sus propias pruebas; la demo se completa aparte.
+        for k in KINDS.into_iter().filter(|k| !matches!(k, JunkKind::SteamShaders | JunkKind::SteamDownloads | JunkKind::DeliveryCache)) {
             assert!(kinds.contains(&k), "{k:?}");
         }
         let total: u64 = gs.iter().map(|g| g.bytes).sum();

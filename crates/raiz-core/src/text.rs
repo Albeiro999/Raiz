@@ -417,6 +417,9 @@ pub fn junk_label(lang: Lang, k: JunkKind) -> &'static str {
         JunkKind::BrowserCache => ("Caché de navegadores", "Browser cache"),
         JunkKind::AppCache => ("Caché de otros programas", "Other programs' cache"),
         JunkKind::GpuCache => ("Sombreadores de la tarjeta gráfica", "Graphics card shader cache"),
+        JunkKind::SteamShaders => ("Sombreadores de los juegos de Steam", "Steam games' shader cache"),
+        JunkKind::SteamDownloads => ("Descargas de Steam a medias", "Unfinished Steam downloads"),
+        JunkKind::DeliveryCache => ("Copias de actualizaciones para otros equipos", "Update copies for other PCs"),
         JunkKind::RecycleBin => ("Papelera", "Recycle Bin"),
     };
     lang.pick(es, en)
@@ -608,7 +611,7 @@ mod tests {
     #[test]
     fn palabras_del_diseno_en_los_nombres_nuevos() {
         use crate::cleanup::JunkKind::*;
-        for k in [UserTemp, WindowsTemp, TempDocuments, CrashReports, DriverSetups, BrowserCache, AppCache, GpuCache, RecycleBin] {
+        for k in [UserTemp, WindowsTemp, TempDocuments, CrashReports, DriverSetups, BrowserCache, AppCache, GpuCache, SteamShaders, SteamDownloads, DeliveryCache, RecycleBin] {
             assert_ne!(junk_label(Lang::Es, k), junk_label(Lang::En, k));
         }
         for f in [Fate::Kept, Fate::Freed, Fate::Restored] {
