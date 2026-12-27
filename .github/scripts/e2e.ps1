@@ -8,7 +8,7 @@ $Cli = (Resolve-Path $Cli).Path
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 
 . "$PSScriptRoot\e2e\comun.ps1"
-foreach ($parte in "reales", "inventado", "resto", "parecidos") {
+foreach ($parte in "permisos", "reales", "inventado", "resto", "parecidos") {
   try { . "$PSScriptRoot\e2e\$parte.ps1" }
   catch { Fallo "la parte '$parte' se cortó: $_ ($($_.InvocationInfo.PositionMessage))" }
 }

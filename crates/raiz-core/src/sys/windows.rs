@@ -332,6 +332,14 @@ impl FileSystem for WinFs {
         guard::create_dir(path)
     }
 
+    fn is_private(&self, path: &str) -> bool {
+        guard::is_private(path)
+    }
+
+    fn inherit_again(&self, path: &str) -> io::Result<()> {
+        guard::inherit_again(path)
+    }
+
     fn write_file(&self, path: &str, data: &[u8]) -> io::Result<()> {
         guard::write_file(path, data)
     }

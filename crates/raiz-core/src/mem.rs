@@ -172,6 +172,10 @@ pub struct MemFs {
     pub unknown: Mutex<Vec<String>>,
     /// Rutas que puso un usuario sin permisos de administrador.
     pub foreign: Mutex<Vec<String>>,
+    /// Carpetas en las que solo entran los administradores.
+    pub private: Mutex<Vec<String>>,
+    /// Lo que ha vuelto a heredar los permisos de su sitio.
+    pub inherited: Mutex<Vec<String>>,
 }
 
 impl MemFs {
@@ -343,7 +347,17 @@ impl FileSystem for MemFs {
         if self.exists(path) {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("ya existe: {path}")));
         }
+        self.private.lock().unwrap().push(winpath::clean(path));
         self.create_dir_all(path)
+    }
+
+    fn is_private(&self, path: &str) -> bool {
+        self.private.lock().unwrap().iter().any(|d| winpath::eq(d, path))
+    }
+
+    fn inherit_again(&self, path: &str) -> io::Result<()> {
+        self.inherited.lock().unwrap().push(winpath::clean(path));
+        Ok(())
     }
 
     fn missing(&self, path: &str) -> bool {

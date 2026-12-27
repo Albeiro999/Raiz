@@ -5,6 +5,13 @@ $PSNativeCommandUseErrorActionPreference = $false
 $script:mal = $false
 function Comprueba($que, $bien) { if ($bien) { Write-Host "OK  $que" } else { Write-Host "::error::$que"; $script:mal = $true } }
 
+# Quién puede abrir una carpeta y lo que tiene dentro.
+function Permisos($dir) {
+  (@(Get-Item -LiteralPath $dir -ErrorAction SilentlyContinue) + @(Get-ChildItem -LiteralPath $dir -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName) | ForEach-Object {
+    "$($_.FullName) $((Get-Acl -LiteralPath $_.FullName).GetSecurityDescriptorSddlForm('Access'))"
+  }) -join "`n"
+}
+
 $vieja = Join-Path $env:RUNNER_TEMP "raiz-cli-0.1.2.exe"
 Invoke-WebRequest "https://github.com/Albeiro999/Desinstalador-prueba/releases/download/v0.1.2/raiz-cli.exe" -OutFile $vieja
 
@@ -21,6 +28,7 @@ reg add $entrada /v DisplayName /d $nombre /f | Out-Null
 reg add $entrada /v InstallLocation /d $dir /f | Out-Null
 reg add $entrada /v UninstallString /d "`"$dir\quitar.exe`" delete `"$entrada`" /f" /f | Out-Null
 reg add "HKCU\Software\$nombre" /v Tema /d oscuro /f | Out-Null
+$permisos = Permisos $dir
 
 Write-Host "=== La 0.1.2 lo quita"
 & $vieja uninstall $nombre --silent --yes
@@ -36,6 +44,9 @@ Write-Host "=== Y lo devuelve igual"
 & $Cli quarantine restore $guardado.id
 Comprueba "devolver no da errores" ($LASTEXITCODE -eq 0)
 Comprueba "vuelven los archivos" ((Get-Content "$dir\sub\programa.txt" -ErrorAction SilentlyContinue) -eq "archivo del programa" -and (Get-Content "$datos\ajustes.ini" -ErrorAction SilentlyContinue) -eq "tema=oscuro")
+$ahora = Permisos $dir
+Comprueba "vuelve con los permisos que tenía" ($ahora -ceq $permisos -and $ahora -match ";BU\)")
+if ($ahora -cne $permisos) { Write-Host "--- antes`n$permisos`n--- ahora`n$ahora" }
 Comprueba "vuelven los ajustes del registro" ((Get-ItemProperty "HKCU:\Software\$nombre" -ErrorAction SilentlyContinue).Tema -eq "oscuro")
 
 Remove-Item -Recurse -Force $dir, $datos, "HKCU:\Software\$nombre" -ErrorAction SilentlyContinue

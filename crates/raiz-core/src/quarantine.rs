@@ -1020,6 +1020,9 @@ fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: boo
                 if copy_missing(p, &src, path).map_err(|e| e.to_string())? {
                     return Err(OCCUPIED.into());
                 }
+            } else if !p.fs.is_private(dir) {
+                // Ahí dentro perdió los que heredaba de su sitio: lo guardó una versión anterior.
+                let _ = p.fs.inherit_again(path);
             }
             Ok(Undo::Restored { reboot: false })
         }

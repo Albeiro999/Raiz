@@ -41,16 +41,21 @@ pub(super) fn sid_text(sid: PSID) -> Option<String> {
     let mut out: *mut u16 = std::ptr::null_mut();
     // SAFETY: `sid` es válido; `out` recibe una cadena terminada en NUL que se libera aquí.
     unsafe {
-        if ConvertSidToStringSidW(sid, &mut out) == 0 || out.is_null() {
-            return None;
-        }
-        let mut len = 0usize;
-        while *out.add(len) != 0 {
-            len += 1;
-        }
-        let s = from_wide(std::slice::from_raw_parts(out, len));
-        LocalFree(out.cast());
-        Some(s)
+        (ConvertSidToStringSidW(sid, &mut out) != 0 && !out.is_null()).then(|| local_text(out))
+    }
+}
+
+/// Texto que ha reservado Windows; se libera.
+///
+/// # Safety
+/// `p` es una cadena terminada en NUL que da una función de Windows para liberarla con `LocalFree`.
+pub(super) unsafe fn local_text(p: *mut u16) -> String {
+    // SAFETY: lo garantiza quien llama.
+    unsafe {
+        let len = (0..).take_while(|&i| *p.add(i) != 0).count();
+        let s = from_wide(std::slice::from_raw_parts(p, len));
+        LocalFree(p.cast());
+        s
     }
 }
 
