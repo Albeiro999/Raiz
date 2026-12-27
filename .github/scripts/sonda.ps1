@@ -1,4 +1,4 @@
-# Preguntas a un Windows de verdad mientras se programa la 1.1. Se quita cuando estén contestadas.
+﻿# Preguntas a un Windows de verdad mientras se programa la 1.1. Se quita cuando estén contestadas.
 # Una app de la Store que vive en otro disco: ¿dónde guarda lo suyo, qué borra Windows y a dónde tiene que volver?
 $ErrorActionPreference = 'Continue'
 Write-Host (Get-CimInstance Win32_OperatingSystem | ForEach-Object { "$($_.Caption) $($_.Version)" })
@@ -48,7 +48,7 @@ $msix = "$dir\sonda.msix"
 & (& $sdk "signtool.exe") sign /fd SHA256 /sm /sha1 $cert.Thumbprint $msix | Select-Object -Last 1 | Write-Host
 
 # ---- Lo que se mira.
-$script:familia = ""
+$script:familia = "Raiz.Sonda_sin"; $script:volD = $null
 function EnC { "$env:LOCALAPPDATA\Packages\$script:familia" }
 function EnD { "D:\WpSystem\$yo\AppData\Local\Packages\$script:familia" }
 function Fila($e) { "     {0,-60} {1} {2}" -f $e.FullName.Replace($yo, "<SID>").Replace($script:familia, "<FAM>"), $e.Attributes, $(if ($e.LinkType) { "$($e.LinkType) -> $($e.Target)".Replace($yo, "<SID>").Replace($script:familia, "<FAM>") }) }
@@ -64,7 +64,7 @@ function Foto($que) {
 }
 function Permisos($d) { if (Test-Path -LiteralPath $d) { Write-Host "     $($d.Replace($yo, '<SID>').Replace($script:familia, '<FAM>')): $((Get-Acl -LiteralPath $d).Sddl)" } else { Write-Host "     (no está) $d" } }
 function Pon($disco) {
-  try { if ($disco) { Add-AppxPackage -Path $msix -Volume $disco -ErrorAction Stop } else { Add-AppxPackage -Path $msix -ErrorAction Stop } } catch { Write-Host "   NO se instala en '$disco': $_" }
+  try { if ($disco) { Add-AppxPackage -Path $msix -Volume $script:volD -ErrorAction Stop } else { Add-AppxPackage -Path $msix -ErrorAction Stop } } catch { Write-Host "   NO se instala en '$disco': $_" }
   $k = Get-AppxPackage -Name Raiz.Sonda
   if ($k) { $script:familia = $k.PackageFamilyName; Write-Host "   instalada en $($k.InstallLocation)" }
 }
@@ -86,8 +86,9 @@ function Limpia { foreach ($d in (EnC), (EnD)) { if (Test-Path -LiteralPath $d) 
 
 Write-Host "`n=================== El disco"
 Get-AppxVolume | Format-List | Out-String | Write-Host
-try { Add-AppxVolume -Path D:\ -ErrorAction Stop | Out-Null } catch { Write-Host "   NO se puede añadir D: $_" }
+foreach ($x in "D:\", "D:", "D:\WindowsApps") { try { Add-AppxVolume -Path $x -ErrorAction Stop | Out-Null; Write-Host "   añadido como '$x'"; break } catch { Write-Host "   NO con '$x': $_" } }
 Get-AppxVolume | Format-List | Out-String | Write-Host
+$script:volD = Get-AppxVolume | Where-Object { $_.PackageStorePath -like "D:*" } | Select-Object -First 1
 Get-ChildItem D:\ -Force | ForEach-Object { Write-Host "     $($_.FullName) $($_.Attributes)" }
 
 Write-Host "`n=================== A. Instalada en D:"
@@ -121,7 +122,7 @@ Quita; Foto "quitada"; Limpia
 Write-Host "`n=================== E. Instalada en C: y movida a D:"
 Pon ""; Siembra (EnC) "de cuando estaba en C"
 $k = Get-AppxPackage -Name Raiz.Sonda
-try { Move-AppxPackage -Package $k.PackageFullName -Volume D:\ -ErrorAction Stop | Out-Null } catch { Write-Host "   NO se mueve: $_" }
+try { Move-AppxPackage -Package $k.PackageFullName -Volume $script:volD -ErrorAction Stop | Out-Null } catch { Write-Host "   NO se mueve: $_" }
 Write-Host "   ahora en $((Get-AppxPackage -Name Raiz.Sonda).InstallLocation)"
 Foto "movida a D:"; Abre "E"
 Quita; Foto "quitada"; Limpia

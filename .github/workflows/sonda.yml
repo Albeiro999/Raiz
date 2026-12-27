@@ -15,5 +15,5 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-      - shell: pwsh
+      - shell: powershell
         run: .\.github\scripts\sonda.ps1

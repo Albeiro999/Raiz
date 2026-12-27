@@ -153,7 +153,7 @@ try {
   $t = Raiz @("disk", "D:")
   Write-Host $t.out
   Comprueba ($t.code -eq 0) "disk D: en texto -> código $($t.code) $($t.err)"
-  Comprueba ($t.out.StartsWith("Disco D:", [StringComparison]::Ordinal)) "el texto empieza por «Disco D:»"
+  Comprueba ($t.out -cmatch '^Disco (D:|.+ \(D:\)): ') "el texto empieza diciendo qué disco es: $(($t.out -split "`n")[0])"
   # Las líneas con barra son las de las capas.
   $capas = @($t.out -split "`n" | Where-Object { $_.Contains([string][char]0x2588) } | ForEach-Object TrimEnd)
   Comprueba (@($capas -match '^Otras carpetas ').Count -eq 1 -and @($capas -match '^Juegos ').Count -eq 1) "el texto enseña Otras carpetas y Juegos"
