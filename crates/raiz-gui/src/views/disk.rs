@@ -43,6 +43,8 @@ struct Land {
     work: Option<(u64, f32)>,
     /// Cuándo se midió entero.
     done: Option<DateTime<Utc>>,
+    /// Lo que se enseña es lo que se recuerda de otra vez que se abrió Raíz.
+    recalled: bool,
     /// Desde entonces se ha quitado algo.
     old: bool,
 }
@@ -231,6 +233,37 @@ impl DiskState {
         all.iter().find(|d| d.root == self.root).or(all.first())
     }
 
+    /// Llega algo de la medida `id`.
+    pub fn on_ground(&mut self, id: u64, msg: GroundMsg) {
+        let Some(land) = self.lands.values_mut().find(|l| l.work.is_some_and(|(w, _)| w == id)) else { return };
+        match msg {
+            GroundMsg::Before(when, g) => {
+                if land.done.is_none() {
+                    (land.ground, land.done, land.recalled) = (*g, Some(when), true);
+                    self.news();
+                }
+            }
+            GroundMsg::Partial(g) => {
+                let used: u64 = g.strata.iter().map(|s| s.bytes).sum::<u64>() + g.pending;
+                land.work = Some((id, 1.0 - g.pending as f32 / used.max(1) as f32));
+                // Al volver a medir, lo de antes vale hasta que esté lo nuevo.
+                land.next = land.done.is_none().then_some(g);
+            }
+            GroundMsg::Done(g) => {
+                land.work = None;
+                match (g, land.next.take()) {
+                    (Some(g), _) => {
+                        crate::crash::log(&format!("Medido un disco: {} capas.", g.strata.len()));
+                        (land.ground, land.done, land.recalled) = (*g, Some(Utc::now()), false);
+                    }
+                    (None, Some(half)) => land.ground = *half,
+                    (None, None) => return,
+                }
+                self.news();
+            }
+        }
+    }
+
     /// Llegan medidas nuevas. Puede que ya no esté aquello que se estaba mirando.
     fn news(&mut self) {
         self.news += 1;
@@ -299,31 +332,6 @@ impl RaizApp {
         st.drives = Some(list);
     }
 
-    pub fn on_ground(&mut self, id: u64, msg: GroundMsg) {
-        let st = &mut self.land;
-        let Some(land) = st.lands.values_mut().find(|l| l.work.is_some_and(|(w, _)| w == id)) else { return };
-        match msg {
-            GroundMsg::Partial(g) => {
-                let used: u64 = g.strata.iter().map(|s| s.bytes).sum::<u64>() + g.pending;
-                land.work = Some((id, 1.0 - g.pending as f32 / used.max(1) as f32));
-                // Al volver a medir, lo de antes vale hasta que esté lo nuevo.
-                land.next = land.done.is_none().then_some(g);
-            }
-            GroundMsg::Done(g) => {
-                land.work = None;
-                match (g, land.next.take()) {
-                    (Some(g), _) => {
-                        crate::crash::log(&format!("Medido un disco: {} capas.", g.strata.len()));
-                        (land.ground, land.done) = (*g, Some(Utc::now()));
-                    }
-                    (None, Some(half)) => land.ground = *half,
-                    (None, None) => return,
-                }
-                st.news();
-            }
-        }
-    }
-
     /// Mide el disco que se está viendo, si hace falta o si se pide.
     pub fn look_disk(&mut self, again: bool) {
         let st = &mut self.land;
@@ -336,7 +344,7 @@ impl RaizApp {
             return;
         }
         let id = self.next_id();
-        let land = self.land.lands.entry(drive.root.clone()).or_insert_with(|| Land { ground: Ground::unknown(&drive), next: None, work: None, done: None, old: false });
+        let land = self.land.lands.entry(drive.root.clone()).or_insert_with(|| Land { ground: Ground::unknown(&drive), next: None, work: None, done: None, recalled: false, old: false });
         (land.work, land.old) = (Some((id, 0.0)), false);
         worker::measure_disk(self.engine.clone(), self.tx.clone(), id, drive, self.inv.programs.clone(), Arc::new(AtomicBool::new(false)));
     }
@@ -497,16 +505,19 @@ impl RaizApp {
             if target.is_some() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
-            let name = stone.map(|s| (stone_label(lang, s), s.bytes)).or_else(|| match (slice, &walk) {
-                (Some(Slice::Layer(l)), None) => Some((layer_label(lang, g, l).into(), g.strata.iter().find(|s| s.layer == l)?.bytes)),
+            let name = stone.map(|s| (stone_label(lang, s), s.bytes, more_than(lang, g, s))).or_else(|| match (slice, &walk) {
+                (Some(Slice::Layer(l)), None) => Some((layer_label(lang, g, l).into(), g.strata.iter().find(|s| s.layer == l)?.bytes, None)),
                 _ => None,
             });
-            if let Some((name, bytes)) = name {
+            if let Some((name, bytes, more)) = name {
                 resp.clone().on_hover_ui_at_pointer(|ui| {
                     ui.set_max_width(320.0);
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.label(RichText::new(name).font(theme::strong(15.0)).color(p.text));
                     ui.label(RichText::new(lang.fill("{} · {} del disco", "{} · {} of the drive", &[&fmt_size(lang, bytes), &percent(lang, bytes, g.drive.total)])).font(theme::body(13.5)).color(p.dim));
+                    if let Some(more) = more {
+                        ui.label(RichText::new(more).font(theme::strong(13.5)).color(p.accent));
+                    }
                 });
             }
             if resp.clicked() && target.is_some() {
@@ -517,7 +528,8 @@ impl RaizApp {
         // ---- Nombres de las capas, o la ficha de donde se está
         match (&st.spot, &walk) {
             (Some(spot), Some((layer, path))) => {
-                let at = self.spot_ui(ui, column, spot, layer, path, g, deep, &mut st.focus, &mut act);
+                let wait = g.pending > 0 || land.is_some_and(|l| l.recalled);
+                let at = self.spot_ui(ui, column, spot, layer, path, g, wait, deep, &mut st.focus, &mut act);
                 lit_key = at;
             }
             _ => {
@@ -564,7 +576,9 @@ impl RaizApp {
         for q in &shown.scene.pieces {
             if let Some(x) = stone_of(q) {
                 let icon = if let What::Program(id) = &x.what { self.inv.icons.get(id).map(Some).or(Some(None)) } else { None };
-                sign(&ground, q.rect, &stone_label(lang, x), &fmt_size(lang, x.bytes), icon, &s, p.dark, alpha);
+                let size = fmt_size(lang, x.bytes);
+                let more = (x.grown > 0).then(|| format!("{size} · {}", plus(lang, x.grown)));
+                sign(&ground, q.rect, &stone_label(lang, x), &[more, Some(size)].into_iter().flatten().collect::<Vec<_>>(), icon, &s, p.dark, alpha);
             }
         }
         if st.spot.is_none() {
@@ -604,22 +618,61 @@ impl RaizApp {
             return self.crumbs(ui, st, &land.ground, spot, &path, act);
         }
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), Layout::left_to_right(Align::Center), |ui| {
-            let text = match (land, working) {
+            let done = working.map_or(0, |(_, k)| (k * 100.0) as u32);
+            let text = match (land, land.and_then(|l| l.done)) {
                 _ if !self.inv.complete => lang.pick("Mirando qué programas tienes…", "Looking at which programs you have…").to_string(),
-                (Some(l), Some((_, k))) if l.done.is_none() => lang.fill("Midiendo… {}\u{a0}%. Puedes seguir a lo tuyo: no hace falta quedarse aquí.", "Measuring… {}%. Feel free to do something else: no need to stay here.", &[&((k * 100.0) as u32)]),
-                (Some(l), _) => {
-                    let mut t = insight(lang, &l.ground);
-                    match (working, l.done) {
-                        (Some((_, k)), _) => t += &lang.fill(" Midiendo otra vez… {}\u{a0}%.", " Measuring again… {}%.", &[&((k * 100.0) as u32)]),
-                        (None, Some(when)) => t += &lang.fill(" Medido {}.", " Measured {}.", &[&ago(lang, when)]),
-                        (None, None) => t = lang.pick("No se ha podido medir entero. Prueba otra vez.", "It could not be measured in full. Try again.").into(),
-                    }
-                    t
-                }
                 (None, _) => String::new(),
+                (_, None) if working.is_some() => lang.fill("Midiendo… {}\u{a0}%. Puedes seguir a lo tuyo: no hace falta quedarse aquí.", "Measuring… {}%. Feel free to do something else: no need to stay here.", &[&done]),
+                (_, None) => lang.pick("No se ha podido medir entero. Prueba otra vez.", "It could not be measured in full. Try again.").into(),
+                (Some(l), Some(when)) if l.recalled && working.is_some() => lang.fill("Así estaba {}. Midiendo cómo está ahora… {}\u{a0}%.", "This is how it was {}. Measuring how it is now… {}%.", &[&ago(lang, when), &done]),
+                (Some(l), Some(when)) => {
+                    let tail = if working.is_some() { lang.fill("Midiendo otra vez… {}\u{a0}%.", "Measuring again… {}%.", &[&done]) } else { lang.fill("Medido {}.", "Measured {}.", &[&ago(lang, when)]) };
+                    if l.ground.strata.iter().flat_map(|s| &s.stones).any(|s| s.grown > 0) {
+                        return self.growth(ui, &l.ground, &tail, act);
+                    }
+                    let (top, change) = (insight(lang, &l.ground), i18n::free_since(lang, &l.ground, Utc::now()));
+                    let all = [Some(top.as_str()), change.as_deref(), Some(&tail)].into_iter().flatten().collect::<Vec<_>>().join(" ");
+                    // Si no cabe todo, lo que ha cambiado dice más que lo que más ocupa.
+                    match change {
+                        Some(change) if kit::galley(ui.painter(), &all, theme::body(14.0), p.dim).size().x > ui.available_width() => format!("{change} {tail}"),
+                        _ => all,
+                    }
+                }
             };
             kit::dim(ui, text);
         });
+    }
+
+    /// Lo que más ha crecido desde la otra vez, para ir a verlo.
+    fn growth(&self, ui: &mut Ui, g: &Ground, tail: &str, act: &mut Option<Act>) {
+        let (lang, now) = (self.lang, Utc::now());
+        let Some(past) = g.past else { return };
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let wide = |ui: &Ui, t: &str| kit::galley(ui.painter(), t, theme::body(14.0), egui::Color32::PLACEHOLDER).size().x + 4.0;
+        let list: Vec<(Spot, Hop)> = g.grown().into_iter().take(3).map(|(layer, s)| {
+            let mut spot = Spot { layer, keys: Vec::new() };
+            spot.enter(s);
+            (spot, Hop { text: kit::truncate_chars(&stone_label(lang, s), 40), more: plus(lang, s.grown), here: false })
+        }).collect();
+        let links: Vec<f32> = list.iter().map(|(_, h)| h.width(ui) + 4.0).collect();
+        let mut room = ui.available_width() - wide(ui, tail);
+        let short = lang.fill("Lo que más ha crecido desde {}:", "What has grown the most since {}:", &[&i18n::since_day(lang, past.when, now, false)]);
+        // Con sitio, también cuánto se ha perdido.
+        let long = i18n::free_since(lang, g, now).filter(|_| past.free > g.drive.free).map(|t| format!("{t} {}", lang.pick("Lo que más ha crecido:", "What has grown the most:")));
+        let lead = long.filter(|t| wide(ui, t) + links.iter().sum::<f32>() <= room).unwrap_or(short);
+        room -= wide(ui, &lead);
+        kit::dim(ui, lead);
+        for (i, ((spot, hop), w)) in list.into_iter().zip(links).enumerate() {
+            // El primero siempre, aunque su nombre no quepa entero.
+            if i > 0 && w > room {
+                break;
+            }
+            if hop.show(ui, room).clicked() {
+                *act = Some(Act::Go(Some(spot)));
+            }
+            room -= w;
+        }
+        kit::dim(ui, tail);
     }
 
     /// «‹ Volver   C: › Juegos › Cyberpunk 2077». Se puede pulsar cada uno.
@@ -654,15 +707,8 @@ impl RaizApp {
                         kit::glyph(ui, icons::CARET_RIGHT, theme::icon(12.0), p.faint);
                     }
                 }
-                let g = kit::galley_fit(ui.painter(), &text, theme::strong(14.0), p.text, ui.available_width() - 8.0);
-                let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 8.0, 28.0), if i == last { Sense::hover() } else { Sense::click() });
-                resp.widget_info(|| WidgetInfo::labeled(if i == last { Role::Label } else { Role::Link }, true, &text));
-                let on = i == last || resp.hovered() || resp.has_focus();
-                ui.painter().galley_with_override_text_color(pos2(rect.left() + 4.0, rect.center().y - g.size().y / 2.0), g, if on { p.text } else { p.dim });
-                if resp.has_focus() {
-                    ui.painter().rect_stroke(rect, 6, Stroke::new(2.0, p.info), egui::StrokeKind::Outside);
-                }
-                if i != last && resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                let room = ui.available_width();
+                if (Hop { text, more: String::new(), here: i == last }).show(ui, room).clicked() {
                     *act = Some(Act::Go(to));
                 }
             }
@@ -727,9 +773,10 @@ impl RaizApp {
         }
     }
 
-    /// Lo que se está mirando: qué es, qué se puede hacer y qué tiene dentro. Da la fila encendida.
+    /// Lo que se está mirando: qué es, qué se puede hacer y qué tiene dentro. `wait`: aún se está midiendo.
+    /// Da la fila encendida.
     #[allow(clippy::too_many_arguments)]
-    fn spot_ui(&self, ui: &mut Ui, column: Rect, spot: &Spot, layer: &Stratum, path: &[&Stone], g: &Ground, alpha: f32, focus: &mut Option<Focus>, act: &mut Option<Act>) -> Option<u64> {
+    fn spot_ui(&self, ui: &mut Ui, column: Rect, spot: &Spot, layer: &Stratum, path: &[&Stone], g: &Ground, wait: bool, alpha: f32, focus: &mut Option<Focus>, act: &mut Option<Act>) -> Option<u64> {
         let (p, lang) = (Palette::of(ui), self.lang);
         let stone = path.last().copied();
         let (name, bytes, inside) = stone.map_or_else(|| (layer_label(lang, g, layer.layer).to_string(), layer.bytes, &layer.stones), |s| (stone_label(lang, s), s.bytes, &s.inside));
@@ -741,6 +788,9 @@ impl RaizApp {
             ui.spacing_mut().item_spacing.y = 4.0;
             kit::title(ui, &name, 23.0);
             ui.label(RichText::new(lang.fill("{} · {} del disco", "{} · {} of the drive", &[&fmt_size(lang, bytes), &percent(lang, bytes, g.drive.total)])).font(theme::strong(15.0)).color(p.text));
+            if let Some(more) = stone.and_then(|s| more_than(lang, g, s)) {
+                ui.label(RichText::new(more).font(theme::strong(14.0)).color(p.accent));
+            }
             if let Some(s) = stone.filter(|s| !s.path.is_empty()) {
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
                 kit::read(ui, r, "ruta", s.path.as_str());
@@ -769,8 +819,8 @@ impl RaizApp {
             }
             ui.add_space(14.0);
             if inside.is_empty() {
-                let wait = lang.pick("Lo que hay dentro se verá al acabar de medir.", "You will see what is inside once the measuring ends.");
-                kit::dim(ui, if g.pending > 0 { wait } else { lang.pick("No hay nada grande dentro.", "There is nothing big inside.") });
+                let text = if wait { lang.pick("Lo que hay dentro se verá al acabar de medir.", "You will see what is inside once the measuring ends.") } else { lang.pick("No hay nada grande dentro.", "There is nothing big inside.") };
+                kit::dim(ui, text);
                 return;
             }
             ui.label(RichText::new(lang.pick("Lo que más ocupa dentro", "What takes up most inside")).font(theme::strong(13.5)).color(p.dim));
@@ -809,8 +859,8 @@ impl RaizApp {
     fn stone_row(&self, ui: &mut Ui, layer: Layer, s: &Stone, of: u64, key: u64) -> Response {
         let (p, lang) = (Palette::of(ui), self.lang);
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
-        let (name, size) = (stone_label(lang, s), fmt_size(lang, s.bytes));
-        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{name}, {size}")));
+        let (name, size, more) = (stone_label(lang, s), fmt_size(lang, s.bytes), (s.grown > 0).then(|| plus(lang, s.grown)));
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, [Some(name.as_str()), Some(&size), more.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(", ")));
         if !s.path.is_empty() {
             kit::described(&resp, s.path.as_str());
         }
@@ -827,9 +877,14 @@ impl RaizApp {
         }
         let g = kit::galley(painter, size, theme::strong(13.5), p.text);
         let (x0, x1) = (rect.left() + 38.0, rect.right() - 10.0);
-        let w = g.size().x;
-        painter.galley(pos2(x1 - w, c.y - 6.0 - g.size().y / 2.0), g, p.text);
-        kit::text_fit(painter, pos2(x0, c.y - 6.0), Align2::LEFT_CENTER, &name, theme::strong(13.5), p.text, x1 - w - x0 - 12.0);
+        let mut left = x1 - g.size().x;
+        painter.galley(pos2(left, c.y - 6.0 - g.size().y / 2.0), g, p.text);
+        if let Some(more) = more {
+            let g = kit::galley(painter, more, theme::strong(13.0), p.accent);
+            left -= g.size().x + 8.0;
+            painter.galley(pos2(left, c.y - 6.0 - g.size().y / 2.0), g, p.accent);
+        }
+        kit::text_fit(painter, pos2(x0, c.y - 6.0), Align2::LEFT_CENTER, &name, theme::strong(13.5), p.text, left - x0 - 12.0);
         let bar = Rect::from_min_max(pos2(x0, c.y + 9.0), pos2(x1, c.y + 12.0));
         kit::bar(painter, bar, s.bytes as f32 / of.max(1) as f32, p.border.gamma_multiply(0.55), strata::tone(Some(layer), p.dark).stone.lerp_to_gamma(p.text, if p.dark { 0.25 } else { 0.0 }));
         if resp.has_focus() {
@@ -898,9 +953,10 @@ fn sky_sign(painter: &Painter, canvas: Rect, lang: Lang, g: &Ground, color: egui
     (kit::galley_fit(painter, &free, theme::display(size), color, w), of)
 }
 
-/// El nombre de una cosa sobre su piedra, si cabe. `icon`: es un programa, con su icono o sin él.
+/// El nombre de una cosa sobre su piedra, si cabe, y debajo el primero de `sizes` que quepa. `icon`: es un
+/// programa, con su icono o sin él.
 #[allow(clippy::too_many_arguments)]
-fn sign(painter: &Painter, r: Rect, name: &str, size: &str, icon: Option<Option<&egui::TextureHandle>>, s: &Soil, dark: bool, alpha: f32) {
+fn sign(painter: &Painter, r: Rect, name: &str, sizes: &[String], icon: Option<Option<&egui::TextureHandle>>, s: &Soil, dark: bool, alpha: f32) {
     let small = r.size().min_elem();
     let room = r.shrink2(vec2((r.width() * 0.06).clamp(5.0, 16.0), (r.height() * 0.06).clamp(3.0, 12.0))).size();
     if room.x < 46.0 || room.y < 15.0 || alpha <= 0.0 {
@@ -917,10 +973,9 @@ fn sign(painter: &Painter, r: Rect, name: &str, size: &str, icon: Option<Option<
     job.halign = Align::Center;
     let g = painter.layout_job(job);
     let quiet = strata::quiet(s);
-    let under = kit::galley(painter, size, theme::body((font * 0.9).max(11.5)), quiet);
-    let two = room.y >= g.size().y + under.size().y && under.size().x <= room.x;
+    let under = sizes.iter().map(|t| kit::galley(painter, t.as_str(), theme::body((font * 0.9).max(11.5)), quiet)).find(|u| u.size().x <= room.x && g.size().y + u.size().y <= room.y);
     let pic = if icon.is_some() && small >= 96.0 { (small * 0.2).clamp(24.0, 44.0) } else { 0.0 };
-    let mut y = r.center().y - (g.size().y + if two { under.size().y } else { 0.0 } + if pic > 0.0 { pic + 7.0 } else { 0.0 }) / 2.0;
+    let mut y = r.center().y - (g.size().y + under.as_ref().map_or(0.0, |u| u.size().y) + if pic > 0.0 { pic + 7.0 } else { 0.0 }) / 2.0;
     if pic > 0.0 {
         if alpha >= 1.0 {
             kit::seed(painter, Rect::from_center_size(pos2(r.center().x, y + pic / 2.0), Vec2::splat(pic)), name, icon.flatten(), dark);
@@ -929,10 +984,66 @@ fn sign(painter: &Painter, r: Rect, name: &str, size: &str, icon: Option<Option<
     }
     let tall = g.size().y;
     painter.galley_with_override_text_color(pos2(r.center().x, y), g, s.text.gamma_multiply(alpha));
-    if two {
+    if let Some(under) = under {
         let at = pos2(r.center().x - under.size().x / 2.0, y + tall);
         painter.galley_with_override_text_color(at, under, quiet.gamma_multiply(alpha));
     }
+}
+
+/// Un nombre al que se puede ir. `more`: lo que ha crecido, si es por eso.
+struct Hop {
+    text: String,
+    more: String,
+    /// Ya se está ahí.
+    here: bool,
+}
+
+impl Hop {
+    /// Lo que va detrás del nombre y lo que ocupa eso, márgenes incluidos.
+    fn tail(&self, ui: &Ui, p: &Palette) -> (Option<Arc<Galley>>, f32) {
+        let g = (!self.more.is_empty()).then(|| kit::galley(ui.painter(), self.more.as_str(), theme::strong(14.0), p.accent));
+        let wide = g.as_ref().map_or(8.0, |g| g.size().x + 14.0);
+        (g, wide)
+    }
+
+    fn width(&self, ui: &Ui) -> f32 {
+        let p = Palette::of(ui);
+        kit::galley(ui.painter(), self.text.as_str(), theme::strong(14.0), p.text).size().x + self.tail(ui, &p).1
+    }
+
+    fn show(self, ui: &mut Ui, room: f32) -> Response {
+        let p = Palette::of(ui);
+        let (more, tail) = self.tail(ui, &p);
+        let g = kit::galley_fit(ui.painter(), &self.text, theme::strong(14.0), p.text, (room - tail).max(48.0));
+        let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + tail, 28.0), if self.here { Sense::hover() } else { Sense::click() });
+        let label = if self.more.is_empty() { self.text } else { format!("{}, {}", self.text, self.more) };
+        resp.widget_info(|| WidgetInfo::labeled(if self.here { Role::Label } else { Role::Link }, true, &label));
+        let on = !self.here && (resp.hovered() || resp.has_focus());
+        if on {
+            ui.painter().rect_filled(rect, 6, p.card_hover);
+        }
+        let x = rect.left() + 4.0;
+        let wide = g.size().x;
+        ui.painter().galley_with_override_text_color(pos2(x, rect.center().y - g.size().y / 2.0), g, if on || self.here || more.is_some() { p.text } else { p.dim });
+        if let Some(more) = more {
+            ui.painter().galley(pos2(x + wide + 6.0, rect.center().y - more.size().y / 2.0), more, p.accent);
+        }
+        if resp.has_focus() {
+            ui.painter().rect_stroke(rect, 6, Stroke::new(2.0, p.info), egui::StrokeKind::Outside);
+        }
+        if self.here { resp } else { resp.on_hover_cursor(CursorIcon::PointingHand) }
+    }
+}
+
+/// «+24,0 GB»
+fn plus(lang: Lang, bytes: u64) -> String {
+    format!("+{}", fmt_size(lang, bytes))
+}
+
+/// «24,0 GB más que el 3 de diciembre», si ha crecido.
+fn more_than(lang: Lang, g: &Ground, s: &Stone) -> Option<String> {
+    let past = g.past.filter(|_| s.grown > 0)?;
+    Some(lang.fill("{} más que {}", "{} more than {}", &[&fmt_size(lang, s.grown), &i18n::since_day(lang, past.when, Utc::now(), true)]))
 }
 
 /// «C:»
@@ -1042,13 +1153,13 @@ mod tests {
     const ROOT: &str = r"C:\";
 
     fn stone(name: &str, bytes: u64, inside: Vec<Stone>) -> Stone {
-        Stone { name: name.into(), path: format!(r"C:\{name}"), bytes, what: What::Folder, inside }
+        Stone { name: name.into(), path: format!(r"C:\{name}"), bytes, what: What::Folder, inside, grown: 0 }
     }
 
     fn land(layer: Layer, stones: Vec<Stone>) -> Land {
         let strata = vec![Stratum { layer, bytes: stones.iter().map(|s| s.bytes).sum(), stones }];
         let ground = Ground { strata, ..Ground::unknown(&Drive { root: ROOT.into(), label: String::new(), total: 1000, free: 100 }) };
-        Land { ground, next: None, work: None, done: None, old: false }
+        Land { ground, next: None, work: None, done: None, recalled: false, old: false }
     }
 
     fn names(s: &Spot, g: &Ground) -> Vec<String> {
@@ -1112,6 +1223,30 @@ mod tests {
         assert_eq!(look(10.0, 1), (1, 1), "lo primero se enseña en cuanto se sabe");
         assert_eq!([look(10.4, 2), look(10.9, 3)], [(1, 1); 2]);
         assert_eq!(look(11.3, 4), (4, 2));
+    }
+
+    /// Al abrir la página se ve cómo estaba, y ahí sigue hasta que se acaba de medir.
+    #[test]
+    fn mientras_se_mide_se_ve_lo_de_la_otra_vez() {
+        let ground = |bytes: u64| Box::new(land(Layer::Yours, vec![stone("x", bytes, Vec::new())]).ground);
+        let then = Utc::now() - chrono::Duration::days(3);
+        let mut st = DiskState { root: ROOT.into(), ..DiskState::default() };
+        st.lands.insert(ROOT.into(), Land { work: Some((7, 0.0)), ..land(Layer::Yours, Vec::new()) });
+        let mut tell = |id: u64, msg: GroundMsg| {
+            st.on_ground(id, msg);
+            let l = st.lands.get_mut(ROOT).unwrap();
+            let seen = (l.ground.strata[0].bytes, l.done.is_some_and(|d| d == then), l.recalled, l.next.is_some(), l.work.is_some());
+            // Se vuelve a medir.
+            l.work = l.work.or(Some((id + 1, 0.0)));
+            (seen, st.news)
+        };
+        assert_eq!(tell(6, GroundMsg::Before(then, ground(1))), ((0, false, false, false, true), 0), "es de otra medida");
+        assert_eq!(tell(7, GroundMsg::Before(then, ground(1))), ((1, true, true, false, true), 1));
+        assert_eq!(tell(7, GroundMsg::Partial(ground(2))), ((1, true, true, false, true), 1));
+        assert_eq!(tell(7, GroundMsg::Done(None)), ((1, true, true, false, false), 1), "no se ha podido medir");
+        assert_eq!(tell(8, GroundMsg::Done(Some(ground(3)))), ((3, false, false, false, false), 2));
+        // Lo que ya se sabe vale más que lo que se recuerda.
+        assert_eq!(tell(9, GroundMsg::Before(then, ground(1))), ((3, false, false, false, true), 2));
     }
 
     /// Solo se agranda o se encoge algo al entrar en ello o al salir.

@@ -79,6 +79,8 @@ pub enum Msg {
 }
 
 pub enum GroundMsg {
+    /// Cómo estaba la última vez, y cuándo fue.
+    Before(DateTime<Utc>, Box<Ground>),
     /// Lo que se lleva medido.
     Partial(Box<Ground>),
     /// `None`: no se pudo medir entero.
@@ -345,6 +347,9 @@ pub fn measure_disk(engine: Engine, tx: Tx, id: u64, mut drive: Drive, programs:
         if let Ok(all) = catch(|| engine.drives()) {
             drive = all.iter().find(|d| d.root == drive.root).cloned().unwrap_or(drive);
             tx.send(Msg::Drives(all));
+        }
+        if let Ok(Some((when, g))) = catch(|| engine.last_ground(&drive)) {
+            tx.send(Msg::Ground(id, GroundMsg::Before(when, Box::new(g))));
         }
         let send = |g: Ground| tx.send(Msg::Ground(id, GroundMsg::Partial(Box::new(g))));
         let done = catch(|| engine.ground(&drive, &programs, &cancel, &send)).ok().flatten();

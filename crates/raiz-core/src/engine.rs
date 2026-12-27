@@ -360,6 +360,12 @@ impl Engine {
         self.p.sys.drives()
     }
 
+    /// Cómo estaba un disco la última vez que se midió, y cuándo fue: para enseñar algo mientras se vuelve
+    /// a medir. De lo que hay dentro de cada cosa, solo lo primero.
+    pub fn last_ground(&self, drive: &Drive) -> Option<(chrono::DateTime<Utc>, Ground)> {
+        disk::memory::last(&self.p, drive)
+    }
+
     /// Mide en qué se va un disco. Tarda: la primera vez, minutos si es de los de plato. `progress` recibe
     /// cómo va, varias veces por segundo. `None` si se deja a medias.
     pub fn ground(&self, drive: &Drive, programs: &[Program], cancel: &AtomicBool, progress: &(dyn Fn(Ground) + Sync)) -> Option<Ground> {
@@ -382,7 +388,9 @@ impl Engine {
                 map.put(&dir, Rule::One(Layer::Data, mine(prog)), Some(&prog.name));
             }
         }
-        disk::measure(&self.p, drive.clone(), &map, cancel, progress)
+        let mut ground = disk::measure(&self.p, drive.clone(), &map, cancel, progress)?;
+        disk::memory::remember(&self.p, &mut ground, Utc::now());
+        Some(ground)
     }
 
     /// Tamaño, uso, procesos y arranque automático de un programa. Puede tardar (calcula

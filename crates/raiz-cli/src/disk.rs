@@ -3,7 +3,8 @@
 use std::io::IsTerminal;
 
 use anyhow::{Result, bail};
-use raiz_core::disk::{Ground, Layer};
+use chrono::Utc;
+use raiz_core::disk::{Ground, Layer, Stone};
 use raiz_core::model::Drive;
 use raiz_core::text::{self, Lang};
 use serde_json::json;
@@ -88,6 +89,13 @@ fn draw(lang: Lang, g: &Ground, elevated: bool) -> Vec<String> {
     // Sin nombre, los dos puntos de la unidad ya separan: «Disco D: 10 GB…».
     let name = if d.label.trim().is_empty() { unit.to_string() } else { format!("{unit} «{}»:", truncate(&d.label, 40)) };
     let mut out = vec![lang.fill("Disco {} {} ocupados de {}, {} libres.", "Drive {} {} used of {}, {} free.", &[&name, &size(used), &size(d.total), &size(d.free)])];
+    let now = Utc::now();
+    out.extend(text::free_since(lang, g, now));
+    let row = |x: &Stone, size: &str| {
+        // El nombre llega hasta donde acaba la barra: así los tamaños quedan en la misma columna.
+        let wide = NAME + BAR as usize - 1;
+        format!("  {} {} {}", pad(&truncate(&text::stone_label(lang, x), wide), wide), pad(size, 9), x.path).trim_end().to_string()
+    };
     // De todo el disco, como en la ventana: el dibujo de las barras y el tanto por ciento.
     for s in &g.strata {
         let cells = parts(s.bytes, d.total, BAR).max(u64::from(s.bytes > 0));
@@ -95,15 +103,18 @@ fn draw(lang: Lang, g: &Ground, elevated: bool) -> Vec<String> {
         out.push(String::new());
         out.push(format!("{} {} {} {share:>5}", pad(text::layer_label(lang, g, s.layer), NAME), pad(&"█".repeat(cells as usize), BAR as usize), pad(&size(s.bytes), 9)));
         for x in s.stones.iter().take(BIGGEST) {
-            // El nombre llega hasta donde acaba la barra: así los tamaños quedan en la misma columna.
-            let wide = NAME + BAR as usize - 1;
-            let line = format!("  {} {} {}", pad(&truncate(&text::stone_label(lang, x), wide), wide), pad(&size(x.bytes), 9), x.path);
-            out.push(line.trim_end().to_string());
+            out.push(row(x, &size(x.bytes)));
         }
         let more = s.stones.len().saturating_sub(BIGGEST);
         if more > 0 {
             out.push(format!("  {}", lang.fill("y {} más", "and {} more", &[&lang.number(more as u64)])));
         }
+    }
+    let grown = g.grown();
+    if let (Some(past), false) = (&g.past, grown.is_empty()) {
+        out.push(String::new());
+        out.push(lang.fill("Lo que más ha crecido desde {}:", "What has grown the most since {}:", &[&text::since_day(lang, past.when, now, false)]));
+        out.extend(grown.iter().take(BIGGEST).map(|(_, x)| row(x, &format!("+{}", size(x.grown)))));
     }
     if g.unseen > 0 {
         out.push(String::new());
@@ -125,7 +136,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
-    use raiz_core::disk::{Stone, Stratum, What};
+    use raiz_core::disk::{Stratum, What};
     use raiz_core::engine::Engine;
     use raiz_core::mem::NullSystem;
 
@@ -202,11 +213,11 @@ mod tests {
     }
 
     fn stone(name: &str, path: &str, bytes: u64) -> Stone {
-        Stone { name: name.into(), path: path.into(), bytes, what: What::Folder, inside: Vec::new() }
+        Stone { name: name.into(), path: path.into(), bytes, what: What::Folder, inside: Vec::new(), grown: 0 }
     }
 
     fn ground(used: u64, strata: Vec<Stratum>) -> Ground {
-        Ground { drive: drive(r"C:\", "", used + GB, GB), windows: true, strata, pending: 0, unseen: 0 }
+        Ground { drive: drive(r"C:\", "", used + GB, GB), windows: true, strata, pending: 0, unseen: 0, past: None }
     }
 
     fn layer(layer: Layer, bytes: u64) -> Stratum {
@@ -251,6 +262,25 @@ mod tests {
             assert_eq!(width(&top[..top.find("42").unwrap()]), width(&rows[0][..rows[0].find("9").unwrap()]), "{out:?}");
             assert!(out.iter().all(|l| !l.contains('\n')));
         }
+    }
+
+    /// Lo que ha crecido va al final, que es lo que se queda a la vista. Sin nada que contar, ni una línea.
+    #[test]
+    fn lo_que_ha_crecido_va_al_final() {
+        let stones = (1..=7).map(|i| Stone { grown: if i > 1 { i * GB } else { 0 }, ..stone(&format!("cosa{i}"), &format!(r"C:\{i}"), 50 * GB) }).collect();
+        let past = |free: u64| Some(raiz_core::disk::Past { when: Utc::now() - chrono::Duration::days(1), free: free * GB });
+        let g = Ground { past: past(4), ..ground(400 * GB, vec![Stratum { layer: Layer::Other, bytes: 350 * GB, stones }]) };
+        let out = draw(Lang::Es, &g, true);
+        assert_eq!(out[1], "Tienes 3,0 GB libres menos que ayer.");
+        let at = out.iter().position(|l| l == "Lo que más ha crecido desde ayer:").unwrap();
+        let rows: Vec<(&str, bool)> = out[at + 1..].iter().map(|l| (l.split_whitespace().next().unwrap(), l.contains("+7,0 GB"))).collect();
+        assert_eq!(rows, [("cosa7", true), ("cosa6", false), ("cosa5", false), ("cosa4", false), ("cosa3", false)]);
+        assert_eq!(draw(Lang::En, &g, true)[1], "You have 3.0 GB less free space than yesterday.");
+        let same = Ground { past: past(1), ..ground(GB, vec![layer(Layer::Other, GB)]) };
+        assert_eq!(draw(Lang::Es, &same, true).len(), draw(Lang::Es, &Ground { past: None, ..same.clone() }, true).len());
+        // En JSON, también.
+        let g = json(&Engine::demo(), &["disk", "c:", "--json"]);
+        assert!(g.past.is_some() && g.grown()[0].1.name == "Marea de Cobre");
     }
 
     #[test]

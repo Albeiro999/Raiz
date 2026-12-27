@@ -540,6 +540,30 @@ fn el_disco_se_recorre_con_el_teclado() {
     assert!(ui.find("Windows, ").is_empty() && ui.find("Datos de programas, ").is_empty(), "{}", ui.dump());
 }
 
+/// Lo que ha crecido está arriba y lleva a verlo. Fuera de la portada del disco también se dice cuánto.
+#[test]
+fn lo_que_ha_crecido_se_pulsa() {
+    let mut ui = Ui::new(Page::Disk);
+    ui.wait_for("Marea de Cobre, +24,0 GB");
+    let line = |ui: &Ui, start: &str| ui.find(start).iter().map(|n| (n.role(), Ui::name(n).to_string())).collect::<Vec<_>>();
+    assert!(line(&ui, "Lo que más ha crecido desde el ")[0].1.ends_with(':') && line(&ui, "Medido ").len() == 1, "{}", ui.dump());
+    assert_eq!(line(&ui, "Vídeos, +13,6 GB"), [(Role::Link, "Vídeos, +13,6 GB".to_string())]);
+    ui.tab_to("Marea de Cobre, +24,0 GB");
+    ui.key(Key::Enter, Modifiers::NONE);
+    assert!(ui.focused_name() == "Volver" && ui.find("24,0 GB más que el ").len() == 1 && !ui.find("Desinstalar").is_empty(), "{}", ui.dump());
+    ui.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(ui.focused_name(), "Marea de Cobre, 67,7 GB, +24,0 GB");
+    assert!(ui.find("Hollow Grove, 6,0 GB").iter().all(|n| !Ui::name(n).contains('+')));
+    // Con la ventana estrecha caben menos nombres, pero siempre lo que más.
+    ui.key(Key::Escape, Modifiers::NONE);
+    ui.size = vec2(900.0, 620.0);
+    ui.settle();
+    assert!(ui.find("Marea de Cobre, +24,0 GB").len() == 1 && ui.find("Descargas, +").is_empty(), "{}", ui.dump());
+    for n in ui.find("Medido ") {
+        assert!(n.bounds().unwrap().x1 <= 900.0 - 28.0, "se sale");
+    }
+}
+
 /// Con todo quieto no se gasta nada: ni en la portada con sus plantas, ni en el dibujo del disco.
 #[test]
 fn en_reposo_no_se_repinta() {

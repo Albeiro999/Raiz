@@ -442,7 +442,7 @@ impl RaizApp {
             Msg::Orphans(id, m) => self.on_orphans(ctx, id, m),
             Msg::Junk(id, m) => self.on_junk(ctx, id, m),
             Msg::Drives(list) => self.on_drives(list),
-            Msg::Ground(id, m) => self.on_ground(id, m),
+            Msg::Ground(id, m) => self.land.on_ground(id, m),
             Msg::Update { asked, result } => self.on_update(ctx, asked, result),
         }
     }

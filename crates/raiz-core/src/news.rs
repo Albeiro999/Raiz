@@ -49,7 +49,7 @@ struct Sprout {
 }
 
 /// El nombre sin lo que cambia al actualizarse.
-fn name_key(name: &str) -> String {
+pub(crate) fn name_key(name: &str) -> String {
     let full = name.trim().to_lowercase();
     let noise = |w: &str| {
         let number = w.strip_prefix('v').unwrap_or(w);

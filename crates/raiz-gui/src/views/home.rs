@@ -6,7 +6,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use chrono::{DateTime, Datelike, Local, Utc};
+use chrono::{DateTime, Utc};
 use egui::epaint::Mesh;
 use egui::text::LayoutJob;
 use egui::Galley;
@@ -15,7 +15,7 @@ use raiz_core::model::Program;
 
 use crate::app::{IDLE_DAYS, Inventory, Page, RaizApp, plant_seed};
 use crate::garden::{Ground, Plant, Plot, Roots, Vigor, disc, sky};
-use crate::i18n::{Lang, fmt_ago, fmt_date, fmt_size};
+use crate::i18n::{Lang, fmt_ago, fmt_size, since_day};
 use crate::theme::{self, Palette, Soil};
 use crate::views::programs::Filter;
 use crate::{icons, kit, worker};
@@ -123,29 +123,6 @@ fn choose<'a>(all: Vec<&'a Program>, news: &HashMap<String, DateTime<Utc>>, n: u
         }
         apart = rest.len();
     }
-}
-
-/// «hoy», «ayer» o «el 20 de diciembre».
-fn since_day(lang: Lang, when: DateTime<Utc>, now: DateTime<Utc>, after: bool) -> String {
-    const ES: [&str; 12] = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
-    const EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    let day = |t: DateTime<Utc>| t.with_timezone(&Local).date_naive();
-    let d = day(when);
-    let m = d.month0() as usize;
-    let days = (day(now) - d).num_days();
-    match days {
-        ..=0 => return lang.pick("hoy", "today").into(),
-        1 => return lang.pick("ayer", "yesterday").into(),
-        _ => {}
-    }
-    // Sin el año, una fecha de hace casi un año parecería de ahora.
-    let text = if days >= 330 {
-        lang.pick(format!("el {}", fmt_date(lang, d)), fmt_date(lang, d))
-    } else {
-        lang.pick(format!("el {} de {}", d.day(), ES[m]), format!("{} {}", EN[m], d.day()))
-    };
-    // «desde el 20…» / «no estaba el 20…»; en inglés, «since December 20» / «on December 20».
-    if after && lang == Lang::En { format!("on {text}") } else { text }
 }
 
 fn new_tip(lang: Lang, when: DateTime<Utc>, now: DateTime<Utc>) -> String {
@@ -703,7 +680,7 @@ mod tests {
 
     #[test]
     fn la_frase_de_los_brotes() {
-        let now = Local::now().with_timezone(&Utc);
+        let now = Utc::now();
         let days = |n| now - chrono::Duration::days(n);
         assert_eq!(news_line(Lang::Es, &["A"], 3, days(0), now), "1 programa nuevo desde hoy: A.");
         assert_eq!(news_line(Lang::En, &["A", "B"], 3, days(1), now), "2 new programs since yesterday: A and B.");

@@ -11,11 +11,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::model::Drive;
 use crate::platform::{FileSystem, Platform, Weighed};
 use crate::{steam, store, winpath};
+
+pub(crate) mod memory;
 
 /// Las capas, de arriba abajo. Encima está el cielo: lo libre.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -94,6 +97,13 @@ pub enum What {
     Windows(Part),
 }
 
+impl What {
+    /// Puede haber varias en una capa: solo se distinguen por dónde están.
+    fn is_loose(&self) -> bool {
+        matches!(self, What::Folder | What::File | What::Account | What::Package)
+    }
+}
+
 /// Una cosa que ocupa.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stone {
@@ -105,6 +115,13 @@ pub struct Stone {
     pub what: What,
     /// Lo mayor que tiene dentro, de más a menos. Lo que falta hasta `bytes` son cosas pequeñas.
     pub inside: Vec<Stone>,
+    /// Lo que ha crecido desde lo que dice [`Ground::past`], si es como para contarlo.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub grown: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +144,15 @@ pub struct Ground {
     pub pending: u64,
     /// Carpetas que no se dejan leer: cuentan en la capa de Windows.
     pub unseen: usize,
+    /// El otro día con el que se compara. `None`: es la primera vez, o aún no se ha acabado de medir.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub past: Option<Past>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Past {
+    pub when: DateTime<Utc>,
+    pub free: u64,
 }
 
 /// Qué se hace al llegar a un sitio conocido.
@@ -197,7 +223,7 @@ impl Map {
         m.aside(&at(&d.windows, r"SoftwareDistribution\Download"), One(Windows, What::Windows(Part::Updates)));
         m.aside(&at(&d.windows, "Installer"), One(Windows, What::Windows(Part::Installers)));
         m.put(&at(root, "$Recycle.Bin"), One(Trash, What::Bin), None);
-        m.put(&at(&d.program_data, "Raiz"), One(Kept, What::Kept), None);
+        m.put(&d.quarantine, One(Kept, What::Kept), None);
         m.put(&at(root, "$Raiz"), One(Kept, What::Kept), None);
         m.put(&d.temp, One(Trash, What::Temp), None);
 
@@ -417,7 +443,7 @@ impl State {
         let mut inside: HashMap<u32, Vec<Stone>> = HashMap::new();
         for (node, name, bytes) in std::mem::take(&mut self.files) {
             let path = winpath::join(&self.path(node), &name);
-            inside.entry(node).or_default().push(Stone { name, path, bytes, what: What::File, inside: Vec::new() });
+            inside.entry(node).or_default().push(Stone { name, path, bytes, what: What::File, inside: Vec::new(), grown: 0 });
         }
         // Las de dentro van después que la suya: del final al principio, cada una llega ya sumada.
         for i in (0..self.nodes.len() as u32).rev() {
@@ -428,7 +454,7 @@ impl State {
             self.nodes[parent as usize].bytes += bytes;
             if bytes >= min {
                 let (name, path) = (self.nodes[i as usize].name.to_string(), self.path(i));
-                let stone = Stone { name, path, bytes, what: What::Folder, inside: sorted(inside.remove(&i).unwrap_or_default()) };
+                let stone = Stone { name, path, bytes, what: What::Folder, inside: sorted(inside.remove(&i).unwrap_or_default()), grown: 0 };
                 inside.entry(parent).or_default().push(stone);
             }
         }
@@ -542,9 +568,16 @@ impl Walk<'_> {
 }
 
 impl Ground {
+    /// Lo que más ha crecido, de más a menos.
+    pub fn grown(&self) -> Vec<(Layer, &Stone)> {
+        let mut out: Vec<_> = self.strata.iter().flat_map(|s| s.stones.iter().map(|x| (s.layer, x))).filter(|(_, x)| x.grown > 0).collect();
+        out.sort_by_key(|(_, x)| std::cmp::Reverse(x.grown));
+        out
+    }
+
     /// Un disco del que todavía no se ha mirado nada.
     pub fn unknown(drive: &Drive) -> Self {
-        Self { drive: drive.clone(), windows: false, strata: Vec::new(), pending: drive.total.saturating_sub(drive.free), unseen: 0 }
+        Self { drive: drive.clone(), windows: false, strata: Vec::new(), pending: drive.total.saturating_sub(drive.free), unseen: 0, past: None }
     }
 
     /// Lo que se lleva medido, por capas. Al acabar, con lo que hay dentro de cada cosa y lo que ocupan
@@ -559,10 +592,9 @@ impl Ground {
         for (i, root) in st.roots.iter().enumerate() {
             let layer = &mut strata[at(root.layer)];
             layer.bytes += root.bytes;
-            let stone = Stone { name: root.name.clone(), path: root.path.clone(), bytes: root.bytes, what: root.what.clone(), inside: inside.remove(&(i as u32)).unwrap_or_default() };
-            let alone = matches!(root.what, What::Folder | What::File | What::Account | What::Package);
+            let stone = Stone { name: root.name.clone(), path: root.path.clone(), bytes: root.bytes, what: root.what.clone(), inside: inside.remove(&(i as u32)).unwrap_or_default(), grown: 0 };
             match known.get(&(root.layer, &root.what)) {
-                Some(same) if !alone => layer.stones[*same].join(stone),
+                Some(same) if !root.what.is_loose() => layer.stones[*same].join(stone),
                 _ => {
                     known.insert((root.layer, &root.what), layer.stones.len());
                     layer.stones.push(stone);
@@ -576,7 +608,7 @@ impl Ground {
             rest.bytes += left;
             let points = points.min(left);
             for (part, bytes, path) in [(Part::RestorePoints, points, ""), (Part::System, left - points, home)] {
-                rest.stones.push(Stone { name: winpath::file_name(path), path: path.into(), bytes, what: What::Windows(part), inside: Vec::new() });
+                rest.stones.push(Stone { name: winpath::file_name(path), path: path.into(), bytes, what: What::Windows(part), inside: Vec::new(), grown: 0 });
             }
             left = 0;
         }
@@ -585,7 +617,7 @@ impl Ground {
             s.stones = sorted(std::mem::take(&mut s.stones));
         }
         strata.retain(|s| s.bytes > 0);
-        Self { drive: drive.clone(), windows: !home.is_empty(), strata, pending: left, unseen: st.unseen }
+        Self { drive: drive.clone(), windows: !home.is_empty(), strata, pending: left, unseen: st.unseen, past: None }
     }
 }
 

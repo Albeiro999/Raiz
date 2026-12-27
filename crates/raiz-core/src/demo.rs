@@ -26,6 +26,7 @@ use crate::platform::{FileSystem, KnownDirs, Platform, REG_NONE, RegValue, Regis
 use crate::winpath;
 
 pub(crate) mod epic;
+mod disks;
 mod files;
 mod games;
 mod history;
@@ -1699,14 +1700,14 @@ pub fn demo_platform() -> Platform {
         delivery: Mutex::new(files::DELIVERY),
     };
 
-    news::add(Platform {
+    disks::add(news::add(Platform {
         reg,
         fs,
         sys: Arc::new(sys),
         env: Arc::new(dirs.env_map().into_iter().collect::<HashMap<_, _>>()),
         dirs,
         demo: true,
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -1907,7 +1908,9 @@ mod tests {
     use crate::engine::Engine;
 
     fn ground(e: &Engine, i: usize) -> Ground {
-        e.ground(&e.drives()[i], &e.programs(), &AtomicBool::new(false), &|_| {}).unwrap()
+        let mut all = e.programs();
+        all.extend(e.store_programs());
+        e.ground(&e.drives()[i], &all, &AtomicBool::new(false), &|_| {}).unwrap()
     }
 
     /// Lo mayor de una capa: su nombre.
@@ -1922,15 +1925,15 @@ mod tests {
         assert_eq!(drives.iter().map(|d| (d.root.as_str(), d.label.as_str(), d.total / GB)).collect::<Vec<_>>(), [(r"C:\", "", 476), (r"D:\", "Juegos", 931)]);
         for (i, layers) in [(0, &[Layer::Yours, Layer::Programs, Layer::Games, Layer::Data, Layer::Trash, Layer::Other, Layer::Windows][..]), (1, &[Layer::Games, Layer::Other, Layer::Windows][..])] {
             let g = ground(&e, i);
-            // De Raíz solo está el historial: casi nada.
-            assert_eq!(g.strata.iter().filter(|s| s.layer != Layer::Kept || s.bytes > MB).map(|s| s.layer).collect::<Vec<_>>(), layers, "{i}");
+            // Raíz aún no ha guardado nada: sus apuntes no cuentan como guardado.
+            assert_eq!(g.strata.iter().map(|s| s.layer).collect::<Vec<_>>(), layers, "{i}");
             assert_eq!(g.strata.iter().map(|s| s.bytes).sum::<u64>(), g.drive.total - g.drive.free, "{i}");
             assert_eq!((g.pending, g.unseen), (0, 0));
         }
         let c = ground(&e, 0);
         assert_eq!(top(&c, Layer::Games), "Marea de Cobre");
         assert_eq!(top(&c, Layer::Other), "Proyectos");
-        for (layer, first) in [(Layer::Programs, "Common Files"), (Layer::Data, ".ollama"), (Layer::Trash, "$Recycle.Bin")] {
+        for (layer, first) in [(Layer::Programs, "Adobe Acrobat (64-bit)"), (Layer::Data, ".ollama"), (Layer::Trash, "$Recycle.Bin")] {
             assert_eq!(top(&c, layer), first);
         }
         let yours = &c.strata.iter().find(|s| s.layer == Layer::Yours).unwrap().stones[0];
@@ -1947,6 +1950,19 @@ mod tests {
         assert_eq!(top(&d, Layer::Games), "Vastlands of Oru");
         assert_eq!(top(&d, Layer::Other), "Copias");
         assert!(d.strata.last().unwrap().bytes < GB);
+    }
+
+    /// Desde hace 24 días: el juego que se actualizó y lo de la boda. Y se enseña lo de entonces al empezar.
+    #[test]
+    fn el_mapa_dice_que_ha_crecido() {
+        let e = Engine::demo();
+        for (i, free, grown) in [(0, 110, vec![("Marea de Cobre", 24), ("Videos", 13), ("Downloads", 6), ("Docker", 5)]), (1, 331, vec![("Vastlands of Oru", 12)])] {
+            let (when, old) = e.last_ground(&e.drives()[i]).unwrap();
+            assert_eq!(((Utc::now() - when).num_days(), old.pending / GB), (24, grown.iter().map(|g| g.1).sum::<u64>() + u64::from(i == 0)));
+            let g = ground(&e, i);
+            assert_eq!((g.past.unwrap().when, g.past.unwrap().free / GB), (when, free));
+            assert_eq!(g.grown().iter().map(|(_, s)| (s.name.as_str(), s.grown / GB)).collect::<Vec<_>>(), grown);
+        }
     }
 
     #[test]

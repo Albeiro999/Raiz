@@ -8,12 +8,12 @@ use crate::model::*;
 use crate::platform::{KnownDirs, RegValue, Registry};
 use crate::text::{Lang, layer_label};
 
-const GB: u64 = 1 << 30;
+pub(super) const GB: u64 = 1 << 30;
 
-struct Pc {
-    fs: Arc<MemFs>,
+pub(super) struct Pc {
+    pub(super) fs: Arc<MemFs>,
     reg: Arc<MemRegistry>,
-    drives: Vec<Drive>,
+    pub(super) drives: Vec<Drive>,
     points: Option<u64>,
     /// Lo que dice Windows al acabar de medir.
     now: Option<DiskSpace>,
@@ -25,7 +25,7 @@ impl Pc {
         Self { fs: Arc::default(), reg: Arc::new(MemRegistry::new()), drives: vec![drive(r"C:\", 500, 100), drive(r"D:\", 1000, 900)], points: None, now: None }
     }
 
-    fn put(&self, path: &str, gb: u64) -> &Self {
+    pub(super) fn put(&self, path: &str, gb: u64) -> &Self {
         self.fs.add_file(path, gb * GB, SystemTime::now());
         self
     }
@@ -37,13 +37,13 @@ impl Pc {
         self
     }
 
-    fn engine(&self) -> Engine {
+    pub(super) fn engine(&self) -> Engine {
         let dirs = KnownDirs::standard("Ana");
         let sys = NullSystem { drives: self.drives.clone(), points: self.points, disk: Mutex::new(self.now), ..Default::default() };
         Engine::new(Platform { reg: self.reg.clone(), fs: self.fs.clone(), sys: Arc::new(sys), env: Arc::new(dirs.env_map()), dirs, demo: false })
     }
 
-    fn ground(&self, drive: usize) -> Ground {
+    pub(super) fn ground(&self, drive: usize) -> Ground {
         let e = self.engine();
         e.ground(&self.drives[drive], &e.programs(), &AtomicBool::new(false), &|now| check(&now)).unwrap()
     }
@@ -71,7 +71,7 @@ fn stone<'a>(list: &'a [Stone], name: &str) -> &'a Stone {
 }
 
 /// Un equipo con un poco de todo.
-fn pc() -> Pc {
+pub(super) fn pc() -> Pc {
     let pc = Pc::new();
     let home = r"C:\Users\Ana";
     pc.put(r"C:\Windows\System32\ntoskrnl.exe", 30).put(r"C:\Windows\Temp\cab_1.tmp", 1).put(r"C:\Windows\SoftwareDistribution\Download\x\y.cab", 3).put(r"C:\Windows\Installer\1a.msp", 2);
@@ -107,7 +107,7 @@ fn cada_cosa_en_su_capa() {
     assert_eq!(layer(&g, Layer::Games), [("Counter-Strike 2", 60)]);
     assert_eq!(layer(&g, Layer::Data), [(".ollama", 7), ("Discord", 2), ("NVIDIA", 2), ("WindowsStore", 1)]);
     assert_eq!(layer(&g, Layer::Trash), [("$Recycle.Bin", 10), ("Temp", 4)]);
-    assert_eq!(layer(&g, Layer::Kept), [("Raiz", 4)]);
+    assert_eq!(layer(&g, Layer::Kept), [("quarantine", 4)]);
     assert_eq!(layer(&g, Layer::Other), [("máquinas", 25), ("Luis", 15), ("juego.iso", 6)]);
     // Lo que queda hasta los 400 ocupados: el propio Windows, los puntos de restauración y su otra copia de «a.dll».
     assert_eq!(layer(&g, Layer::Windows), [("Windows", 185), ("hiberfil.sys", 12), ("Windows.old", 9), ("pagefile.sys", 9), ("Download", 3), ("Installer", 2)]);
@@ -214,10 +214,8 @@ fn se_puede_dejar() {
 /// se cree a Windows, sin pasar de lo que queda.
 #[test]
 fn lo_que_dice_windows_al_acabar() {
-    let mut pc = pc();
-    pc.now = Some(DiskSpace { total: 500 * GB, free: 90 * GB });
     for (points, want) in [(20, vec![("Windows", 175), ("", 20)]), (999, vec![("", 195)])] {
-        pc.points = Some(points * GB);
+        let pc = Pc { now: Some(DiskSpace { total: 500 * GB, free: 90 * GB }), points: Some(points * GB), ..pc() };
         let g = pc.ground(0);
         check(&g);
         assert_eq!((g.drive.free, &layer(&g, Layer::Windows)[..want.len()]), (90 * GB, &want[..]));

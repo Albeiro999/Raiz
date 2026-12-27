@@ -144,12 +144,45 @@ pub fn fmt_day(lang: Lang, d: DateTime<Utc>, days: u32) -> String {
     fmt_date(lang, local(d).map_or_else(|| d.date_naive(), |l| l.date_naive()))
 }
 
-/// «marzo de 2025» / «March 2025».
-pub fn fmt_month(lang: Lang, d: DateTime<Utc>) -> String {
+fn month(lang: Lang, d: NaiveDate) -> &'static str {
     const ES: [&str; 12] = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
     const EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    let m = d.month0() as usize;
-    lang.pick(format!("{} de {}", ES[m], d.year()), format!("{} {}", EN[m], d.year()))
+    lang.pick(ES, EN)[d.month0() as usize]
+}
+
+/// «marzo de 2025» / «March 2025».
+pub fn fmt_month(lang: Lang, d: DateTime<Utc>) -> String {
+    let m = month(lang, d.date_naive());
+    lang.pick(format!("{m} de {}", d.year()), format!("{m} {}", d.year()))
+}
+
+/// Para seguir una frase: «hoy», «ayer» o «el 20 de diciembre». `on`: detrás no va «since», sino la fecha
+/// sola, y en inglés le falta su «on».
+pub fn since_day(lang: Lang, when: DateTime<Utc>, now: DateTime<Utc>, on: bool) -> String {
+    let day = |t: DateTime<Utc>| local(t).map_or_else(|| t.date_naive(), |l| l.date_naive());
+    let d = day(when);
+    let days = (day(now) - d).num_days();
+    let text = match days {
+        ..=0 => return lang.pick("hoy", "today").into(),
+        1 => return lang.pick("ayer", "yesterday").into(),
+        2..330 => lang.pick(format!("el {} de {}", d.day(), month(lang, d)), format!("{} {}", month(lang, d), d.day())),
+        // Sin el año, una fecha de hace casi un año parecería de ahora.
+        _ => lang.pick(format!("el {}", fmt_date(lang, d)), fmt_date(lang, d)),
+    };
+    if on && lang == Lang::En { format!("on {text}") } else { text }
+}
+
+/// «Tienes 50 GB libres menos que el 3 de diciembre.» Nada, si es casi lo mismo o no hay con qué comparar.
+pub fn free_since(lang: Lang, g: &Ground, now: DateTime<Utc>) -> Option<String> {
+    let past = g.past?;
+    let change = past.free.abs_diff(g.drive.free);
+    let (size, day) = (fmt_size(lang, change), since_day(lang, past.when, now, true));
+    let text = if past.free > g.drive.free {
+        lang.fill("Tienes {} libres menos que {}.", "You have {} less free space than {}.", &[&size, &day])
+    } else {
+        lang.fill("Tienes {} libres más que {}.", "You have {} more free space than {}.", &[&size, &day])
+    };
+    (change >= crate::disk::memory::enough(g.drive.total)).then_some(text)
 }
 
 // ---------------------------------------------------------------- nombres de las cosas
@@ -552,6 +585,7 @@ mod tests {
                 assert!(!fmt_day(lang, d, u32::MAX).is_empty());
                 assert!(!fmt_ago(lang, d).is_empty());
                 assert!(!fmt_month(lang, d).is_empty());
+                assert!(!since_day(lang, d, now, true).is_empty() && !since_day(lang, now, d, false).is_empty());
             }
         }
         assert_eq!(fmt_ago(Lang::En, now + Duration::days(5)), "today");
@@ -559,6 +593,30 @@ mod tests {
         assert!(!fmt_date(Lang::En, NaiveDate::MAX).is_empty());
         assert_eq!(fmt_date(Lang::Es, NaiveDate::from_ymd_opt(2024, 3, 9).unwrap()), "09/03/2024");
         assert_eq!(fmt_date(Lang::En, NaiveDate::from_ymd_opt(2024, 3, 9).unwrap()), "9 Mar 2024");
+    }
+
+    #[test]
+    fn desde_que_dia() {
+        let now = "2026-12-27T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let say = |days: i64, on: bool| [Lang::Es, Lang::En].map(|l| since_day(l, now - Duration::days(days), now, on));
+        assert_eq!([say(-3, true), say(0, true), say(1, true)], [["hoy", "today"], ["hoy", "today"], ["ayer", "yesterday"]]);
+        assert_eq!((say(24, false), say(24, true)), (["el 3 de diciembre".to_string(), "December 3".into()], ["el 3 de diciembre".into(), "on December 3".into()]));
+        assert_eq!([say(329, false), say(330, true)], [["el 1 de febrero", "February 1"], ["el 31/01/2026", "on 31 Jan 2026"]]);
+    }
+
+    /// Solo se dice si es como para notarlo.
+    #[test]
+    fn lo_libre_de_mas_o_de_menos() {
+        let now = "2026-12-27T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let say = |total: u64, was: u64, is: u64| {
+            let past = Some(crate::disk::Past { when: now - Duration::days(24), free: was << 20 });
+            let g = Ground { past, ..Ground::unknown(&Drive { root: r"C:\".into(), label: String::new(), total: total << 30, free: is << 20 }) };
+            [Lang::Es, Lang::En].map(|l| free_since(l, &g, now).unwrap_or_default())
+        };
+        assert_eq!(say(476, 110_000, 60_000), ["Tienes 48,8 GB libres menos que el 3 de diciembre.", "You have 48.8 GB less free space than on December 3."]);
+        assert_eq!(say(476, 60_000, 60_500), ["Tienes 500 MB libres más que el 3 de diciembre.", "You have 500 MB more free space than on December 3."]);
+        assert_eq!([say(476, 60_000, 60_499), say(476, 60_000, 59_501), say(1000, 60_000, 61_023)], [["", ""]; 3]);
+        assert!(free_since(Lang::Es, &Ground::unknown(&Drive { root: String::new(), label: String::new(), total: 9, free: 9 }), now).is_none());
     }
 
     #[test]
