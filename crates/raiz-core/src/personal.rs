@@ -569,7 +569,8 @@ impl Spot {
 
     /// Qué delata un archivo de esta carpeta.
     fn file(&self, e: &FsEntry) -> Option<Personal> {
-        if e.size == 0 {
+        // Vacío no es de nadie. De lo que solo está en la nube no se sabe: aquí no ocupa.
+        if e.size == 0 && !e.remote {
             return None;
         }
         if self.known.is_some() {
@@ -727,6 +728,14 @@ mod tests {
             let top = format!(r"{ROAMING}\{}", file.split('\\').next().unwrap());
             assert_eq!(inspect(&plat(&[(&full, 10)]), &top), Some(want), "{file}");
         }
+    }
+
+    #[test]
+    fn lo_que_solo_esta_en_la_nube_tambien_se_reconoce() {
+        let fs = MemFs::new();
+        fs.add_remote(r"C:\Users\Ana\OneDrive\Llavero\mia.kdbx", 10, SystemTime::UNIX_EPOCH);
+        let p = Platform { fs: Arc::new(fs), ..plat(&[]) };
+        assert_eq!(inspect(&p, r"C:\Users\Ana\OneDrive\Llavero"), Some(Personal::Passwords));
     }
 
     #[test]

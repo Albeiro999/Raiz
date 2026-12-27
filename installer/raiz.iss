@@ -131,22 +131,37 @@ begin
 end;
 
 // Un programa en marcha no se puede abrir para escribir.
-function CliRunning: Boolean;
+function InUse(const Name: String): Boolean;
 begin
   Result := False;
-  if FileExists(ExpandConstant('{app}\raiz-cli.exe')) then
+  if FileExists(ExpandConstant('{app}\' + Name)) then
   try
-    TFileStream.Create(ExpandConstant('{app}\raiz-cli.exe'), fmOpenReadWrite or fmShareDenyNone).Free;
+    TFileStream.Create(ExpandConstant('{app}\' + Name), fmOpenReadWrite or fmShareDenyNone).Free;
   except
     Result := True;
   end;
 end;
 
-// raiz-cli no pone marca y, abierta, el desinstalador la dejaría en el disco diciendo que todo fue bien.
+// Si se desinstala desde la propia Raíz, puede estar acabando de cerrarse: se le da un momento.
+function Running: Boolean;
+var
+  I: Integer;
+begin
+  for I := 1 to 20 do
+  begin
+    Result := InUse('raiz.exe') or InUse('raiz-cli.exe');
+    if not Result then
+      Exit;
+    Sleep(250);
+  end;
+end;
+
+// raiz-cli no pone marca, y raiz.exe la suelta al cerrar la ventana aunque siga esperando a que acabe
+// otro desinstalador. El de Raíz las dejaría en el disco diciendo que todo fue bien.
 function InitializeUninstall: Boolean;
 begin
   Result := not (UninstallSilent and CheckForMutexes('{#Mutexes}'));
-  while Result and CliRunning do
+  while Result and Running do
     Result := not UninstallSilent and
       (MsgBox(FmtMessage(SetupMessage(msgUninstallAppRunningError), ['Raíz']), mbError, MB_OKCANCEL) = IDOK);
 end;

@@ -485,6 +485,7 @@ pub fn wiz_empty(engine: Engine, tx: Tx, wid: u64, record_id: String) {
 pub struct BatchControl {
     stop: Arc<AtomicBool>,
     skip: Arc<AtomicBool>,
+    left: Arc<AtomicBool>,
 }
 
 impl BatchControl {
@@ -497,6 +498,11 @@ impl BatchControl {
     }
     pub fn stopping(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
+    }
+    /// Se ha cerrado la ventana: además, no se empieza a quitar nada sin nadie delante.
+    pub fn leave(&self) {
+        self.left.store(true, Ordering::SeqCst);
+        self.stop();
     }
 }
 
@@ -523,6 +529,9 @@ fn batch_one(engine: &Engine, prog: &Program, ctl: &BatchControl, permanent: boo
     let report = engine.scan(prog, &anchors, ScanMode::AfterUninstall, &|_| {});
     if report.still_installed {
         return set(BatchStatus::StillInstalled);
+    }
+    if ctl.left.load(Ordering::SeqCst) {
+        return set(BatchStatus::Cancelled);
     }
     set(BatchStatus::Removing);
     let stays = report.stays();
@@ -821,5 +830,24 @@ mod tests {
         assert_eq!(last[0], BatchStatus::Skipped);
         assert!(matches!(last[1], BatchStatus::Done { freed, .. } if freed > 0), "{:?}", last[1]);
         assert_eq!(last[2], BatchStatus::Cancelled);
+    }
+
+    /// «Parar» termina con el que está; al cerrar la ventana ya no se empieza a quitar nada.
+    #[test]
+    fn al_cerrar_no_se_quita_nada_mas() {
+        for close in [false, true] {
+            let engine = Engine::demo();
+            let vlc = engine.programs().into_iter().find(|p| p.name.contains("VLC")).unwrap();
+            let before = engine.history().len();
+            let (ctl, last) = (BatchControl::default(), std::cell::RefCell::new(BatchStatus::Pending));
+            batch_one(&engine, &vlc, &ctl, false, &|s| {
+                if s == BatchStatus::Scanning {
+                    if close { ctl.leave() } else { ctl.stop() }
+                }
+                *last.borrow_mut() = s;
+            });
+            assert_eq!(*last.borrow() == BatchStatus::Cancelled, close, "{last:?}");
+            assert_eq!(engine.history().len() == before, close);
+        }
     }
 }

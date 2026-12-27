@@ -169,8 +169,8 @@ impl Net {
     }
 
     /// Devuelve a su sitio lo que falte. Con `last` el desinstalador ya ha acabado y la red se quita.
-    /// Da las carpetas y claves que han vuelto.
-    pub(crate) fn pull(&self, p: &Platform, last: bool) -> Vec<Target> {
+    /// Da las carpetas y claves que han vuelto, y si ya no hay red.
+    pub(crate) fn pull(&self, p: &Platform, last: bool) -> (Vec<Target>, bool) {
         let mut back = Vec::new();
         let (mut all, mut pauses) = (true, PAUSES);
         for folder in &self.sheet.folders {
@@ -203,7 +203,7 @@ impl Net {
         if all && last {
             self.remove(p);
         }
-        back
+        (back, all && last)
     }
 
     fn put_back(&self, p: &Platform, f: &File, last: bool) -> bool {
@@ -267,12 +267,13 @@ fn lost(path: &str, now: Option<&RegTree>, then: &RegTree) -> bool {
 }
 
 /// Recoge las redes de un Raíz que se cerró a la mitad: lo que falte vuelve a su sitio. Da las que
-/// siguen puestas porque son de hace un momento: su desinstalador puede no haber acabado.
+/// siguen puestas: si son de hace un momento, su desinstalador puede no haber acabado; si no, es que
+/// algo no ha podido volver.
 pub(crate) fn recover(p: &Platform) -> Vec<Net> {
-    let mut fresh = Vec::new();
+    let mut left = Vec::new();
     let nets: Vec<_> = base(p).map(|d| p.fs.list_dir(&d)).unwrap_or_default().into_iter().filter(|e| e.is_dir && !e.is_link && p.fs.is_trusted(&e.path)).collect();
     if nets.is_empty() {
-        return fresh;
+        return left;
     }
     // La de otro Raíz que sigue abierto está en uso.
     let me = std::process::id();
@@ -288,16 +289,16 @@ pub(crate) fn recover(p: &Platform) -> Vec<Net> {
         match sheet {
             Some(sheet) => {
                 let net = Net { sheet, ..net };
-                net.pull(p, last);
-                if !last {
-                    fresh.push(net);
+                let (_, gone) = net.pull(p, last);
+                if !gone {
+                    left.push(net);
                 }
             }
             // Sin apunte no se llegó a abrir ningún desinstalador.
             None => net.remove(p),
         }
     }
-    fresh
+    left
 }
 
 #[cfg(test)]
@@ -448,9 +449,10 @@ mod tests {
     fn leave(pc: &Pc, e: &Engine) -> (Program, Anchors) {
         let prog = e.programs().into_iter().find(|p| p.name.starts_with("Notepad++")).unwrap();
         let anchors = e.prepare(&prog);
+        let before = nets(e);
         pc.sys.lock().unwrap().left.store(true, Ordering::Relaxed);
         assert_eq!(e.run_uninstaller(&prog, true, false, &AtomicBool::new(false)).unwrap(), UninstallOutcome::Cancelled);
-        assert!(nets(e) == 1 && e.unfinished());
+        assert!(nets(e) == before + 1 && e.unfinished());
         (prog, anchors)
     }
 
@@ -517,6 +519,11 @@ mod tests {
         pc.fs.remove_dir_all(DATA).unwrap();
         let mine = e.p.fs.list_dir(&base(&e.p).unwrap())[0].path.clone();
         pc.fs.rename(&mine, r"C:\ProgramData\Raiz\red\20260101-101010-000-7").unwrap();
+        // Algo ocupa su sitio: la red espera a que se quite.
+        let backup = winpath::parent(NOTE).unwrap();
+        pc.fs.add_file(&backup, 3, SystemTime::now());
+        assert!(recover(&e.p).len() == 1 && nets(&e) == 1);
+        pc.fs.remove_file(&backup).unwrap();
         assert!(recover(&e.p).is_empty() && nets(&e) == 0);
         assert_eq!(pc.text(NOTE).as_deref(), Some("la lista de la compra"));
     }
@@ -549,19 +556,59 @@ mod tests {
         }
     }
 
+    /// Si algo no pudo volver, la red se queda; y lo que después se quita a propósito no resucita.
+    #[test]
+    fn lo_que_no_pudo_volver_tampoco_resucita() {
+        let pc = pc();
+        let e = pc.raiz(|fs, reg| {
+            takes_all(fs, reg);
+            fs.add_file(&winpath::parent(NOTE).unwrap(), 3, SystemTime::now());
+        });
+        let mut r = quit(&e, true);
+        assert!(nets(&e) == 1 && !e.unfinished() && !pc.fs.exists(NOTE));
+        r.items.iter_mut().for_each(|i| i.selected = true);
+        let prog = Program { name: "Notepad++ (64-bit x64)".into(), ..Default::default() };
+        e.execute(&prog, &r, &crate::engine::ExecuteOptions { permanent: true, forced: false }).unwrap();
+        assert!(recover(&e.p).is_empty() && nets(&e) == 0 && !pc.fs.exists(DATA));
+    }
+
     /// Se deja de esperar y se vuelve a quitar: cada vez tiene su red, y la primera no se lleva la segunda.
     #[test]
     fn dos_veces_el_mismo() {
         let pc = pc();
         let e = pc.raiz(|_, _| {});
         leave(&pc, &e);
+        // Entre una vez y otra la nota ha cambiado: vuelve la última.
+        pc.fs.remove_file(NOTE).unwrap();
+        pc.fs.add_file_bytes(NOTE, b"otra lista".to_vec(), SystemTime::now());
         leave(&pc, &e);
+        pc.fs.remove_dir_all(DATA).unwrap();
         let first = pc.sys.lock().unwrap().open.lock().unwrap().remove(0);
         first.0.unwrap()();
+        assert_eq!(pc.text(NOTE).as_deref(), Some("otra lista"));
         assert!(nets(&e) == 1 && e.unfinished());
         pc.fs.remove_dir_all(DATA).unwrap();
         pc.ends();
-        assert!(pc.fs.exists(NOTE) && nets(&e) == 0);
+        assert_eq!(pc.text(NOTE).as_deref(), Some("otra lista"));
+        assert!(nets(&e) == 0 && !e.unfinished());
+    }
+
+    /// El segundo acaba antes que el primero, en silencio o con sus ventanas: la red del primero sigue
+    /// puesta hasta que acabe él.
+    #[test]
+    fn la_red_del_primero_espera_al_primero() {
+        for silent in [true, false] {
+            let pc = pc();
+            let e = pc.raiz(|_, _| {});
+            let (prog, _) = leave(&pc, &e);
+            pc.sys.lock().unwrap().left.store(false, Ordering::Relaxed);
+            assert!(matches!(e.run_uninstaller(&prog, silent, false, &AtomicBool::new(false)).unwrap(), UninstallOutcome::Finished { .. }));
+            assert!(nets(&e) == 1 && e.unfinished());
+            pc.fs.remove_dir_all(DATA).unwrap();
+            pc.ends();
+            assert_eq!(pc.text(NOTE).as_deref(), Some("la lista de la compra"));
+            assert!(nets(&e) == 0 && !e.unfinished());
+        }
     }
 
     /// Los datos que están en otra unidad se copian: allí no hay enlaces.

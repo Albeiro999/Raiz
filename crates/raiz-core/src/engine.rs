@@ -490,10 +490,11 @@ impl Engine {
         // Carpetas del programa (validadas: nunca las de otro programa, como la de Steam).
         let dirs = self.program_dirs(prog, &self.programs());
         let gone = || self.gone(prog, &dirs);
-        // Si se vuelve a quitar el mismo, lo que falte de la otra vez vuelve antes de empezar.
+        // Si se vuelve a quitar el mismo, lo que falte de la otra vez vuelve antes de empezar. Aquella
+        // red sigue puesta: su desinstalador puede seguir trabajando.
         self.put_back.lock().unwrap_or_else(|e| e.into_inner()).remove(&prog.id);
         let before: Vec<String> = self.nets.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|c| c.program == prog.id).map(|c| c.net.dir.clone()).collect();
-        before.iter().for_each(|net| self.pull(net, true));
+        before.iter().for_each(|net| self.pull(net, false));
         // Sin ventanas no puede preguntar si se lleva también lo del usuario: se pone una red debajo.
         let net = match cmd.silent && cmd.url.is_none() {
             false => None,
@@ -556,8 +557,16 @@ impl Engine {
     fn pull(&self, net: &str, last: bool) {
         let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
         let Some(i) = nets.iter().position(|c| c.net.dir == net) else { return };
-        let back = nets[i].net.pull(&self.p, last);
-        let program = if last { nets.swap_remove(i).program } else { nets[i].program.clone() };
+        // Si se ha vuelto a quitar, la última red tiene lo más nuevo: va antes.
+        let mut back: Vec<Target> = nets[i + 1..].iter().rev().filter(|c| c.program == nets[i].program).flat_map(|c| c.net.pull(&self.p, false).0).collect();
+        let (mine, gone) = nets[i].net.pull(&self.p, last);
+        back.extend(mine);
+        let program = match last {
+            true if gone => nets.remove(i).program,
+            // Algo no ha podido volver: se queda, sin nadie a quien esperar, hasta que se abra Raíz otra vez.
+            true => std::mem::take(&mut nets[i].program),
+            false => nets[i].program.clone(),
+        };
         let mut all = self.put_back.lock().unwrap_or_else(|e| e.into_inner());
         let known = all.entry(program).or_default();
         for t in back {

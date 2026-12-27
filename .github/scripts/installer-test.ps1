@@ -122,6 +122,17 @@ function Check-Open {
     Stop-Process -Id $open.Id -Force -ErrorAction SilentlyContinue
     Start-Sleep 1
   }
+  # raiz.exe sin ventana ni marcas: aún espera a que acabe el desinstalador de otro programa.
+  $open = Start-Process $exe "--smoke-test=40" -PassThru
+  try {
+    Start-Sleep 3
+    $code = Run $uninstaller @("/VERYSILENT", "/NORESTART") 60
+    Check ($code -eq 1 -and -not $open.HasExited) "con raiz.exe en marcha y sin marcas, desinstalar sale con código 1 ($code)"
+    Check ((Test-Path $exe) -and (Test-Path $cli)) "con raiz.exe en marcha no se ha quitado nada"
+  } finally {
+    Stop-Process -Id $open.Id -Force -ErrorAction SilentlyContinue
+    Start-Sleep 1
+  }
 }
 
 # El menú nuevo no puede convertirse en lo que pasa al hacer doble clic en un acceso directo.

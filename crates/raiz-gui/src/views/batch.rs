@@ -142,7 +142,7 @@ impl BatchState {
 
     /// Se cierra la ventana: no se sigue con el siguiente.
     pub fn leave(&self) {
-        self.ctl.stop();
+        self.ctl.leave();
     }
 
     /// ¿Se cortaría algo si se cierra ahora?
