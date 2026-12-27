@@ -1379,6 +1379,21 @@ mod tests {
         assert!(pc.fs.exists(r"D:\mio\LocalState\Notas\plum.sqlite") && !pc.fs.exists(NOTES_APP));
     }
 
+    /// Con su disco puesto, un enlace a una carpeta que ya no está no guarda nada. Si no está ni la de la app, puede
+    /// que sea otro disco con la misma letra.
+    #[test]
+    fn un_enlace_de_la_store_a_una_carpeta_borrada_no_estorba() {
+        for (gone, ok) in [(format!(r"{FAR_APP}\TempState"), true), (FAR_APP.to_string(), false)] {
+            let pc = pc();
+            let prog = far_app(&pc);
+            let e = pc.raiz(|fs, _| fs.remove_dir_all(NOTES_APP).unwrap());
+            pc.fs.remove_dir_all(&gone).unwrap();
+            // En Windows, un enlace a lo que no está no se deja listar.
+            pc.fs.unknown.lock().unwrap().push(format!(r"{NOTES_APP}\TempState"));
+            assert_eq!(e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).is_ok(), ok, "{gone}");
+        }
+    }
+
     /// Lo que la acompaña no le quita el sitio a lo del usuario.
     #[test]
     fn lo_suyo_se_copia_lo_primero() {

@@ -381,6 +381,14 @@ pub const PROTECTION_OFF: &str = "la protección del sistema está apagada en Wi
 pub const POINT_RECENT: &str = "Windows ya tiene uno de hace menos de un día";
 pub const POINT_LOST: &str = "Windows no lo ha guardado";
 
+/// La ruta con su letra, venga o no con `\\?\`: `canonicalize` lo pone y `read_link` no. `None` en un volumen sin letra
+/// (`Volume{…}`), que no tiene ruta que se pueda enseñar ni medir igual.
+#[cfg(any(windows, test))]
+pub(crate) fn lettered(real: &str) -> Option<String> {
+    let real = real.strip_prefix(r"\\?\").unwrap_or(real);
+    (real.as_bytes().get(1..3) == Some(b":\\")).then(|| real.to_string())
+}
+
 /// Un punto de la lista de Windows. `age`: los minutos que tiene.
 #[cfg(any(windows, test))]
 #[derive(Debug, serde::Deserialize)]
@@ -712,6 +720,14 @@ pub fn expand_env(s: &str, env: &HashMap<String, String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sin su disco, un enlace solo dice a dónde va con `read_link`, que no pone `\\?\`.
+    #[test]
+    fn a_donde_lleva_un_enlace_se_entiende_de_las_dos_formas() {
+        for (real, path) in [(r"\\?\D:\x", Some(r"D:\x")), (r"D:\x", Some(r"D:\x")), (r"\\?\Volume{1}\x", None), (r"\\?\UNC\pc\x", None), (r"\\pc\x", None), ("x", None)] {
+            assert_eq!(lettered(real).as_deref(), path, "{real}");
+        }
+    }
 
     #[test]
     fn el_punto_de_restauracion_esta_de_verdad() {

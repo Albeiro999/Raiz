@@ -836,6 +836,9 @@ mod tests {
             for bad in [&wrong, &crooked] {
                 assert!(write_file(&format!(r"{bad}\c.txt"), b"x").is_err(), "{bad}");
             }
+            // Sin lo de detrás (un disco quitado) se sigue sabiendo a dónde llevaba.
+            std::fs::remove_dir_all(&notes).unwrap();
+            assert_eq!(crate::platform::FileSystem::real_path(&crate::sys::windows::WinFs, &good).map(|r| r.to_lowercase()), Some(notes.to_lowercase()));
         } else {
             assert!(std::env::var_os("GITHUB_ACTIONS").is_none(), "en GitHub se tiene que poder probar");
         }
