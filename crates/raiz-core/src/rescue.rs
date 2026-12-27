@@ -1382,13 +1382,16 @@ mod tests {
     /// Lo que la acompaña no le quita el sitio a lo del usuario.
     #[test]
     fn lo_suyo_se_copia_lo_primero() {
-        let pc = pc();
-        let prog = far_app(&pc);
-        pc.fs.add_file(&format!(r"{FAR_APP}\LocalState\Aplicación\a.dat"), MAX_COPY - 5, SystemTime::now());
-        let e = pc.raiz(|fs, _| [NOTES_APP, r"D:\WpSystem"].iter().for_each(|d| fs.remove_dir_all(d).unwrap()));
-        e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).unwrap();
-        assert_eq!(pc.text(&format!(r"{NOTES_APP}\LocalState\Notas\plum.sqlite")).as_deref(), Some("la lista"));
-        assert!(!pc.fs.exists(&format!(r"{NOTES_APP}\LocalState\Aplicación")));
+        // Esté antes o después en la carpeta. Cabe con los ajustes (7), pero entonces no cabría lo suyo (8).
+        for dir in ["Aplicación", "Zonas"] {
+            let pc = pc();
+            let prog = far_app(&pc);
+            pc.fs.add_file(&format!(r"{FAR_APP}\LocalState\{dir}\a.dat"), MAX_COPY - 12, SystemTime::now());
+            let e = pc.raiz(|fs, _| [NOTES_APP, r"D:\WpSystem"].iter().for_each(|d| fs.remove_dir_all(d).unwrap()));
+            e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).unwrap();
+            assert_eq!(pc.text(&format!(r"{NOTES_APP}\LocalState\Notas\plum.sqlite")).as_deref(), Some("la lista"), "{dir}");
+            assert!(!pc.fs.exists(&format!(r"{NOTES_APP}\LocalState\{dir}")), "{dir}");
+        }
     }
 
     /// Una nota de texto basta. Si solo tiene ajustes y registros, no queda nada de ella.
