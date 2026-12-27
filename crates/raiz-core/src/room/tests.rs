@@ -286,6 +286,9 @@ fn lo_que_trabaja_sin_abrirse_no_esta_olvidado() {
     for (name, publisher, uninstall) in [("Editor", "Intelligent Systems", "quitar.exe"), ("JavaScript Screwdriver", "Una casa", "quitar.exe"), ("Taxi Driver", "Una casa", "steam://uninstall/5")] {
         assert_eq!(how(name, publisher, uninstall, true), (true, id(plain)), "{name}");
     }
+    // Lo que usan otros programas tampoco está olvidado.
+    let old = pc().stats["olvidado"].clone();
+    assert_eq!([false, true].map(|is_runtime| is_forgotten(&Program { is_runtime, ..Default::default() }, &old)), [true, false]);
 }
 
 #[test]

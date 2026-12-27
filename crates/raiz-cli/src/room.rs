@@ -65,10 +65,11 @@ pub(crate) fn cmd_room(cx: &Ctx, unit: Option<&str>, free: Option<u64>, json: bo
     }
 
     cx.say(&cx.lang.fill("{} tiene {} libres.", "{} has {} free.", &[&unit, &size(free)]));
-    let row = |(o, (now, later)): &(&Offer, (u64, u64))| {
-        let (name, note) = text(o);
-        // Lo que se queda guardado no se gana en el momento.
-        let bytes = [(*now > 0).then(|| size(*now)), (*later >= CRUMBS || *now == 0).then(|| format!("({})", size(*later)))].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    // Lo que se queda guardado no se gana en el momento: va entre paréntesis.
+    let aside = |(now, later): (u64, u64)| later >= CRUMBS || now == 0;
+    let row = |(o, bytes): &(&Offer, (u64, u64))| {
+        let ((name, note), (now, later)) = (text(o), *bytes);
+        let bytes = [(now > 0).then(|| size(now)), aside(*bytes).then(|| format!("({})", size(later)))].into_iter().flatten().collect::<Vec<_>>().join(" ");
         format!("  {} {} {} {note}", if o.ticked { "[x]" } else { "[ ]" }, pad(&truncate(&name, NAME), NAME), pad(&bytes, BYTES)).trim_end().to_string()
     };
     let (used, first): (Vec<_>, Vec<_>) = list.iter().partition(|(o, _)| matches!(o.thing, Thing::Used(_)));
@@ -100,7 +101,9 @@ pub(crate) fn cmd_room(cx: &Ctx, unit: Option<&str>, free: Option<u64>, json: bo
     if later >= CRUMBS {
         cx.say(&cx.lang.fill("Al vaciar lo guardado por si acaso, {} más.", "When you empty what is kept just in case, {} more.", &[&size(later)]));
     }
-    cx.say(cx.t("Entre paréntesis, lo que se queda guardado por si acaso: ese sitio se gana al vaciarlo.", "In brackets, what is kept just in case: you gain that space when you empty it."));
+    if list.iter().any(|(_, bytes)| aside(*bytes)) {
+        cx.say(cx.t("Entre paréntesis, lo que se queda guardado por si acaso: ese sitio se gana al vaciarlo.", "In brackets, what is kept just in case: you gain that space when you empty it."));
+    }
     cx.say("");
     // Con qué se quita lo que marca Raíz. Las cachés se llevan también lo que ya no sirve.
     let has = |thing: Thing| room.ticked().any(|o| o.thing == thing);
@@ -172,13 +175,15 @@ mod tests {
 
     #[test]
     fn el_texto_dice_cuanto_habra_y_que_no_quita_nada() {
-        for (lang, said) in [(Lang::Es, ["tiene", "tendrá", "Esta orden no quita nada"]), (Lang::En, ["has", "will have", "This command removes nothing"])] {
+        for (lang, said) in [(Lang::Es, ["tiene", "tendrá", "Faltan 26,5 GB para llegar a 100 GB", "Entre paréntesis", "Esta orden no quita nada"]), (Lang::En, ["has", "will have", "26.5 GB short of 100 GB", "In brackets", "This command removes nothing"])] {
             let (r, out) = exec(&Engine::demo(), lang, "", &["room", "--free", "100"]);
             r.unwrap();
             assert!(said.iter().all(|s| out.contains(s)) && out.contains("[x]") && !out.contains("{}"), "{out}");
             // Dice con qué se quita lo marcado, y de Spotify, lo que se gana ahora y lo que se queda guardado.
             assert!(out.contains("raiz-cli clean --caches\n  raiz-cli uninstall <progra") && out.lines().any(|l| l.contains("Spotify") && l.contains(" 280 MB (4")), "{out}");
         }
+        let (_, out) = exec(&Engine::demo(), Lang::Es, "", &["room", "--free", "70"]);
+        assert!(out.contains("tendrá") && !out.contains("Faltan"), "{out}");
     }
 
     /// Lo guardado que se cuenta es lo que se dice que hay que vaciar, y la orden vale tal cual.

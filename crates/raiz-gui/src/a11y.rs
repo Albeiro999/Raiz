@@ -614,6 +614,8 @@ fn se_hace_sitio_sin_raton() {
         ui.key(Key::ArrowUp, Modifiers::NONE);
     }
     assert_eq!((ui.focused_name(), on(&ui, list)), ("Cuánto quieres tener libre: 61,4 GB", [false; 5]), "nunca menos de lo que hay");
+    ui.key(Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(ui.focused_name(), "Cuánto quieres tener libre: 65,0 GB");
 
     // Lo que no llega se dice, y lo que falta lo elige quien la usa.
     ui.click("100 GB libres");
@@ -713,6 +715,7 @@ fn mientras_se_hace_sitio() {
     ui.app.on_room(&ctx, 0, RoomMsg::Offers(Err("Tarde".into())));
     let id = ui.app.next_id() + 1;
     ui.app.make_room(&ctx);
+    assert!(ui.app.cleanup.held, "Limpieza espera");
     let before = ui.app.promised();
     ui.app.press('m');
     ui.app.press('e');
@@ -858,6 +861,9 @@ fn se_pregunta_por_todos_los_que_se_van() {
     let mine = ["Marea de Cobre", "Adobe Acrobat (64-bit)", "Discord", "Epic Games Launcher", "NVIDIA Graphics Driver 560.94", "Clipchamp"];
     ui.click("Ver los ");
     mine.iter().for_each(|n| ui.click(&format!("{n}, ")));
+    // Con la lista corta, lo marcado se sigue viendo.
+    ui.click("Ver menos");
+    assert!(mine.iter().all(|n| ui.find(&format!("{n}, ")).len() == 1) && ui.find("Xbox, ").is_empty(), "{}", ui.dump());
     ui.click("Hacer sitio");
     let text = asked(&ui).unwrap();
     assert!(text.starts_with("Desinstala 10 programas: Marea de Cobre, "), "{text}");
@@ -949,6 +955,9 @@ fn siempre_se_dice_como_ha_acabado() {
     ui.key(Key::Tab, Modifiers::NONE);
     ui.key(Key::Enter, Modifiers::NONE);
     ui.wait_for("86,0 MB se guardan por si acaso: ese sitio se gana al vaciarlos en Historial.");
+    // Y nada más: lo que Limpieza trae marcado de otros sigue en su sitio.
+    let kept: Vec<String> = ui.app.engine.records().iter().flat_map(|r| &r.items).map(|i| i.location.clone()).collect();
+    assert!(!kept.is_empty() && kept.iter().all(|t| t.contains("Nimbus")), "{kept:?}");
 }
 
 /// Lo que no tiene vuelta atrás se pregunta como tal: vaciar lo guardado o la papelera, y todo si el borrado es definitivo.
