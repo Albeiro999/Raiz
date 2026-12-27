@@ -231,7 +231,9 @@ pub trait FileSystem: Send + Sync {
     /// Lee como mucho `max_bytes` del principio del archivo. Lo que solo está en la nube no se baja.
     fn read_file(&self, path: &str, max_bytes: usize) -> Option<Vec<u8>>;
     fn create_dir_all(&self, path: &str) -> io::Result<()>;
-    /// Crea una carpeta nueva. Falla si ya existe (así dos copias de Raíz nunca comparten una).
+    /// Crea una carpeta nueva en la que solo entran los administradores y que no hereda permisos: Windows
+    /// no toca los de lo que tiene dentro aunque cambien los de fuera. Falla si ya existe (así dos copias
+    /// de Raíz nunca comparten una).
     fn create_dir(&self, path: &str) -> io::Result<()>;
     /// Los permisos de una carpeta, en el texto con el que los escribe Windows (SDDL).
     fn permissions(&self, _path: &str) -> Option<String> {
@@ -296,6 +298,18 @@ pub trait FileSystem: Send + Sync {
     /// Oculta una carpeta de Raíz y la marca como del sistema, para que nadie se la encuentre en la raíz
     /// de su disco. Si no se puede, vale igual.
     fn hide(&self, _path: &str) {}
+
+    /// ¿Sigue como la hace [`FileSystem::create_dir`]? Si no, lo que guarda puede haber perdido los
+    /// permisos que heredaba de su sitio.
+    fn is_private(&self, _path: &str) -> bool {
+        true
+    }
+
+    /// Vuelve a dar a algo, y a lo que tiene dentro, los permisos que se heredan de la carpeta en la que
+    /// está. Los suyos propios no cambian.
+    fn inherit_again(&self, _path: &str) -> io::Result<()> {
+        Ok(())
+    }
 
     /// ¿La puso un administrador o Windows? Lo que haya dejado un usuario sin permisos en la
     /// carpeta de Raíz no se cree.

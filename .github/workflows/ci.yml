@@ -92,7 +92,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { nombre: programas, partes: "reales,inventado,resto,parecidos" }
+          - { nombre: programas, partes: "permisos,reales,inventado,resto,parecidos" }
           - { nombre: tiendas y disco, partes: "epic,store,steam,disco" }
           - { nombre: otro disco, partes: "otrodisco" }
     name: e2e (${{ matrix.nombre }})

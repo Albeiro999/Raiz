@@ -18,9 +18,9 @@ use windows_sys::Win32::Security::Authorization::{
     SetSecurityInfo,
 };
 use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorSacl, IsWellKnownSid, LABEL_SECURITY_INFORMATION,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, UNPROTECTED_DACL_SECURITY_INFORMATION,
-    WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, DeleteAce, GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorSacl, INHERITED_ACE,
+    IsWellKnownSid, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED,
+    SECURITY_ATTRIBUTES, UNPROTECTED_DACL_SECURITY_INFORMATION, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     COPY_FILE_COPY_SYMLINK, COPY_FILE_FAIL_IF_EXISTS, CopyFileExW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
@@ -29,7 +29,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FileIdBothDirectoryInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetLongPathNameW, MoveFileExW, OPEN_EXISTING, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 
-use super::session::sid_text;
+use super::session::{local_text, sid_text};
 use super::windows::{Handle, from_wide, last_error, to_wide};
 
 /// Dueño de los archivos de Windows.
@@ -143,21 +143,11 @@ pub(super) fn owned_by_admin(path: &str) -> bool {
 
 /// Quién puede entrar en una carpeta y su nivel de confianza, en texto. Si es un enlace, los del enlace.
 pub(super) fn permissions(path: &str) -> Option<String> {
-    const WHAT: u32 = DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
-    let h = open(path, READ_CONTROL, SHARE_ALL).ok()?;
-    let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-    let (mut text, mut len) = (std::ptr::null_mut(), 0u32);
-    // SAFETY: `sd` y `text` los reserva Windows y se liberan después de usarlos; `text` tiene `len` letras.
-    unsafe {
-        if GetSecurityInfo(h.0, SE_FILE_OBJECT, WHAT, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut sd) != ERROR_SUCCESS {
-            return None;
-        }
-        let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, WHAT, &mut text, &mut len) != 0 && !text.is_null();
-        let out = ok.then(|| from_wide(std::slice::from_raw_parts(text, len as usize)));
-        LocalFree(text.cast());
-        LocalFree(sd);
-        out
-    }
+    text_of(path, DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION)
+}
+
+fn text_of(path: &str, what: u32) -> Option<String> {
+    Descriptor::of(&open(path, READ_CONTROL, SHARE_ALL).ok()?, what).ok()?.text(what)
 }
 
 struct Descriptor(PSECURITY_DESCRIPTOR);
@@ -169,6 +159,23 @@ impl Descriptor {
         // SAFETY: texto terminado en NUL; `sd` se libera en `drop`.
         let ok = unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(w.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) };
         if ok == 0 { Err(last_error()) } else { Ok(Self(sd)) }
+    }
+
+    /// El de algo abierto.
+    fn of(h: &Handle, what: u32) -> io::Result<Self> {
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: `h` se abrió con READ_CONTROL; `sd` se libera en `drop`.
+        let r = unsafe { GetSecurityInfo(h.0, SE_FILE_OBJECT, what, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut sd) };
+        if r == ERROR_SUCCESS { Ok(Self(sd)) } else { Err(io::Error::from_raw_os_error(r as i32)) }
+    }
+
+    fn text(&self, what: u32) -> Option<String> {
+        let mut out: *mut u16 = std::ptr::null_mut();
+        // SAFETY: descriptor válido; `out` recibe una cadena que libera `local_text`.
+        unsafe {
+            let ok = ConvertSecurityDescriptorToStringSecurityDescriptorW(self.0, SDDL_REVISION_1, what, &mut out, std::ptr::null_mut());
+            (ok != 0 && !out.is_null()).then(|| local_text(out))
+        }
     }
 
     fn dacl(&self) -> io::Result<*mut ACL> {
@@ -203,31 +210,70 @@ impl Descriptor {
 
 impl Drop for Descriptor {
     fn drop(&mut self) {
-        // SAFETY: lo reservó ConvertStringSecurityDescriptorToSecurityDescriptorW.
+        // SAFETY: lo reservó Windows para liberarlo así.
         unsafe {
             LocalFree(self.0);
         }
     }
 }
 
+/// Crea una carpeta nueva con los permisos de [`PRIVATE_SDDL`].
+fn new_private(path: &std::path::Path) -> io::Result<()> {
+    let sd = Descriptor::new(PRIVATE_SDDL)?;
+    let sa = sd.attributes();
+    let w = to_wide(path);
+    // SAFETY: `w` termina en NUL; `sa` y su descriptor viven durante la llamada.
+    if unsafe { CreateDirectoryW(w.as_ptr(), &sa) } == 0 { Err(last_error()) } else { Ok(()) }
+}
+
+/// ¿Tiene justo los permisos de [`PRIVATE_SDDL`]?
+pub(super) fn is_private(path: &str) -> bool {
+    // Recién creada, Windows no le pone «AI».
+    text_of(path, DACL_SECURITY_INFORMATION).is_some_and(|t| PRIVATE_SDDL.ends_with(&t.replacen("D:P(", "D:PAI(", 1)))
+}
+
+/// Vuelve a dar a algo, y a lo que tiene dentro, los permisos que se heredan de la carpeta en la que está.
+/// Los suyos propios no cambian.
+pub(super) fn inherit_again(path: &str) -> io::Result<()> {
+    let (_p, path) = pinned(path)?;
+    let h = open(&path.to_string_lossy(), READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES, SHARE_ALL)?;
+    let sd = Descriptor::of(&h, DACL_SECURITY_INFORMATION)?;
+    // A un enlace no se le tocan, que podrían ser los de su destino. Y lo que no hereda no ha perdido nada.
+    if basic_info(&h)?.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || sd.alone() {
+        return Ok(());
+    }
+    let acl = sd.dacl()?;
+    // SAFETY: la lista vive en `sd`, que es nuestro. Se recorre desde el final, así quitar uno no cambia el
+    // número de los que faltan por mirar.
+    unsafe {
+        for i in (0..u32::from((*acl).AceCount)).rev() {
+            let mut ace = std::ptr::null_mut();
+            if GetAce(acl, i, &mut ace) == 0 || (u32::from((*ace.cast::<ACE_HEADER>()).AceFlags) & INHERITED_ACE != 0 && DeleteAce(acl, i) == 0) {
+                return Err(last_error());
+            }
+        }
+        let what = DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION;
+        let r = SetSecurityInfo(h.0, SE_FILE_OBJECT, what, std::ptr::null_mut(), std::ptr::null_mut(), acl, std::ptr::null());
+        if r == ERROR_SUCCESS { Ok(()) } else { Err(io::Error::from_raw_os_error(r as i32)) }
+    }
+}
+
 /// Crea una carpeta que solo pueden abrir los administradores, o le devuelve esos permisos si
 /// ya era suya. Si la puso otra cuenta (o es un enlace), la aparta con otro nombre.
 pub(super) fn create_private_dir(path: &str) -> io::Result<()> {
-    let sd = Descriptor::new(PRIVATE_SDDL)?;
-    let sa = sd.attributes();
-    let w = to_wide(exact(path));
     for n in 0..20 {
-        // SAFETY: `w` termina en NUL; `sa` y su descriptor viven durante la llamada.
-        if unsafe { CreateDirectoryW(w.as_ptr(), &sa) } != 0 {
-            return Ok(());
-        }
-        let e = last_error();
+        let Err(e) = new_private(&exact(path)) else { return Ok(()) };
         if e.raw_os_error() != Some(ERROR_ALREADY_EXISTS as i32) {
             return Err(e);
         }
         let md = std::fs::symlink_metadata(exact(path))?;
         let normal = md.file_attributes() & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == FILE_ATTRIBUTE_DIRECTORY;
         if normal && owned_by_admin(path) {
+            // Ponérselos otra vez cambiaría los de lo que tiene dentro, aunque sean los mismos.
+            if is_private(path) {
+                return Ok(());
+            }
+            let sd = Descriptor::new(PRIVATE_SDDL)?;
             let plain = to_wide(path);
             // SAFETY: `plain` termina en NUL y la lista de permisos vive en `sd`.
             let r = unsafe {
@@ -409,9 +455,10 @@ pub(super) fn remove_dir_all(path: &str) -> io::Result<()> {
     std::fs::remove_dir_all(path)
 }
 
+/// Crea una carpeta nueva para lo que guarda Raíz: solo entran los administradores y no hereda nada.
 pub(super) fn create_dir(path: &str) -> io::Result<()> {
     let (_p, path) = pinned(path)?;
-    std::fs::create_dir(path)
+    new_private(&path)
 }
 
 /// Crea una carpeta con los permisos que le da la de encima y, además, los suyos: unos de [`permissions`].
@@ -579,6 +626,7 @@ mod tests {
     use super::*;
     use std::path::Path;
     use std::process::Command;
+    use windows_sys::Win32::Foundation::ERROR_INVALID_OWNER;
 
     fn text(p: &Path) -> String {
         p.to_string_lossy().into_owned()
@@ -614,6 +662,69 @@ mod tests {
     fn junction(link: &Path, to: &Path) -> bool {
         let ok = Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(to).output().is_ok_and(|o| o.status.success());
         ok && std::fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink())
+    }
+
+    /// Lo que guarda Raíz conserva los permisos que heredaba de su sitio. Lo que los perdió en la carpeta de
+    /// una versión anterior los recupera al volver.
+    #[test]
+    fn lo_guardado_conserva_sus_permisos() {
+        let icacls = |path: &str, how: &[&str]| assert!(Command::new("icacls").arg(path).args(how).output().unwrap().status.success(), "{path}");
+        let all = |base: &str| ["", r"\datos", r"\datos\a.txt"].map(|r| text_of(&format!("{base}{r}"), DACL_SECURITY_INFORMATION).unwrap());
+        let t = tempfile::tempdir().unwrap();
+        let root = long_name(&text(t.path())).unwrap();
+        let store = format!(r"{root}\Raiz");
+        // Los permisos de la carpeta de Raíz solo los puede poner un administrador.
+        if new_private(&exact(&store)).is_err_and(|e| e.raw_os_error() == Some(ERROR_INVALID_OWNER as i32)) {
+            return;
+        }
+        assert!(is_private(&store) && create_private_dir(&store).is_ok() && is_private(&store));
+        // Como «Archivos de programa»: lo de dentro hereda que los usuarios lo pueden abrir.
+        let (place, docs) = (format!(r"{root}\programas"), format!(r"{root}\documentos"));
+        for dir in [&place, &docs] {
+            std::fs::create_dir(dir).unwrap();
+            icacls(dir, &["/inheritance:r", "/grant", "*S-1-5-32-544:(OI)(CI)F", "/grant", "*S-1-5-32-545:(OI)(CI)RX"]);
+        }
+        let game = format!(r"{place}\juego");
+        for dir in [&game, &docs] {
+            std::fs::create_dir_all(format!(r"{dir}\datos")).unwrap();
+            std::fs::write(format!(r"{dir}\datos\a.txt"), "a").unwrap();
+            // Y con algo suyo propio.
+            icacls(&format!(r"{dir}\datos"), &["/grant", "*S-1-5-32-546:(OI)(CI)R"]);
+        }
+        let linked = junction(Path::new(&format!(r"{game}\enlace")), Path::new(&docs));
+        let (before, before_docs) = (all(&game), all(&docs));
+        // Alguien entra en la carpeta de Raíz con «Continuar» y Raíz la vuelve a cerrar.
+        let open_and_close = || {
+            icacls(&store, &["/grant", "*S-1-5-32-546:(OI)(CI)R"]);
+            assert!(!is_private(&store));
+            create_private_dir(&store).unwrap();
+            assert!(is_private(&store));
+        };
+        let new = format!(r"{store}\nueva");
+        create_dir(&new).unwrap();
+        assert!(is_private(&new) && create_dir(&new).is_err());
+        // Una red: otro nombre de un archivo que sigue en su sitio.
+        link_file(&format!(r"{game}\datos\a.txt"), &format!(r"{new}\2")).unwrap();
+        open_and_close();
+        assert_eq!(all(&game), before);
+        rename(&game, &format!(r"{new}\1")).unwrap();
+        open_and_close();
+        rename(&format!(r"{new}\1"), &game).unwrap();
+        assert_eq!(all(&game), before);
+        let old = format!(r"{store}\vieja");
+        std::fs::create_dir(&old).unwrap();
+        assert!(!is_private(&old));
+        rename(&game, &format!(r"{old}\1")).unwrap();
+        open_and_close();
+        rename(&format!(r"{old}\1"), &game).unwrap();
+        assert_ne!(all(&game), before, "aquí es donde se pierden");
+        inherit_again(&game).unwrap();
+        assert_eq!(all(&game), before);
+        // A lo que lleva un enlace no le pasa nada.
+        if linked {
+            inherit_again(&format!(r"{game}\enlace")).unwrap();
+        }
+        assert_eq!(all(&docs), before_docs);
     }
 
     #[test]

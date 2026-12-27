@@ -478,6 +478,22 @@ fn una_carpeta_vacia_vuelve_con_su_desktop_ini() {
     assert!(fs.stat(&dir).unwrap().is_link && fs.exists(&ini));
 }
 
+/// Mientras estaba en la carpeta de una versión anterior perdió los permisos que heredaba de su sitio.
+#[test]
+fn lo_que_guardo_una_version_anterior_vuelve_a_heredar_los_permisos() {
+    let (p, _reg, fs) = mem_platform();
+    let dir = winpath::join(&p.dirs.program_files, "Foo");
+    for old in [false, true] {
+        fs.add_file(&winpath::join(&dir, "foo.exe"), 9, SystemTime::now());
+        let rec = execute(&p, "Foo", &[folder(&dir)], &[], false).unwrap();
+        if old {
+            fs.private.lock().unwrap().clear();
+        }
+        assert_eq!(restore(&p, &rec.id).unwrap().restored, 1);
+        assert_eq!(*fs.inherited.lock().unwrap(), if old { vec![dir.clone()] } else { Vec::new() });
+    }
+}
+
 #[test]
 fn permanent_cannot_be_restored_and_purge() {
     let (p, _reg, fs) = mem_platform();

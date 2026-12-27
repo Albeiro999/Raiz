@@ -184,6 +184,8 @@ pub struct MemFs {
     pub foreign: Mutex<Vec<String>>,
     /// Los permisos de cada carpeta que los tiene propios.
     pub rules: Mutex<BTreeMap<String, String>>,
+    /// Lo que ha vuelto a heredar los permisos de su sitio.
+    pub inherited: Mutex<Vec<String>>,
 }
 
 impl MemFs {
@@ -398,7 +400,17 @@ impl FileSystem for MemFs {
         if self.exists(path) {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("ya existe: {path}")));
         }
+        self.private.lock().unwrap().push(winpath::clean(path));
         self.create_dir_all(path)
+    }
+
+    fn is_private(&self, path: &str) -> bool {
+        self.private.lock().unwrap().iter().any(|d| winpath::eq(d, path))
+    }
+
+    fn inherit_again(&self, path: &str) -> io::Result<()> {
+        self.inherited.lock().unwrap().push(winpath::clean(path));
+        Ok(())
     }
 
     fn permissions(&self, path: &str) -> Option<String> {

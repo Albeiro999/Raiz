@@ -1273,8 +1273,11 @@ fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: boo
     }
     match (&e.backup, &e.target) {
         (Backup::Moved { stored, copied, .. }, Target::Path { path, .. } | Target::DirIfEmpty { path }) => {
-            let home = home_of(path);
-            let src = if e.stayed() { check_home(p, &home).and_then(|()| stored_path(&home, stored))? } else { stored_abs(stored)? };
+            let kept_in = if e.stayed() { home_of(path) } else { dir.to_string() };
+            if e.stayed() {
+                check_home(p, &kept_in)?;
+            }
+            let src = stored_path(&kept_in, stored)?;
             if p.fs.missing(&src) {
                 // Ya no hay copia que perder. Si en el sitio hay algo, es que se devolvió y no se
                 // pudo anotar (un corte de luz, el disco lleno).
@@ -1309,6 +1312,9 @@ fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: boo
                 if copy_missing(p, &src, path).map_err(|e| e.to_string())? {
                     return Err(OCCUPIED.into());
                 }
+            } else if !p.fs.is_private(&kept_in) {
+                // Ahí dentro perdió los que heredaba de su sitio: lo guardó la 0.1, o alguien abrió la carpeta.
+                let _ = p.fs.inherit_again(path);
             }
             landed(path)
         }
