@@ -84,8 +84,11 @@ fn junk_hint(lang: Lang, k: JunkKind) -> &'static str {
         JunkKind::CrashReports => lang.pick("Copias de la memoria de cuando algo se cerró de golpe.", "Memory copies from when something crashed."),
         JunkKind::DriverSetups => lang.pick("Los controladores ya están instalados: esto es solo su instalador.", "The drivers are already installed: this is only their installer."),
         JunkKind::BrowserCache => lang.pick("Copias de páginas visitadas. No toca contraseñas ni marcadores.", "Copies of visited pages. Passwords and bookmarks are not touched."),
-        JunkKind::AppCache => lang.pick("Copias que se vuelven a descargar solas.", "Copies that are downloaded again by themselves."),
+        JunkKind::AppCache => lang.pick("Copias que se vuelven a descargar o a crear solas.", "Copies that are downloaded or created again by themselves."),
         JunkKind::GpuCache => lang.pick("Se vuelven a crear solos: el primer rato de un juego puede ir a tirones.", "They are created again: a game may stutter for the first few minutes."),
+        JunkKind::SteamShaders => lang.pick("Se vuelven a crear solos: la primera vez que abras cada juego puede ir a tirones.", "They are created again: each game may stutter the first time you open it."),
+        JunkKind::SteamDownloads => lang.pick("Restos de descargas que Steam ya no espera. Si le hacen falta, los baja otra vez.", "Leftovers of downloads Steam is no longer waiting for. If needed, it downloads them again."),
+        JunkKind::DeliveryCache => lang.pick("Windows las guarda para pasarlas a otros equipos. Tu Windows ya no las necesita.", "Windows keeps them to share with other PCs. Your Windows does not need them any more."),
         JunkKind::RecycleBin => lang.pick("Lo que ya tiraste.", "What you already threw away."),
     }
 }
