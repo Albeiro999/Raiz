@@ -1106,7 +1106,7 @@ fn se_cumple_lo_prometido() {
             ui.click(&name);
         }
         assert!(boxes(&ui, Toggled::False).is_empty() && boxes(&ui, Toggled::True).len() >= 5, "{}", ui.dump());
-        let (free, later) = ui.app.promised().unwrap();
+        let (free, (_, later)) = ui.app.promised().unwrap();
         ui.click("Hacer sitio");
         ui.key(Key::Tab, Modifiers::NONE);
         ui.key(Key::Enter, Modifiers::NONE);

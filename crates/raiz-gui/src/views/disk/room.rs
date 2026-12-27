@@ -364,11 +364,11 @@ impl RaizApp {
         });
     }
 
-    /// Lo que se dice que quedará libre, y lo que se quedará guardado por si acaso.
+    /// Lo que se dice que quedará libre, lo que se gana con lo marcado y lo que se quedará guardado por si acaso.
     #[cfg(test)]
-    pub fn promised(&self) -> Option<(u64, u64)> {
+    pub fn promised(&self) -> Option<(u64, (u64, u64))> {
         let st = self.land.room.as_ref()?;
-        Some((st.after.as_ref()?.drive.free, st.room.as_ref()?.gain().1))
+        Some((st.after.as_ref()?.drive.free, st.room.as_ref()?.gain()))
     }
 
     /// Título y texto de la pregunta antes de hacer sitio, y si se va algo que no tiene vuelta atrás.
