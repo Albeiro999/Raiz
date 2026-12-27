@@ -82,13 +82,23 @@ pub fn find(p: &Platform) -> Option<Steam> {
 }
 
 fn home(p: &Platform) -> Option<String> {
+    said(p).find_map(|d| p.fs.stat(&winpath::join(&d, "steam.exe")).filter(|e| !e.is_dir).map(|_| d.clone()).or_else(|| p.fs.exists(&winpath::join(&d, "steamapps")).then_some(d)))
+}
+
+/// Windows dice que Steam está en un sitio que ahora no responde (un disco sin poner): no está
+/// desinstalado, y no se sabe qué bibliotecas conoce.
+pub(crate) fn away(p: &Platform) -> bool {
+    find(p).is_none() && said(p).any(|d| !p.fs.missing(&winpath::join(&d, "steam.exe")))
+}
+
+/// Donde dice Windows que está.
+fn said(p: &Platform) -> impl Iterator<Item = String> + '_ {
     let places = [
         (Hive::CurrentUser, r"Software\Valve\Steam", "SteamPath"),
         (Hive::LocalMachine, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
         (Hive::LocalMachine, r"SOFTWARE\Valve\Steam", "InstallPath"),
     ];
-    let said = places.iter().filter_map(|(h, k, v)| p.reg.string(*h, k, v)).map(|d| winpath::clean(&d));
-    said.filter(|d| winpath::depth(d) >= 1).find_map(|d| p.fs.stat(&winpath::join(&d, "steam.exe")).filter(|e| !e.is_dir).map(|_| d.clone()).or_else(|| p.fs.exists(&winpath::join(&d, "steamapps")).then_some(d)))
+    places.into_iter().filter_map(|(h, k, v)| p.reg.string(h, k, v)).map(|d| winpath::clean(&d)).filter(|d| winpath::depth(d) >= 1)
 }
 
 /// Las carpetas de `libraryfolders.vdf`. `None` si no se puede leer.

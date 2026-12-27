@@ -149,7 +149,7 @@ pub fn detect_installer(p: &Platform, key_name: &str, values: &[RegValue], unins
     InstallerKind::Unknown
 }
 
-pub(crate) fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
+fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
 }
 

@@ -603,6 +603,10 @@ fn mods_sin_su_juego() {
     assert_eq!(found(&|pc| manifest(pc, STEAM, "730", "cs")), []);
     assert_eq!(found(&|pc| text(pc, r"D:\SteamLibrary\steamapps\appmanifest_20.acf", "roto")), []);
     assert_eq!(found(&|pc| pc.sys.running.push(format!(r"{CONTENT}\730\123\herramienta.exe"))), []);
+    assert_eq!(found(&|pc| {
+        install(pc, "Servidor", "Alguien");
+        pc.sz(HKLM, &format!(r"{UNINSTALL}\Servidor"), "InstallLocation", &format!(r"{CONTENT}\730\123"));
+    }), [], "vive un programa dentro");
 }
 
 fn drive(root: &str) -> Drive {
@@ -648,6 +652,16 @@ fn bibliotecas_que_steam_no_conoce() {
             manifest(pc, r"D:\Atajo", "40", "Perdido");
             libraries(pc, &[STEAM, r"D:\SteamLibrary", r"D:\Atajo"]);
         })),
+        ("su `common` es un enlace a esta", Box::new(|pc| {
+            pc.fs.add_link_to(r"D:\SteamLibrary\steamapps\common", r"E:\Viejo\steamapps\common", days_ago(500));
+        })),
+        ("un juego suyo es un enlace a uno de esta", Box::new(|pc| {
+            pc.fs.add_link_to(&format!(r"{COMMON}\Movido"), r"E:\Viejo\steamapps\common\Perdido", days_ago(500));
+        })),
+        ("Steam está en un disco que ahora no responde", Box::new(|pc| {
+            pc.reg.put(HKCU, r"Software\Valve\Steam", RegValue::sz("SteamPath", r"F:\Steam"));
+            pc.fs.unknown.lock().unwrap().push(r"F:\".into());
+        })),
         ("hay algo abierto", Box::new(|pc| pc.sys.running.push(r"E:\Viejo\steam.exe".into()))),
         ("vive un programa dentro", Box::new(|pc| {
             install(pc, "Servidor", "Alguien");
@@ -658,6 +672,20 @@ fn bibliotecas_que_steam_no_conoce() {
     for (why, change) in cases {
         assert_eq!(found(&change), [], "{why}");
     }
+}
+
+/// Con muchos archivos en un juego, las partidas de otro también se dicen.
+#[test]
+fn lo_guardado_de_cada_juego_de_una_biblioteca_perdida() {
+    let mut pc = Pc::new();
+    pc.sys.drives = vec![drive(r"E:\")];
+    for i in 0..6100 {
+        pc.file(&format!(r"E:\Viejo\steamapps\common\Grande\{i}.dll"), 500);
+    }
+    pc.file(r"E:\Viejo\steamapps\common\Otro\a\b\uno.sav", 500);
+    let items = pc.find();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0].personal, Some(Personal::SavedGames));
 }
 
 /// Ni enlaces, ni las carpetas de Windows y de las personas, ni más hondo, ni lo que no se podría quitar.

@@ -1,9 +1,11 @@
 //! Instaladores olvidados en Descargas. Se reconocen por lo que llevan dentro, nunca por su nombre, y
 //! leyendo poco: la cabecera y, si es un programa, hasta donde acaban sus secciones.
 
+use std::ops::Range;
+
 use chrono::{DateTime, Utc};
 
-use crate::cmdline::{NSIS_SCAN_BYTES, contains_bytes};
+use crate::cmdline::NSIS_SCAN_BYTES;
 use crate::model::{Evidence, Program};
 use crate::names::{NameKeys, NameMatch};
 use crate::platform::{FsEntry, Platform};
@@ -60,17 +62,19 @@ fn made_with(p: &Platform, e: &FsEntry) -> Option<&'static str> {
     if ext == "msi" {
         return (head.starts_with(&OLE) && is_package(p, &e.path, &head)).then_some("Windows Installer");
     }
-    let (end, burn) = sections(&head)?;
+    let Sections { end, burn, resources } = sections(&head)?;
     if burn {
         return Some("WiX");
     }
     // Lo que instala va detrás de las secciones: no hace falta leerlo.
     let data = p.fs.read_file(&e.path, end.saturating_add(4096).min(NSIS_SCAN_BYTES))?;
-    if is_inno(&data) {
+    // Las firmas, donde las pone cada uno: los demás datos de un programa que sabe reconocerlas (Raíz,
+    // un desempaquetador) también las llevan, y no lo hacen un instalador.
+    if is_inno(&data, |at| at >= end || resources.contains(&at)) {
         return Some("Inno Setup");
     }
     // Los desinstaladores de NSIS llevan la misma firma, con la primera marca puesta.
-    data.windows(NSIS.len()).enumerate().any(|(at, w)| w == NSIS && at >= 4 && data[at - 4] & 1 == 0).then_some("NSIS")
+    data.windows(NSIS.len()).enumerate().any(|(at, w)| w == NSIS && at >= end + 4 && data[at - 4] & 1 == 0).then_some("NSIS")
 }
 
 fn le(data: &[u8], at: usize, len: usize) -> Option<usize> {
@@ -88,25 +92,39 @@ fn is_package(p: &Platform, path: &str, head: &[u8]) -> bool {
     p.fs.read_file(path, at + MSI.len()).is_none_or(|d| d.get(at..at + MSI.len()).is_none_or(|id| id == MSI))
 }
 
-/// Dónde acaban las secciones de un programa de Windows y si una es la de WiX. `None`: no lo es.
-fn sections(head: &[u8]) -> Option<(usize, bool)> {
+struct Sections {
+    /// Donde acaban.
+    end: usize,
+    /// Una es la de WiX.
+    burn: bool,
+    resources: Range<usize>,
+}
+
+/// Las secciones de un programa de Windows. `None`: no lo es.
+fn sections(head: &[u8]) -> Option<Sections> {
     let pe = le(head, 0x3C, 4).filter(|_| head.starts_with(b"MZ"))?;
     if head.get(pe..pe.checked_add(4)?)? != b"PE\0\0" {
         return None;
     }
     let (count, table) = (le(head, pe + 6, 2)?, pe + 24 + le(head, pe + 20, 2)?);
-    let (mut end, mut burn) = (0, false);
+    let (mut end, mut burn, mut resources) = (0, false, 0..0);
     for i in 0..count.min(96) {
         let at = table + i * 40;
-        end = end.max(le(head, at + 16, 4)?.saturating_add(le(head, at + 20, 4)?));
-        burn |= head.get(at..at + 8)? == b".wixburn";
+        let (size, from) = (le(head, at + 16, 4)?, le(head, at + 20, 4)?);
+        let (name, to) = (head.get(at..at + 8)?, from.saturating_add(size));
+        end = end.max(to);
+        burn |= name == b".wixburn";
+        if name == b".rsrc\0\0\0" {
+            resources = from..to;
+        }
     }
-    Some((end, burn))
+    Some(Sections { end, burn, resources })
 }
 
 /// La tabla con la que Inno Setup se encuentra a sí mismo, de ahora o de las versiones viejas.
-fn is_inno(data: &[u8]) -> bool {
-    contains_bytes(data, b"rDlPtS\xCD\xE6\xD7\x7B\x0B\x2A") || data.windows(12).any(|w| w.starts_with(b"rDlPtS0") && (b'2'..=b'7').contains(&w[7]) && &w[8..] == b"\x87eVx")
+fn is_inno(data: &[u8], placed: impl Fn(usize) -> bool) -> bool {
+    let table = |w: &[u8]| w == b"rDlPtS\xCD\xE6\xD7\x7B\x0B\x2A" || (w.starts_with(b"rDlPtS0") && (b'2'..=b'7').contains(&w[7]) && &w[8..] == b"\x87eVx");
+    data.windows(12).enumerate().any(|(at, w)| table(w) && placed(at))
 }
 
 #[cfg(test)]
@@ -191,6 +209,9 @@ mod tests {
             ("portatil.exe", pe(b".text\0\0\0", b"Nullsoft NSIS Inno Setup", b""), None),
             ("setup.exe", pe(b".text\0\0\0", b"", b""), None),
             ("texto.exe", [b"rDlPtS\xCD\xE6\xD7\x7B\x0B\x2A".as_slice(), NSIS].concat(), None),
+            // Quien sabe reconocerlos lleva las firmas entre sus propios datos: Raíz, sin ir más lejos.
+            ("raiz.exe", pe(b".rdata\0\0", b"rDlPtS\xCD\xE6\xD7\x7B\x0B\x2A", b""), None),
+            ("desempaquetador.exe", pe(b".rdata\0\0", &[&[0, 0, 0, 0], NSIS].concat(), b""), None),
             ("a.zip", inno(), None),
             ("a.iso", nsis(0), None),
         ] {

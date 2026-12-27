@@ -74,7 +74,11 @@ pub fn find(p: &Platform, installed: &[Program], progress: &dyn Fn(ScanEvent)) -
         match (&i.target, i.evidence.first()) {
             // Un instalador se vuelve a descargar: que esté en tu carpeta no lo hace un documento.
             (_, Some(Evidence::Setup { .. })) => (i.personal, i.user_data) = (None, false),
-            (t @ Target::Path { path, .. }, _) if f.played.contains(t) => i.personal = personal::inspect_game(p, path),
+            (t @ Target::Path { path, .. }, first) if f.played.contains(t) => {
+                // En una biblioteca, juego por juego: si no, los primeros agotan lo que se llega a mirar.
+                let games = matches!(first, Some(Evidence::LostLibrary { .. })).then(|| p.fs.list_dir(&winpath::join(path, "common")));
+                i.personal = games.into_iter().flatten().map(|g| g.path).chain([path.clone()]).filter_map(|d| personal::inspect_game(p, &d)).max();
+            }
             _ => {}
         }
     }
@@ -849,7 +853,7 @@ impl Finder<'_> {
         let steam = steam::find(p);
         // Sin todas las bibliotecas delante no se puede decir que un juego no está, ni que una no es
         // ninguna de ellas: la que falta puede haber cambiado de letra.
-        if steam.as_ref().is_some_and(|s| !s.whole) {
+        if steam.as_ref().is_some_and(|s| !s.whole) || (steam.is_none() && steam::away(p)) {
             return;
         }
         let busy = Busy::new(p);
@@ -869,7 +873,7 @@ impl Finder<'_> {
             }
             for e in full_folders(p, &winpath::join(&lib.apps(), r"workshop\content")) {
                 let Some((s, busy)) = steam.as_ref().zip(busy.as_ref()) else { break };
-                if e.name.bytes().all(|b| b.is_ascii_digit()) && !s.has_game(&e.name) && !busy.open(&e.path) {
+                if e.name.bytes().all(|b| b.is_ascii_digit()) && !s.has_game(&e.name) && !busy.holds(p, &e.path) {
                     let owner = format!("Steam Workshop · {}", e.name);
                     self.add(LeftoverKind::Folder, Target::Path { path: e.path, is_dir: true }, Confidence::Medium, &owner, no_game());
                 }
@@ -883,13 +887,20 @@ impl Finder<'_> {
     /// Bibliotecas que están en el disco y Steam no tiene apuntadas. Pueden ser de otro Windows.
     fn lost_libraries(&mut self, steam: Option<&steam::Steam>, busy: &Busy) {
         let p = self.p;
-        // A la misma carpeta se puede llegar por un enlace.
+        // A una carpeta suya se puede llegar por un enlace: la biblioteca, `common` o un solo juego.
         let real = |path: &str| winpath::norm(&p.fs.real_path(path).unwrap_or_else(|| path.to_string()));
-        let known: Vec<String> = steam.iter().flat_map(|s| &s.libraries).flat_map(|l| [real(&l.apps()), real(&winpath::join(&p.fs.real_path(&l.dir).unwrap_or_else(|| l.dir.clone()), "steamapps"))]).collect();
+        let mut known: Vec<String> = Vec::new();
+        for l in steam.iter().flat_map(|s| &s.libraries) {
+            let apps = l.apps();
+            known.extend([real(&apps), real(&winpath::join(&p.fs.real_path(&l.dir).unwrap_or_else(|| l.dir.clone()), "steamapps"))]);
+            let inside = [l.common(), winpath::join(&apps, "workshop"), winpath::join(&apps, r"workshop\content"), apps];
+            known.extend(inside.iter().flat_map(|d| p.fs.list_dir(d)).filter(|e| e.is_link).map(|e| real(&e.path)));
+        }
         for dir in p.sys.drives().iter().flat_map(|d| places(p, &d.root)) {
             let Some(apps) = steamapps(p, &dir) else { continue };
             // En la raíz de un disco no se podría quitar.
-            if winpath::depth(&apps) < 2 || known.contains(&real(&apps)) || busy.open(&dir) || busy.holds(p, &apps) {
+            let at = real(&apps);
+            if winpath::depth(&apps) < 2 || known.iter().any(|k| winpath::within_norm(k, &at)) || busy.open(&dir) || busy.holds(p, &apps) {
                 continue;
             }
             let target = Target::Path { path: apps, is_dir: true };
