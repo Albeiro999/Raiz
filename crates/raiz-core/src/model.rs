@@ -43,6 +43,8 @@ pub enum ProgramSource {
     Registry,
     /// Aplicación de Microsoft Store (MSIX / AppX).
     Store,
+    /// Juego de Epic: lo apunta su lanzador, no Windows.
+    Epic,
 }
 
 /// Tecnología con la que se creó el instalador. Determina los parámetros silenciosos.
@@ -63,10 +65,20 @@ pub struct StoreInfo {
     pub family_name: String,
 }
 
+/// Un juego del lanzador de Epic.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpicInfo {
+    /// Cómo lo llama Epic (`AppName`).
+    pub app: String,
+    /// Los apuntes del lanzador: el suyo y los de sus complementos.
+    pub notes: Vec<String>,
+}
+
 /// Un programa instalado.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Program {
-    /// Identificador estable: `reg:HKLM64:<clave>`, `reg:HKLM32:<clave>`, `reg:HKCU:<clave>` o `store:<PackageFullName>`.
+    /// Identificador estable: `reg:HKLM64:<clave>`, `reg:HKLM32:<clave>`, `reg:HKCU:<clave>`, `store:<PackageFullName>` o
+    /// `epic:<AppName>`.
     pub id: String,
     pub name: String,
     pub publisher: Option<String>,
@@ -92,11 +104,18 @@ pub struct Program {
     /// Página del programa o del editor (`URLInfoAbout`, `HelpLink`), solo `http(s)`.
     #[serde(default)]
     pub website: Option<String>,
+    #[serde(default)]
+    pub epic: Option<EpicInfo>,
 }
 
 impl Program {
     pub fn is_store(&self) -> bool {
         self.source == ProgramSource::Store
+    }
+
+    /// No tiene desinstalador ni entrada en Windows: lo quita Raíz.
+    pub fn is_epic(&self) -> bool {
+        self.source == ProgramSource::Epic
     }
 
     /// El nombre con el que se buscan sus cosas. Una pieza de la Store puede llamarse como un
@@ -114,6 +133,9 @@ impl Program {
 pub struct ProgramStats {
     /// Tamaño real en disco de la carpeta de instalación.
     pub size_bytes: Option<u64>,
+    /// Lo que guarda fuera de ella (AppData, ProgramData…). `None`: aún no se ha mirado.
+    #[serde(default)]
+    pub data_bytes: Option<u64>,
     /// Última vez que se usó (aproximado: UserAssist, BAM o procesos activos).
     pub last_used: Option<DateTime<Utc>>,
     /// Procesos del programa abiertos ahora mismo.
@@ -122,6 +144,23 @@ pub struct ProgramStats {
     pub ram_bytes: u64,
     /// Arranca solo con Windows (entrada Run, servicio automático o tarea al iniciar sesión).
     pub autostart: bool,
+}
+
+impl ProgramStats {
+    /// Lo que ocupa de verdad: su carpeta y lo que guarda fuera.
+    pub fn total(&self) -> Option<u64> {
+        match (self.size_bytes, self.data_bytes) {
+            (None, None | Some(0)) => None,
+            (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
+        }
+    }
+}
+
+/// Una carpeta fuera de la suya en la que un programa guarda sus cosas.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataDir {
+    pub path: String,
+    pub bytes: u64,
 }
 
 /// Qué tan seguros estamos de que un resto pertenece al programa.
@@ -258,6 +297,14 @@ pub enum Evidence {
     KnownPlace { shared: bool },
     /// Su desinstalador lo borró sin preguntar y Raíz lo ha devuelto a su sitio.
     PutBack,
+    /// Está donde ese lanzador (Steam, Epic) pone sus juegos, y no lo tiene apuntado.
+    NoGame { store: String },
+    /// Una biblioteca entera que el lanzador ya no conoce.
+    LostLibrary { store: String },
+    /// Es un instalador: lo dice el propio archivo (Inno Setup, Windows Installer…).
+    Setup { made_with: String },
+    /// Lo que instala ya está instalado.
+    AlreadyInstalled { name: String },
 }
 
 /// Qué hay del usuario dentro de un resto.
@@ -535,6 +582,17 @@ pub struct FileInfo {
 /// Espacio de una unidad, en bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DiskSpace {
+    pub total: u64,
+    pub free: u64,
+}
+
+/// Un disco fijo del equipo.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Drive {
+    /// `C:\`
+    pub root: String,
+    /// Como la llama el usuario en el Explorador. Puede estar vacío.
+    pub label: String,
     pub total: u64,
     pub free: u64,
 }

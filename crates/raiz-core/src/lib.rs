@@ -37,6 +37,7 @@ pub mod rescue;
 pub mod safety;
 pub mod scan;
 mod signs;
+pub mod steam;
 pub mod startup;
 mod store;
 pub mod sys;

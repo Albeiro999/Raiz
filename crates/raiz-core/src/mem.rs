@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-use crate::model::{DiskSpace, Hive, IconImage, ProcessInfo, StoreApp};
+use crate::model::{DiskSpace, Drive, Hive, IconImage, ProcessInfo, StoreApp};
 use crate::platform::{FileSystem, FsEntry, RegValue, Registry, System};
 use crate::winpath;
 
@@ -518,6 +518,10 @@ pub struct NullSystem {
     pub store_users: Option<Vec<String>>,
     /// Sitio en el disco.
     pub disk: Mutex<Option<DiskSpace>>,
+    /// Los discos del equipo.
+    pub drives: Vec<Drive>,
+    /// Lo que guarda Windows para pasar actualizaciones a otros equipos.
+    pub delivery: Mutex<Option<u64>>,
     /// Lo que hacen los desinstaladores.
     pub job: Job,
     /// Se deja de esperarlos antes de que acaben.
@@ -551,6 +555,16 @@ impl System for NullSystem {
     }
     fn disk_space(&self, _: &str) -> Option<DiskSpace> {
         *self.disk.lock().unwrap()
+    }
+    fn drives(&self) -> Vec<Drive> {
+        self.drives.clone()
+    }
+    fn delivery_cache(&self) -> Option<u64> {
+        *self.delivery.lock().unwrap()
+    }
+    fn clear_delivery_cache(&self) -> io::Result<()> {
+        self.log("delivery-clear".into());
+        self.delivery.lock().unwrap().as_mut().map(|b| *b = 0).ok_or(io::ErrorKind::PermissionDenied.into())
     }
     fn computer_name(&self) -> Option<String> {
         self.pc.clone()

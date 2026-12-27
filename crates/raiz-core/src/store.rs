@@ -125,6 +125,7 @@ pub(crate) fn program(a: StoreApp) -> Program {
         is_broken: false,
         store: Some(StoreInfo { full_name: a.full_name, family_name: a.family_name }),
         website: None,
+        epic: None,
     }
 }
 

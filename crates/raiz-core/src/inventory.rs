@@ -146,6 +146,7 @@ fn read_entry(p: &Platform, hive: Hive, base: &str, sub: &str, tag: &str, values
         is_broken,
         store: None,
         website: ["URLInfoAbout", "HelpLink", "URLUpdateInfo"].iter().filter_map(|n| text(&values, n)).find(|u| is_web(u)),
+        epic: None,
     })
 }
 

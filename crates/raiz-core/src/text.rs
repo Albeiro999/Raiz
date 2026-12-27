@@ -298,6 +298,10 @@ pub fn evidence_text(lang: Lang, e: &Evidence) -> String {
         KnownPlace { shared: true } => lang.pick("Este programa guarda cosas ahí, pero puede que otros también.", "This program keeps things there, but others may too.").into(),
         PutBack => lang.pick("Su desinstalador lo borró sin preguntar. Raíz lo había guardado y lo ha devuelto a su sitio.", "Its uninstaller deleted it without asking. Raíz had saved it and put it back.").into(),
         Cache => lang.pick("Se vuelve a hacer o a descargar solo. Lo tuyo, que está al lado, se queda.", "It gets made or downloaded again by itself. What is yours, next to it, stays.").into(),
+        NoGame { store } => lang.fill("Está donde {} pone sus juegos, y ya no lo tiene apuntado.", "It is where {} puts its games, and {} no longer lists it.", &[store, store]),
+        LostLibrary { store } => lang.fill("Es una biblioteca de juegos que {} ya no conoce.", "It is a game library {} no longer knows about.", &[store]),
+        Setup { made_with } => lang.fill("Es un instalador ({}): solo hace falta para volver a instalar.", "It is an installer ({}): it is only needed to install again.", &[made_with]),
+        AlreadyInstalled { name } => lang.fill("Lo que instala ya lo tienes: {}", "You already have what it installs: {}", &[name]),
     }
 }
 

@@ -291,6 +291,7 @@ mod tests {
             is_broken: false,
             store: None,
             website: None,
+            epic: None,
         }
     }
 

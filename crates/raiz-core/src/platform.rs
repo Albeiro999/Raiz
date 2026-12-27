@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{DiskSpace, FileInfo, Hive, IconImage, ProcessInfo, RecycleBin, StoreApp};
+use crate::model::{DiskSpace, Drive, FileInfo, Hive, IconImage, ProcessInfo, RecycleBin, StoreApp};
 use crate::winpath;
 
 // ---------------------------------------------------------------- Registro
@@ -196,6 +196,17 @@ pub struct FsEntry {
     pub modified: Option<SystemTime>,
 }
 
+/// Lo justo de cada cosa de una carpeta para medir un disco entero.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Weighed {
+    pub name: String,
+    pub is_dir: bool,
+    /// Lleva a otro sitio: no se entra.
+    pub is_link: bool,
+    /// Lo que ocupa en el disco: de lo comprimido, lo comprimido; de lo que está en la nube, nada.
+    pub bytes: u64,
+}
+
 /// Acceso al sistema de archivos con rutas de Windows en forma de texto.
 pub trait FileSystem: Send + Sync {
     fn stat(&self, path: &str) -> Option<FsEntry>;
@@ -205,6 +216,11 @@ pub trait FileSystem: Send + Sync {
     /// seguridad: una copia incompleta no vale).
     fn try_list_dir(&self, path: &str) -> io::Result<Vec<FsEntry>> {
         Ok(self.list_dir(path))
+    }
+    /// Contenido directo de una carpeta con lo que ocupa cada cosa. `Err` si no se puede leer: no se
+    /// sabe lo que hay.
+    fn weigh_dir(&self, path: &str) -> io::Result<Vec<Weighed>> {
+        Ok(self.try_list_dir(path)?.into_iter().map(|e| Weighed { is_dir: e.is_dir, is_link: e.is_link, bytes: if e.is_dir { 0 } else { e.size }, name: e.name }).collect())
     }
     /// Lee como mucho `max_bytes` del principio del archivo. Lo que solo está en la nube no se baja.
     fn read_file(&self, path: &str, max_bytes: usize) -> Option<Vec<u8>>;
@@ -296,7 +312,7 @@ pub trait FileSystem: Send + Sync {
         newest
     }
 
-    /// Tamaño total de una carpeta (o de un archivo). No sigue enlaces.
+    /// Lo que ocupa una carpeta (o un archivo) en el disco. No sigue enlaces.
     fn dir_size(&self, path: &str) -> u64 {
         let Some(root) = self.stat(path) else { return 0 };
         if !root.is_dir {
@@ -407,6 +423,22 @@ pub trait System: Send + Sync {
     /// Espacio de la unidad donde está `path`.
     fn disk_space(&self, _path: &str) -> Option<DiskSpace> {
         None
+    }
+    /// Los discos fijos del equipo, con el de Windows el primero.
+    fn drives(&self) -> Vec<Drive> {
+        Vec::new()
+    }
+    /// Lo que ocupan los puntos de restauración de una unidad (`C:\`). `None` si no se sabe.
+    fn restore_points_size(&self, _drive: &str) -> Option<u64> {
+        None
+    }
+    /// Lo que guarda Windows para pasar actualizaciones a otros equipos. `None` si no se sabe.
+    fn delivery_cache(&self) -> Option<u64> {
+        None
+    }
+    /// Se lo pide a Windows: esa carpeta la lleva un servicio suyo.
+    fn clear_delivery_cache(&self) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
     }
     /// Activa o desactiva una tarea programada sin borrarla.
     fn set_task_enabled(&self, _name: &str, _enabled: bool) -> io::Result<()> {
