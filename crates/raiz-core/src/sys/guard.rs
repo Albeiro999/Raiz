@@ -15,16 +15,18 @@ use std::time::{Duration, SystemTime};
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_NO_MORE_FILES, ERROR_SUCCESS, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    SetSecurityInfo,
 };
 use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, IsWellKnownSid, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetSecurityDescriptorSacl, IsWellKnownSid, LABEL_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, UNPROTECTED_DACL_SECURITY_INFORMATION,
+    WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     COPY_FILE_COPY_SYMLINK, COPY_FILE_FAIL_IF_EXISTS, CopyFileExW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileBasicInfo,
-    FileIdBothDirectoryInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetLongPathNameW, MoveFileExW, OPEN_EXISTING, READ_CONTROL,
+    FileIdBothDirectoryInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetLongPathNameW, MoveFileExW, OPEN_EXISTING, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 
 use super::session::sid_text;
@@ -175,6 +177,22 @@ impl Descriptor {
         // SAFETY: descriptor válido; `acl` apunta dentro de él.
         let ok = unsafe { GetSecurityDescriptorDacl(self.0, &mut present, &mut acl, &mut defaulted) };
         if ok == 0 || present == 0 || acl.is_null() { Err(last_error()) } else { Ok(acl) }
+    }
+
+    /// El nivel de confianza, si dice alguno. Apunta dentro del descriptor.
+    fn label(&self) -> *mut ACL {
+        let (mut present, mut defaulted) = (0, 0);
+        let mut acl: *mut ACL = std::ptr::null_mut();
+        // SAFETY: descriptor válido; `acl` apunta dentro de él.
+        let ok = unsafe { GetSecurityDescriptorSacl(self.0, &mut present, &mut acl, &mut defaulted) };
+        if ok == 0 || present == 0 { std::ptr::null_mut() } else { acl }
+    }
+
+    /// ¿Dice que no hereda nada de la carpeta de encima?
+    fn alone(&self) -> bool {
+        let (mut control, mut revision) = (0, 0);
+        // SAFETY: descriptor válido y variables de salida.
+        unsafe { GetSecurityDescriptorControl(self.0, &mut control, &mut revision) != 0 && control & SE_DACL_PROTECTED != 0 }
     }
 
     /// Vale mientras viva el descriptor.
@@ -396,13 +414,27 @@ pub(super) fn create_dir(path: &str) -> io::Result<()> {
     std::fs::create_dir(path)
 }
 
-/// Crea una carpeta con unos permisos de [`permissions`].
+/// Crea una carpeta con los permisos que le da la de encima y, además, los suyos: unos de [`permissions`].
 pub(super) fn create_dir_as(path: &str, sddl: &str) -> io::Result<()> {
     let sd = Descriptor::new(sddl)?;
     let (_p, path) = pinned(path)?;
-    let w = to_wide(path);
-    // SAFETY: `w` termina en NUL; `sd` vive durante la llamada.
-    if unsafe { CreateDirectoryW(w.as_ptr(), &sd.attributes()) } == 0 { Err(last_error()) } else { Ok(()) }
+    std::fs::create_dir(&path)?;
+    let set = || {
+        // Si se le dan al crearla, Windows no le suma los de la de encima. Y se le dan a la carpeta
+        // abierta, no a la ruta: nadie puede cambiarla por un enlace a medias.
+        let h = open(&path.to_string_lossy(), FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC | WRITE_OWNER, FILE_SHARE_READ | FILE_SHARE_WRITE)?;
+        if basic_info(&h)?.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != FILE_ATTRIBUTE_DIRECTORY {
+            return Err(refused("no es una carpeta normal"));
+        }
+        let label = sd.label();
+        let what = DACL_SECURITY_INFORMATION
+            | if sd.alone() { PROTECTED_DACL_SECURITY_INFORMATION } else { UNPROTECTED_DACL_SECURITY_INFORMATION }
+            | if label.is_null() { 0 } else { LABEL_SECURITY_INFORMATION };
+        // SAFETY: carpeta abierta con permiso para cambiarlos; las dos listas viven en `sd`.
+        let r = unsafe { SetSecurityInfo(h.0, SE_FILE_OBJECT, what, std::ptr::null_mut(), std::ptr::null_mut(), sd.dacl()?, label) };
+        if r == ERROR_SUCCESS { Ok(()) } else { Err(io::Error::from_raw_os_error(r as i32)) }
+    };
+    set().inspect_err(|_| drop(std::fs::remove_dir(&path)))
 }
 
 pub(super) fn create_dir_all(path: &str) -> io::Result<()> {
@@ -557,13 +589,22 @@ mod tests {
     #[test]
     fn permisos_de_ida_y_vuelta() {
         let t = tempfile::tempdir().unwrap();
-        let dir = format!(r"{}\app", long_name(&text(t.path())).unwrap());
+        let root = long_name(&text(t.path())).unwrap();
+        let rules = |d: &str| permissions(d).unwrap_or_else(|| panic!("{d}: {}", io::Error::last_os_error()));
+        let dir = format!(r"{root}\app");
         create_dir_as(&dir, "D:AI(A;OICI;FA;;;S-1-15-3-1-2-3-4)S:AI(ML;OICI;NW;;;LW)").unwrap();
-        let own = permissions(&dir).unwrap();
+        let own = rules(&dir);
         assert!(own.contains("(A;OICI;FA;;;S-1-15-3-1-2-3-4)") && own.contains("(ML;OICI;NW;;;LW)") && own.contains("ID;FA;;;"), "{own}");
         create_dir_all(&format!(r"{dir}\fotos")).unwrap();
-        let inside = permissions(&format!(r"{dir}\fotos")).unwrap();
+        let inside = rules(&format!(r"{dir}\fotos"));
         assert!(inside.contains("(A;OICIID;FA;;;S-1-15-3-1-2-3-4)"), "{inside}");
+        // Lo que se guardó de ella vale para hacer otra igual.
+        create_dir_as(&format!(r"{root}\otra"), "D:AI(A;OICI;FA;;;S-1-15-3-1-2-3-4)").unwrap();
+        assert!(!rules(&format!(r"{root}\otra")).contains("(ML;"));
+        // Una que no heredaba nada sigue sin heredarlo.
+        create_dir_as(&format!(r"{root}\sola"), "D:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;S-1-15-3-1-2-3-4)").unwrap();
+        let alone = rules(&format!(r"{root}\sola"));
+        assert!(alone.starts_with("D:P") && !alone.contains("ID;FA;;;"), "{alone}");
         assert!(create_dir_as(&dir, "D:AI(A;;FA;;;WD)").is_err(), "ya existe");
         assert!(create_dir_as(&format!(r"{dir}\mal"), "esto no son permisos").is_err());
         assert_eq!(permissions(&format!(r"{dir}\mal")), None);
