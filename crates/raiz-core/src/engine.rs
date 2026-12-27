@@ -1,7 +1,7 @@
 //! Fachada del motor: la única API que usan la interfaz y la CLI.
 
 use std::collections::HashMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -81,9 +81,18 @@ pub struct Engine {
     no_points: Arc<Mutex<Option<&'static str>>>,
     /// Lo del usuario que borró el desinstalador de cada programa (por id) y Raíz devolvió.
     put_back: Arc<Mutex<HashMap<String, Vec<Target>>>>,
-    /// Redes de desinstaladores a los que se dejó de esperar.
-    nets: Arc<Mutex<Vec<rescue::Net>>>,
+    /// Las redes puestas: se quitan cuando el desinstalador se cierra del todo.
+    nets: Arc<Mutex<Vec<Cast>>>,
 }
+
+/// Una red puesta mientras se desinstala `program` (su id; vacío si la puso un Raíz anterior).
+struct Cast {
+    program: String,
+    net: rescue::Net,
+}
+
+/// Lo que se le deja, después de abrir Raíz otra vez, a un desinstalador que podría seguir trabajando.
+const LATE: Duration = Duration::from_secs(5 * 60);
 
 /// ¿Es la propia Raíz, instalada con su instalador? No puede quitarse a sí misma: su programa está
 /// en marcha y no podría borrar su propio archivo.
@@ -176,7 +185,16 @@ impl Engine {
         // entra en ella con «Continuar».
         if e.p.sys.is_elevated() {
             let _ = quarantine::secure_store(&e.p);
-            rescue::recover(&e.p);
+            let fresh = rescue::recover(&e.p);
+            if !fresh.is_empty() {
+                let dirs: Vec<String> = fresh.iter().map(|n| n.dir.clone()).collect();
+                e.nets.lock().unwrap_or_else(|e| e.into_inner()).extend(fresh.into_iter().map(|net| Cast { program: String::new(), net }));
+                let me = e.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(LATE);
+                    dirs.iter().for_each(|net| me.pull(net, true));
+                });
+            }
         }
         Ok(e)
     }
@@ -455,6 +473,9 @@ impl Engine {
     /// le dan cuando el archivo está donde solo escriben los administradores o cuando `admin`
     /// dice que el usuario ya ha aceptado.
     pub fn run_uninstaller(&self, prog: &Program, silent: bool, admin: bool, cancel: &AtomicBool) -> Result<UninstallOutcome> {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(UninstallOutcome::Cancelled);
+        }
         if let Some(store) = &prog.store {
             // Windows guarda los archivos mientras la tenga otra cuenta, aunque ya se borrara, y
             // de las que trae de fábrica guarda una copia para las que se creen.
@@ -469,14 +490,35 @@ impl Engine {
         // Carpetas del programa (validadas: nunca las de otro programa, como la de Steam).
         let dirs = self.program_dirs(prog, &self.programs());
         let gone = || self.gone(prog, &dirs);
+        // Si se vuelve a quitar el mismo, lo que falte de la otra vez vuelve antes de empezar.
+        self.put_back.lock().unwrap_or_else(|e| e.into_inner()).remove(&prog.id);
+        let before: Vec<String> = self.nets.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|c| c.program == prog.id).map(|c| c.net.dir.clone()).collect();
+        before.iter().for_each(|net| self.pull(net, true));
         // Sin ventanas no puede preguntar si se lleva también lo del usuario: se pone una red debajo.
-        let net = if cmd.silent && cmd.url.is_none() { self.cast_net(prog, &dirs)? } else { None };
+        let net = match cmd.silent && cmd.url.is_none() {
+            false => None,
+            true => match self.cast_net(prog, &dirs) {
+                // Quien lo quiere con sus ventanas no tiene otra forma de quitarlo.
+                Err(_) if !silent => None,
+                net => net?,
+            },
+        };
+        // Eso lleva un momento: si entretanto se ha dicho que no, ni se abre.
+        if cancel.load(Ordering::Relaxed) {
+            net.iter().for_each(|net| self.pull(net, true));
+            return Ok(UninstallOutcome::Cancelled);
+        }
+        // Se recoge cuando se cierre del todo, aunque se deje de esperar antes.
+        let closed = net.clone().map(|net| {
+            let me = self.clone();
+            Arc::new(move || me.pull(&net, true)) as wait::Closed
+        });
         let result = match &cmd.url {
             // Steam y compañía: se le pide al lanzador y se espera a que el juego desaparezca.
             Some(url) => self.p.sys.open_url(url).and_then(|()| wait::wait_for_launcher(cancel, &gone)).map(|_| None),
             None => {
                 let per_user = prog.registry_key.as_ref().is_some_and(|k| k.hive == Hive::CurrentUser);
-                let run = |as_user: bool| self.p.sys.run_and_wait(&cmd.exe, &cmd.command_line, &wait::WaitCtx { cancel, gone: &gone, own_dirs: &dirs, as_user });
+                let run = |as_user: bool| self.p.sys.run_and_wait(&cmd.exe, &cmd.command_line, &wait::WaitCtx { cancel, gone: &gone, own_dirs: &dirs, as_user, closed: closed.clone() });
                 match run(per_user && !admin) {
                     Err(e) if wait::needs_admin(&e) && per_user && !admin && self.p.sys.is_elevated() && quarantine::admin_only(&self.p, &cmd.exe) => run(false),
                     r => r,
@@ -484,17 +526,10 @@ impl Engine {
             }
         };
         self.invalidate();
-        let waiting = !matches!(&result, Err(e) if e.kind() == std::io::ErrorKind::Interrupted);
-        let back = match net {
-            Some(net) if waiting => net.pull(&self.p),
-            // Ya no se le espera, pero puede seguir borrando: la red se queda hasta que se abra Raíz otra vez.
-            Some(net) => {
-                self.nets.lock().unwrap_or_else(|e| e.into_inner()).push(net);
-                Vec::new()
-            }
-            None => Vec::new(),
-        };
-        self.put_back.lock().unwrap_or_else(|e| e.into_inner()).insert(prog.id.clone(), back);
+        if let Some(net) = net {
+            // Si no se ha cerrado, lo que falte vuelve ya. Si no se llegó a abrir, no falta nada.
+            self.pull(&net, matches!(&result, Err(e) if e.kind() != std::io::ErrorKind::Interrupted));
+        }
         match result {
             Ok(code) => Ok(UninstallOutcome::Finished { exit_code: code }),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(UninstallOutcome::Cancelled),
@@ -503,14 +538,47 @@ impl Engine {
         }
     }
 
-    /// Pone a salvo lo del usuario mientras trabaja un desinstalador en silencio.
-    fn cast_net(&self, prog: &Program, dirs: &[String]) -> Result<Option<rescue::Net>> {
+    /// Pone a salvo lo del usuario mientras trabaja un desinstalador en silencio. Da cuál es la red.
+    fn cast_net(&self, prog: &Program, dirs: &[String]) -> Result<Option<String>> {
         let others: Vec<Program> = self.programs().into_iter().filter(|o| o.id != prog.id).collect();
         let items = scan::yours(&self.p, prog, &others);
-        rescue::cast(&self.p, &items, dirs, wait::is_game(prog)).map_err(|e| match items.iter().filter_map(|i| i.personal).max() {
+        let net = rescue::cast(&self.p, &items, dirs, wait::is_game(prog)).map_err(|e| match items.iter().filter_map(|i| i.personal).max() {
             Some(kind) => rescue::Unsafe(kind).into(),
-            None => e.into(),
-        })
+            None => anyhow::Error::from(e),
+        })?;
+        let Some(net) = net else { return Ok(None) };
+        let dir = net.dir.clone();
+        self.nets.lock().unwrap_or_else(|e| e.into_inner()).push(Cast { program: prog.id.clone(), net });
+        Ok(Some(dir))
+    }
+
+    /// Devuelve lo del usuario que falte. Con `last` ya no trabaja nadie y la red se quita.
+    fn pull(&self, net: &str, last: bool) {
+        let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(i) = nets.iter().position(|c| c.net.dir == net) else { return };
+        let back = nets[i].net.pull(&self.p, last);
+        let program = if last { nets.swap_remove(i).program } else { nets[i].program.clone() };
+        let mut all = self.put_back.lock().unwrap_or_else(|e| e.into_inner());
+        let known = all.entry(program).or_default();
+        for t in back {
+            if !known.contains(&t) {
+                known.push(t);
+            }
+        }
+    }
+
+    /// ¿Sigue trabajando algún desinstalador que podría llevarse cosas del usuario?
+    pub fn unfinished(&self) -> bool {
+        self.nets.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|c| !c.program.is_empty())
+    }
+
+    /// Los espera, para devolver lo que se lleven. Es lo último que se hace antes de cerrar Raíz: lo
+    /// que quede después de `limit` vuelve al abrirla otra vez.
+    pub fn finish(&self, limit: Duration) {
+        let start = Instant::now();
+        while self.unfinished() && start.elapsed() < limit {
+            std::thread::sleep(Duration::from_millis(250));
+        }
     }
 
     /// Si el programa se desinstala desde un lanzador (Steam...), su nombre: el usuario tendrá
@@ -560,6 +628,9 @@ impl Engine {
     fn remove(&self, kind: EventKind, name: &str, version: Option<String>, report: &ScanReport, others: &[Program], permanent: bool) -> Result<Record> {
         let selected: Vec<Leftover> = report.items.iter().filter(|i| i.selected).cloned().collect();
         let _lock = self.lock()?;
+        // Lo que se quita a propósito no puede volver de una red que sigue puesta.
+        let gone: Vec<&Target> = selected.iter().map(|i| &i.target).collect();
+        self.nets.lock().unwrap_or_else(|e| e.into_inner()).retain_mut(|c| !c.net.forget(&self.p, &gone));
         let record = if selected.is_empty() {
             Record { program_name: name.to_string(), created: Utc::now(), permanent, ..Default::default() }
         } else {
@@ -569,14 +640,6 @@ impl Engine {
         if !selected.is_empty() {
             self.p.sys.notify_changes();
         }
-        // Lo del usuario que se quita a propósito no puede volver de una red que se quedó puesta.
-        self.nets.lock().unwrap_or_else(|e| e.into_inner()).retain(|n| {
-            let kept = !selected.iter().any(|i| i.personal.is_some() && n.holds(&i.target));
-            if !kept {
-                n.remove(&self.p);
-            }
-            kept
-        });
         // El historial es informativo: si no se puede escribir, lo demás ya está hecho.
         let _ = history::add(&self.p, HistoryEvent {
             id: if record.id.is_empty() { record.created.format("%Y%m%d-%H%M%S-%3f").to_string() } else { record.id.clone() },

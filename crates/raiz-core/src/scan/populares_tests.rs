@@ -331,7 +331,9 @@ fn una_pieza_que_se_llama_como_otro_programa() {
     assert_eq!(see(&e), None, "el desinstalador guardado no es el programa");
 }
 
-/// Con dos versiones, una puede vivir en su sitio y la otra ser justo la de dentro.
+/// Con dos versiones, una puede vivir en su sitio y la otra ser justo la de dentro, salvo que la
+/// carpeta sea la de un programa: el `python` de Krita es suyo, aunque en la lista de Windows quede
+/// un Python que ya no está o el mismo salga dos veces.
 #[test]
 fn de_dos_versiones_una_puede_estar_dentro() {
     let new = |name: &'static str, dir: &str, exe: &'static str| Popular { name, publisher: "Casa", dir: dir.into(), exe, folders: Vec::new(), keys: Vec::new() };
@@ -353,7 +355,34 @@ fn de_dos_versiones_una_puede_estar_dentro() {
     let dir = Target::Path { path: x.dir.clone(), is_dir: true };
     assert_eq!(found(&scan(&e, x.name), &dir), Some(Confidence::High), "las dos están en su sitio: la de dentro es una pieza");
     e.p.fs.remove_dir_all(&format!(r"{programs}\Python311")).unwrap();
+    assert_eq!(found(&scan(&e, x.name), &dir), Some(Confidence::High), "es la carpeta de un programa: lo de dentro es suyo");
+    e.p.fs.rename(r"D:\Taller Grande\taller.exe", r"D:\Taller Grande\unins000.exe").unwrap();
     assert_eq!(found(&scan(&e, x.name), &dir), None, "la que falta puede ser la de dentro");
+    e.p.fs.rename(r"D:\Taller Grande\unins000.exe", r"D:\Taller Grande\taller.exe").unwrap();
+    e.p.fs.remove_dir_all(programs).unwrap();
+    assert_eq!(found(&scan(&e, x.name), &dir), None, "si no hay ninguna fuera, es la de dentro");
+}
+
+/// Lo mismo al quitarlo de verdad: con un Python viejo que ya no está y con 7-Zip apuntado dos veces.
+#[test]
+fn las_piezas_de_un_programa_se_van_con_el() {
+    let new = |name: &'static str, dir: &str, exe: &'static str| Popular { name, publisher: "Casa", dir: dir.into(), exe, folders: Vec::new(), keys: Vec::new() };
+    let krita = new("Krita (x64) 5.2.6", r"C:\Program Files\Krita (x64)", r"bin\krita.exe");
+    let python = r"C:\Users\Ana\AppData\Local\Programs\Python";
+    let (late, old) = (new("Python 3.12.4 (64-bit)", &format!(r"{python}\Python312"), "python.exe"), new("Python 3.10.2 (64-bit)", &format!(r"{python}\Python310"), "python.exe"));
+    let (zip, again) = (new("7-Zip 24.08 (x64)", r"C:\Program Files\7-Zip", "7zFM.exe"), new("7-Zip 23.01 (x64 edition)", r"C:\Program Files\7-Zip", "7zFM.exe"));
+    for (others, piece) in [([&late, &old], r"python\python.exe"), ([&zip, &again], r"7-Zip\7z.exe")] {
+        let e = pc(&[&krita, others[0], others[1]]);
+        let piece = format!(r"{}\{piece}", krita.dir);
+        e.p.fs.create_dir_all(piece.rsplit_once('\\').unwrap().0).unwrap();
+        e.p.fs.write_file(&piece, b"x").unwrap();
+        let _ = e.p.fs.remove_dir_all(&old.dir);
+        let r = scan(&e, krita.name);
+        assert_eq!(found(&r, &Target::Path { path: krita.dir.clone(), is_dir: true }), Some(Confidence::High), "{piece}");
+        let prog = e.programs().into_iter().find(|p| p.name == krita.name).unwrap();
+        let rec = e.execute(&prog, &r, &crate::engine::ExecuteOptions { forced: true, permanent: false }).unwrap();
+        assert!(rec.failed().is_empty() && !e.p.fs.exists(&krita.dir) && e.p.fs.exists(&others[0].dir), "{rec:?}");
+    }
 }
 
 /// `.claude` es de Claude Code, que no sale en la lista de Windows: no es de la app Claude.

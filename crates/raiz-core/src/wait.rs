@@ -9,6 +9,7 @@
 //! Por eso se combinan dos señales: los procesos que de verdad son del desinstalador
 //! ([`is_helper`]) y si el programa ya no deja rastro ([`Gone`]).
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -138,7 +139,13 @@ pub struct WaitCtx<'a> {
     pub own_dirs: &'a [String],
     /// Lanzarlo sin permisos de administrador: la orden la pudo escribir cualquier programa.
     pub as_user: bool,
+    /// Se llama una vez, cuando ya no queda abierto nada del desinstalador: antes de volver o, si
+    /// se deja de esperar con él trabajando, más tarde y desde otro hilo.
+    pub closed: Option<Closed>,
 }
+
+/// Lo que hay que hacer cuando un desinstalador se cierra del todo.
+pub type Closed = Arc<dyn Fn() + Send + Sync>;
 
 fn never_gone() -> Gone {
     Gone::No
@@ -147,7 +154,7 @@ fn never_gone() -> Gone {
 impl<'a> WaitCtx<'a> {
     /// Sin datos del programa: solo se espera a sus procesos.
     pub fn plain(cancel: &'a AtomicBool) -> Self {
-        Self { cancel, gone: &never_gone, own_dirs: &[], as_user: false }
+        Self { cancel, gone: &never_gone, own_dirs: &[], as_user: false, closed: None }
     }
 }
 

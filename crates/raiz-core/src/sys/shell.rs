@@ -764,7 +764,8 @@ pub(super) fn open_protection() -> io::Result<()> {
     Command::new(windows_exe(r"System32\SystemPropertiesProtection.exe")?).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(drop)
 }
 
-pub(super) fn create_restore_point(description: &str) -> io::Result<()> {
+/// Pide un punto de restauración y da su número.
+pub(super) fn create_restore_point(description: &str) -> io::Result<i64> {
     let set = restore_fn()?;
     let mut info = RESTOREPOINTINFOW { dwEventType: BEGIN_SYSTEM_CHANGE, dwRestorePtType: APPLICATION_UNINSTALL, llSequenceNumber: 0, szDescription: restore_description(description) };
     let mut status = STATEMGRSTATUS::default();
@@ -773,10 +774,11 @@ pub(super) fn create_restore_point(description: &str) -> io::Result<()> {
     // SAFETY: GetLastError no tiene precondiciones.
     restore_result(ok, status.nStatus, unsafe { windows_sys::Win32::Foundation::GetLastError() })?;
     // El final lleva el mismo número que dio el principio; sin él, el punto queda a medias.
-    info = RESTOREPOINTINFOW { dwEventType: END_SYSTEM_CHANGE, dwRestorePtType: APPLICATION_UNINSTALL, llSequenceNumber: status.llSequenceNumber, szDescription: [0; 256] };
+    let number = status.llSequenceNumber;
+    info = RESTOREPOINTINFOW { dwEventType: END_SYSTEM_CHANGE, dwRestorePtType: APPLICATION_UNINSTALL, llSequenceNumber: number, szDescription: info.szDescription };
     // SAFETY: igual que arriba. El punto ya está creado: si cerrarlo falla, no hay que crear otro.
     unsafe { set(&info, &mut status) };
-    Ok(())
+    Ok(number)
 }
 
 #[cfg(test)]

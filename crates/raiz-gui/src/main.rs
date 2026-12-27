@@ -20,7 +20,12 @@ mod theme;
 mod views;
 mod worker;
 
+use std::time::Duration;
+
 use raiz_core::Engine;
+
+/// Lo más que se espera, con la ventana ya cerrada, a un desinstalador que sigue trabajando.
+const PATIENCE: Duration = Duration::from_secs(5 * 60);
 
 pub const LOGO_PNG: &[u8] = include_bytes!("../assets/raiz.png");
 
@@ -113,9 +118,15 @@ fn main() -> std::process::ExitCode {
         use_directx(&mut options.wgpu_options.wgpu_setup, gfx == crash::Gfx::Software);
     }
 
+    let last = engine.clone();
     let result = eframe::run_native("raiz", options, Box::new(move |cc| Ok(Box::new(app::RaizApp::new(cc, engine, target)))));
     match result {
         Ok(()) => {
+            if last.unfinished() {
+                crash::log("La ventana se ha cerrado, pero un desinstalador sigue trabajando: se espera a que acabe para devolver lo que se lleve del usuario.");
+                instance::close();
+                last.finish(PATIENCE);
+            }
             crash::log("Raíz se cerró con normalidad.");
             std::process::ExitCode::SUCCESS
         }

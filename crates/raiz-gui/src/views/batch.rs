@@ -140,6 +140,11 @@ impl BatchState {
         self.items.iter().filter(|i| matches!(i.status, BatchStatus::Done { .. })).count()
     }
 
+    /// Se cierra la ventana: no se sigue con el siguiente.
+    pub fn leave(&self) {
+        self.ctl.stop();
+    }
+
     /// ¿Se cortaría algo si se cierra ahora?
     pub fn busy(&self) -> bool {
         !self.finished || self.rest.working

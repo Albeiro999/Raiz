@@ -364,11 +364,15 @@ const NOT_A_HOME: &[&str] = &[r"\programdata\", r"\appdata\roaming\", r"\install
 /// llama igual, como la carpeta `PuTTY` de WinSCP. `other_dirs`: como en [`validate_anchor`].
 pub fn contains_other_program(p: &Platform, dir: &str, others: &[(NameKeys, String)], other_dirs: &[(String, String)]) -> Option<String> {
     let at = norm(dir);
+    // Con su programa ahí mismo no es la carpeta de una casa con varios: lo de dentro son piezas
+    // suyas, como el `python` de Krita.
+    let program = |d: &str| p.fs.list_dir(d).iter().any(|f| !f.is_dir && f.name.to_lowercase().strip_suffix(".exe").is_some_and(|stem| !stem.starts_with("unins")));
     p.fs.list_dir(dir).into_iter().filter(|e| e.is_dir).find_map(|e| {
         let same: Vec<&(NameKeys, String)> = others.iter().filter(|(k, _)| k.product_match(&e.name) == NameMatch::Exact).collect();
         let first = same.first()?;
         // Con dos versiones instaladas, una puede estar fuera y la otra ser justo esta.
-        (homes_outside(p, &at, &same, other_dirs) < same.len()).then(|| first.1.clone())
+        let homes = homes_outside(p, &at, &same, other_dirs);
+        (homes == 0 || (homes < same.len() && !program(dir) && !program(&winpath::join(dir, "bin")))).then(|| first.1.clone())
     })
 }
 

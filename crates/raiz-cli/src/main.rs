@@ -8,6 +8,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -359,7 +360,11 @@ fn run(cx: &Ctx, cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::List { json, all, fast } => cmd_list(cx, json, all, fast),
         Cmd::Scan { programa, json } => cmd_scan(cx, &programa, json),
-        Cmd::Uninstall(a) => cmd_uninstall(cx, &a),
+        Cmd::Uninstall(a) => {
+            let r = cmd_uninstall(cx, &a);
+            see_off(cx);
+            r
+        }
         Cmd::Quarantine(q) => cmd_quarantine(cx, q),
         Cmd::Orphans { remove, yes, json } => cmd_orphans(cx, remove, yes, json),
         Cmd::Clean { yes, json } => cmd_clean(cx, yes, json),
@@ -689,6 +694,24 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
         cx.json(&json!({ "program": prog.name, "uninstaller_bytes": report.uninstaller_bytes, "freed_bytes": freed, "kept_bytes": kept, "left_bytes": report.left_bytes, "other_account": report.shared, "record": record, "left_untouched": left, "put_back": back }))?;
     }
     Ok(())
+}
+
+/// Si su desinstalador no se ha cerrado todavía, un momento más: lo que se lleve del usuario vuelve
+/// cuando acabe. Quien ha pulsado Ctrl+C no quiere esperar.
+fn see_off(cx: &Ctx) {
+    for _ in 0..30 {
+        if !cx.engine.unfinished() {
+            return;
+        }
+        if cx.cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        cx.engine.finish(Duration::from_secs(1));
+    }
+    eprintln!("{}", cx.t(
+        "Su desinstalador sigue trabajando. Si se lleva algo tuyo, volverá a su sitio cuando abras Raíz.",
+        "Its uninstaller is still working. If it takes anything of yours, it will be back in its place when you open Raíz.",
+    ));
 }
 
 /// Lo que quedó: lo que liberó el desinstalador, lo guardado por si acaso (con su id) y lo

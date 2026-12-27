@@ -135,6 +135,11 @@ impl Wizard {
         self.executing || matches!(self.step, Step::RestorePoint | Step::Uninstall) || matches!(self.done, DoneState::Working)
     }
 
+    /// Se cierra la ventana: no se abre su desinstalador o se deja de esperarlo.
+    pub fn leave(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+
     fn go(&mut self, step: Step, now: f64) {
         if self.step != step {
             self.step = step;
@@ -358,7 +363,7 @@ impl RaizApp {
         let Some(wz) = self.wizard.as_mut() else { return };
         match act {
             Act::Close => {
-                wz.cancel.store(true, Ordering::SeqCst);
+                wz.leave();
                 // Salir de la revisión es dejarlo todo como está, pero el programa ya no está: se apunta.
                 if wz.step == Step::Review && wz.mode == Mode::Normal && !wz.executing
                     && let Some(mut r) = wz.report.clone() {
@@ -858,10 +863,12 @@ impl RaizApp {
     fn still_there(&self, ui: &mut Ui, wz: &Wizard) {
         let (p, lang) = (Palette::of(ui), self.lang);
         kit::title(ui, &lang.fill("{} sigue instalado", "{} is still installed", &[&kit::truncate_chars(&wz.prog.name, 60)]), 27.0);
-        kit::dim(ui, lang.pick("Su desinstalador se cerró antes de terminar, o le dijiste que no. Raíz no ha tocado nada.", "Its uninstaller closed before finishing, or you told it not to. Raíz has not touched anything."));
         if let Some(WizNote::UninstallFailed(e)) = &wz.note {
+            kit::dim(ui, lang.pick("Su desinstalador no se ha abierto. Raíz no ha tocado nada.", "Its uninstaller did not open. Raíz has not touched anything."));
             ui.add_space(8.0);
             kit::notice(ui, icons::WARNING_CIRCLE, p.danger, &i18n::fail(lang, e));
+        } else {
+            kit::dim(ui, lang.pick("Su desinstalador se cerró antes de terminar, o le dijiste que no. Raíz no ha tocado nada.", "Its uninstaller closed before finishing, or you told it not to. Raíz has not touched anything."));
         }
         if !wz.prog.is_store() {
             ui.add_space(12.0);

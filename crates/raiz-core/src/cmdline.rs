@@ -161,6 +161,15 @@ fn has_flag(args: &str, flag: &str) -> bool {
     args.split_whitespace().any(|t| t.eq_ignore_ascii_case(flag))
 }
 
+/// ¿Dice ya la propia orden que trabaje sin ventanas? Entonces tampoco pregunta nada.
+fn asks_nothing(args: &str, installer: InstallerKind) -> bool {
+    args.split_whitespace().any(|t| match (installer, t) {
+        (InstallerKind::Nsis, "/S") => true,
+        (InstallerKind::Squirrel, "-s") => true,
+        _ => t.strip_prefix(['/', '-']).is_some_and(|f| ["silent", "verysilent", "quiet", "qn"].contains(&f.trim_start_matches('-').to_lowercase().as_str())),
+    })
+}
+
 /// `RunDll32` o `MsiExec.exe` sin ruta: Windows los busca en System32 y en Windows.
 pub fn resolve_bare_exe(p: &Platform, exe: &str) -> String {
     if exe.contains('\\') || exe.contains('/') || p.fs.exists(exe) {
@@ -214,22 +223,28 @@ pub fn build_uninstall_command(p: &Platform, prog: &Program, silent: bool) -> Op
         let launcher = Some(wait::launcher_name(&url, &exe));
         return Some(UninstallCommand { command_line: quote_line(&exe, &args), exe, silent: false, url: Some(url), launcher });
     }
-    let mut is_silent = use_quiet;
-    if silent && !use_quiet {
-        let extra: Option<&str> = match prog.installer {
-            InstallerKind::Inno if !has_flag(&args, "/VERYSILENT") => Some("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"),
-            InstallerKind::Nsis if !has_flag(&args, "/S") => Some("/S"),
-            InstallerKind::Squirrel if !has_flag(&args, "-s") => Some("-s"),
-            _ => None,
-        };
-        let capable = matches!(prog.installer, InstallerKind::Inno | InstallerKind::Nsis | InstallerKind::Squirrel);
-        if let Some(e) = extra {
+    let mut is_silent = use_quiet || asks_nothing(&args, prog.installer);
+    if silent {
+        let mut extra = Vec::new();
+        match prog.installer {
+            InstallerKind::Inno if !use_quiet || winpath::file_name(&exe).to_lowercase().starts_with("unins") => {
+                if !use_quiet && !has_flag(&args, "/VERYSILENT") {
+                    extra.push("/VERYSILENT");
+                }
+                // Sin esto aún se pararía a proponer un reinicio.
+                extra.extend(["/SUPPRESSMSGBOXES", "/NORESTART"].into_iter().filter(|f| !has_flag(&args, f)));
+            }
+            InstallerKind::Nsis if !is_silent => extra.push("/S"),
+            InstallerKind::Squirrel if !is_silent => extra.push("-s"),
+            _ => {}
+        }
+        for e in extra {
             if !args.is_empty() {
                 args.push(' ');
             }
             args.push_str(e);
         }
-        is_silent = capable;
+        is_silent |= matches!(prog.installer, InstallerKind::Inno | InstallerKind::Nsis | InstallerKind::Squirrel);
     }
     Some(UninstallCommand { command_line: quote_line(&exe, &args), exe, silent: is_silent, url: None, launcher: None })
 }
@@ -383,6 +398,18 @@ mod tests {
         let c = build_uninstall_command(&p, &pr, true).unwrap();
         assert!(c.silent);
         assert!(c.command_line.ends_with("/quiet"));
+        // Inno apunta una que aún propondría reiniciar. La de otro programa no se toca.
+        let mut pr = prog(Some(r"C:\nope.exe"), InstallerKind::Inno);
+        pr.quiet_uninstall_string = Some(r#""C:\Program Files\Foo\unins000.exe" /SILENT"#.into());
+        assert_eq!(build_uninstall_command(&p, &pr, true).unwrap().command_line, r#""C:\Program Files\Foo\unins000.exe" /SILENT /SUPPRESSMSGBOXES /NORESTART"#);
+        p.fs.write_file(r"C:\Program Files\Foo\quita.exe", b"x").unwrap();
+        pr.quiet_uninstall_string = Some(r#""C:\Program Files\Foo\quita.exe" /quiet"#.into());
+        assert_eq!(build_uninstall_command(&p, &pr, true).unwrap().command_line, r#""C:\Program Files\Foo\quita.exe" /quiet"#);
+        // Las hay que no preguntan ni con sus ventanas: `silent` dice lo que hace, no lo que se pidió.
+        for (args, kind, quiet) in [("/S", InstallerKind::Nsis, true), ("/s", InstallerKind::Nsis, false), ("--uninstall -s", InstallerKind::Squirrel, true), ("--silent", InstallerKind::Unknown, true), ("/qn", InstallerKind::Unknown, true), ("/silencioso silent", InstallerKind::Unknown, false)] {
+            let c = build_uninstall_command(&p, &prog(Some(&format!(r#""C:\Program Files\Foo\unins000.exe" {args}"#)), kind), false).unwrap();
+            assert_eq!((c.silent, c.command_line.ends_with(args)), (quiet, true), "{args}");
+        }
         // Desinstalador ausente
         let pr = prog(Some(r"C:\nope\u.exe /x"), InstallerKind::Unknown);
         assert!(build_uninstall_command(&p, &pr, false).is_none());

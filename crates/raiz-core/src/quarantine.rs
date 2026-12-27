@@ -401,7 +401,7 @@ fn string_value(like: &RegValue, data: &str) -> RegValue {
 // ================================================================== Archivos
 
 /// Nombre de un archivo mientras se está devolviendo copiándolo.
-const COPYING: &str = "~raiz-devolviendo.tmp";
+pub(crate) const COPYING: &str = "~raiz-devolviendo.tmp";
 
 const IGNORABLE: &[&str] = &["desktop.ini", "thumbs.db"];
 

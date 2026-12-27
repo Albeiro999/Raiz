@@ -189,6 +189,8 @@ pub struct FsEntry {
     pub is_dir: bool,
     /// Punto de reanálisis (enlace simbólico o unión). Nunca se recorre por dentro.
     pub is_link: bool,
+    /// Solo está en la nube (OneDrive): aquí no ocupa, y leerlo lo bajaría.
+    pub remote: bool,
     pub size: u64,
     pub created: Option<SystemTime>,
     pub modified: Option<SystemTime>,
@@ -204,7 +206,7 @@ pub trait FileSystem: Send + Sync {
     fn try_list_dir(&self, path: &str) -> io::Result<Vec<FsEntry>> {
         Ok(self.list_dir(path))
     }
-    /// Lee como mucho `max_bytes` del principio del archivo.
+    /// Lee como mucho `max_bytes` del principio del archivo. Lo que solo está en la nube no se baja.
     fn read_file(&self, path: &str, max_bytes: usize) -> Option<Vec<u8>>;
     fn create_dir_all(&self, path: &str) -> io::Result<()>;
     /// Crea una carpeta nueva. Falla si ya existe (así dos copias de Raíz nunca comparten una).
@@ -329,14 +331,27 @@ pub const PROTECTION_OFF: &str = "la protección del sistema está apagada en Wi
 pub const POINT_RECENT: &str = "Windows ya tiene uno de hace menos de un día";
 pub const POINT_LOST: &str = "Windows no lo ha guardado";
 
-/// ¿Está el punto que se acaba de pedir? `list`: nombre y minutos que tiene cada uno.
+/// Un punto de la lista de Windows. `age`: los minutos que tiene.
 #[cfg(any(windows, test))]
-pub(crate) fn point_made(list: &[(String, i64)], description: &str) -> io::Result<()> {
-    // Windows corta los nombres muy largos.
-    if list.iter().any(|(name, age)| !name.is_empty() && description.starts_with(name.as_str()) && *age < 60) {
+#[derive(Debug, serde::Deserialize)]
+pub(crate) struct RestorePoint {
+    number: i64,
+    name: String,
+    age: i64,
+}
+
+/// ¿Está el punto que se acaba de pedir? `number`: el que dio Windows al pedirlo, y 0 si no lo dio.
+/// Cuando se lo salta no lo dice: da el número del último que hay.
+#[cfg(any(windows, test))]
+pub(crate) fn point_made(list: &[RestorePoint], number: i64, description: &str) -> io::Result<()> {
+    // Windows corta los nombres muy largos, y al principio lo apunta sin nombre.
+    let ours = |x: &RestorePoint| x.age < 60 && description.starts_with(&x.name) && (number > 0 || !x.name.is_empty());
+    let mut asked = list.iter().filter(|x| number == 0 || x.number == number).peekable();
+    let known = asked.peek().is_some();
+    if asked.any(ours) {
         return Ok(());
     }
-    Err(if list.iter().any(|(_, age)| *age < 24 * 60) { io::Error::new(io::ErrorKind::AlreadyExists, POINT_RECENT) } else { io::Error::other(POINT_LOST) })
+    Err(if known && list.iter().any(|x| x.age < 24 * 60) { io::Error::new(io::ErrorKind::AlreadyExists, POINT_RECENT) } else { io::Error::other(POINT_LOST) })
 }
 
 /// Operaciones del sistema que no son ni registro ni archivos.
@@ -347,7 +362,7 @@ pub trait System: Send + Sync {
     /// los procesos que lance que sean parte de la desinstalación, o a que el programa ya no
     /// deje rastro. Devuelve el código de salida del proceso principal (`None` si sigue
     /// abierto). Si `ctx.cancel` se activa, deja de esperar (no mata nada) y devuelve
-    /// `Err(ErrorKind::Interrupted)`.
+    /// `Err(ErrorKind::Interrupted)`. Lo de `ctx.closed` se hace siempre que se haya abierto.
     fn run_and_wait(&self, exe: &str, command_line: &str, ctx: &crate::wait::WaitCtx) -> io::Result<Option<i32>>;
     /// Abre una dirección (`steam://uninstall/730`) con su programa, como el usuario normal
     /// aunque Raíz tenga permisos de administrador. No espera.
@@ -630,15 +645,25 @@ mod tests {
 
     #[test]
     fn el_punto_de_restauracion_esta_de_verdad() {
-        let made = |list: &[(&str, i64)]| point_made(&list.iter().map(|(n, m)| (n.to_string(), *m)).collect::<Vec<_>>(), "Raíz: antes de desinstalar Acme").map_err(|e| e.to_string());
-        assert_eq!(made(&[("Python 3.13", 5000), ("Raíz: antes de desinstalar Acme", 0)]), Ok(()));
-        assert_eq!(made(&[("Raíz: antes de desinstalar Ac", 1)]), Ok(()), "Windows corta los nombres largos");
-        // Windows no hace dos el mismo día. El de ayer con el mismo nombre no es este.
-        assert_eq!(made(&[("Python 3.13", 90)]), Err(POINT_RECENT.into()));
-        assert_eq!(made(&[("Raíz: antes de desinstalar Acme", 600)]), Err(POINT_RECENT.into()));
-        assert_eq!(made(&[("Raíz: antes de desinstalar Acme", 3000)]), Err(POINT_LOST.into()));
-        assert_eq!(made(&[("", 3000)]), Err(POINT_LOST.into()));
-        assert_eq!(made(&[]), Err(POINT_LOST.into()));
+        // La lista, numerada desde 1.
+        let made = |list: &[(&str, i64)], number: i64| {
+            let list: Vec<RestorePoint> = list.iter().zip(1..).map(|((n, age), number)| RestorePoint { number, name: n.to_string(), age: *age }).collect();
+            point_made(&list, number, "Raíz: antes de desinstalar Acme").map_err(|e| e.to_string())
+        };
+        let python = ("Python 3.13", 90);
+        for number in [0, 2] {
+            assert_eq!(made(&[python, ("Raíz: antes de desinstalar Acme", 0)], number), Ok(()));
+            assert_eq!(made(&[python, ("Raíz: antes de desinstalar Ac", 1)], number), Ok(()), "Windows corta los nombres largos");
+            // El de ayer con el mismo nombre no es este.
+            assert_eq!(made(&[python, ("Raíz: antes de desinstalar Acme", 600)], number), Err(POINT_RECENT.into()));
+            assert_eq!(made(&[("Python 3.13", 5000), ("Raíz: antes de desinstalar Acme", 3000)], number), Err(POINT_LOST.into()));
+            assert_eq!(made(&[], number), Err(POINT_LOST.into()));
+        }
+        assert_eq!(made(&[python, ("", 0)], 2), Ok(()), "recién hecho, todavía sin nombre");
+        assert_eq!(made(&[python, ("", 0)], 0), Err(POINT_RECENT.into()));
+        // Windows no hace dos el mismo día: da el número del último.
+        assert_eq!(made(&[python], 1), Err(POINT_RECENT.into()));
+        assert_eq!(made(&[python], 2), Err(POINT_LOST.into()), "dio un número y no está: no es que ya hubiera otro");
     }
 
     #[test]

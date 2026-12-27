@@ -979,6 +979,8 @@ impl RaizApp {
             Confirm::StartupKeep { id, .. } => self.set_startup(&id, false),
             Confirm::SelfUninstall { id } => self.uninstall_self(ctx, &id),
             Confirm::Close => {
+                self.wizard.iter().for_each(|w| w.leave());
+                self.batch.iter().for_each(|b| b.leave());
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }

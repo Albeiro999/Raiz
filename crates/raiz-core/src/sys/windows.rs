@@ -23,7 +23,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::Globalization::{CP_OEMCP, GetUserDefaultLocaleName, MultiByteToWideChar};
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FindClose, FindFirstFileW, GetShortPathNameW, GetVolumeInformationW,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT, FindClose, FindFirstFileW, GetShortPathNameW, GetVolumeInformationW,
     MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
@@ -64,7 +64,7 @@ use winreg::enums::*;
 
 use super::{guard, session, shell};
 use crate::model::{DiskSpace, FileInfo, Hive, IconImage, ProcessInfo, RecycleBin, StoreApp};
-use crate::platform::{FileSystem, FsEntry, KnownDirs, Platform, RegValue, Registry, System, point_made};
+use crate::platform::{FileSystem, FsEntry, KnownDirs, Platform, RegValue, Registry, RestorePoint, System, point_made};
 use crate::wait::{self, Running, UninstallWait, WaitCtx, WaitKind};
 use crate::winpath;
 
@@ -96,6 +96,9 @@ impl Handle {
         if h.is_null() || h == INVALID_HANDLE_VALUE { None } else { Some(Self(h)) }
     }
 }
+
+// SAFETY: un handle del núcleo vale en todos los hilos del proceso, y solo lo cierra quien lo tiene.
+unsafe impl Send for Handle {}
 
 impl Drop for Handle {
     fn drop(&mut self) {
@@ -249,12 +252,14 @@ fn trim_trailing_sep(p: &str) -> &str {
 
 fn entry_from_meta(path: String, name: String, md: &std::fs::Metadata) -> FsEntry {
     let attrs = md.file_attributes();
+    let remote = attrs & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS != 0;
     FsEntry {
         path,
         name,
         is_dir: attrs & FILE_ATTRIBUTE_DIRECTORY != 0,
         is_link: attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0,
-        size: md.len(),
+        remote,
+        size: if remote { 0 } else { md.len() },
         created: md.created().ok(),
         modified: md.modified().ok(),
     }
@@ -309,6 +314,9 @@ impl FileSystem for WinFs {
 
     fn read_file(&self, path: &str, max_bytes: usize) -> Option<Vec<u8>> {
         let f = std::fs::File::open(guard::exact(path)).ok()?;
+        if f.metadata().ok()?.file_attributes() & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS != 0 {
+            return None;
+        }
         let mut buf = Vec::new();
         f.take(max_bytes as u64).read_to_end(&mut buf).ok()?;
         Some(buf)
@@ -417,7 +425,7 @@ impl FileSystem for WinFs {
                 }
                 if attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
                     stack.push(e.path());
-                } else {
+                } else if attrs & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS == 0 {
                     total += md.len();
                 }
             }
@@ -561,6 +569,36 @@ fn job_helpers(job: HANDLE, main_pid: u32, own: &[String], temp: &[String], syst
             }
         })
         .count() as u32
+}
+
+/// Un desinstalador abierto y cómo saber qué otros procesos son parte de la desinstalación.
+struct Opened {
+    process: Handle,
+    main_pid: u32,
+    /// `None` si ya estaba en otro grupo que no lo permite: se espera solo al principal.
+    job: Option<Handle>,
+    own: Vec<String>,
+    temp: [String; 3],
+    system: [String; 2],
+    buf: Vec<u16>,
+}
+
+impl Opened {
+    /// Espera un momento, si el principal sigue ahí, y cuenta los que quedan.
+    fn look(&mut self, ms: u32) -> Running {
+        let main = !wait_object(&self.process, ms);
+        if !main {
+            std::thread::sleep(Duration::from_millis(ms.into()));
+        }
+        let helpers = self.job.as_ref().map_or(0, |j| job_helpers(j.0, self.main_pid, &self.own, &self.temp, &self.system, &mut self.buf));
+        Running { main, helpers }
+    }
+
+    /// Espera a que se cierre del todo, tarde lo que tarde.
+    fn drain(&mut self) {
+        let mut policy = UninstallWait::new(WaitKind::Process, Instant::now());
+        while policy.tick(Instant::now(), wait::Gone::No, Some(self.look(500))).is_none() {}
+    }
 }
 
 /// Lanza un proceso suspendido. Devuelve (proceso, hilo principal).
@@ -1063,8 +1101,7 @@ impl System for WinSystem {
             })?,
             None => create_suspended(exe, command_line)?,
         };
-        // Si el proceso ya está en otro job que no lo permite, se espera solo al principal.
-        let in_job = job.as_ref().map(|j| assign_to_job(j, &process)).unwrap_or(false);
+        let job = job.filter(|j| assign_to_job(j, &process));
         resume_thread(&thread)?;
         drop(thread);
         // SAFETY: handle de proceso válido.
@@ -1081,40 +1118,45 @@ impl System for WinSystem {
             &dirs.program_data, &dirs.windows, &dirs.users, &dirs.user_profile, &dirs.app_data, &dirs.local_app_data,
         ];
         own.extend(winpath::parent(exe).map(long_form).filter(|d| !winpath::is_root(d) && !general.iter().any(|g| winpath::eq(d, g))));
-        let mut buf = vec![0u16; 32_768];
+        let mut run = Opened { process, main_pid, job, own, temp, system, buf: vec![0u16; 32_768] };
         let _waiting = Waiting;
         Waiting::set(vec![main_pid]);
         let mut policy = UninstallWait::new(WaitKind::Process, Instant::now());
         let mut gone = wait::Gone::No;
         let mut checked: Option<Instant> = None;
-        loop {
+        let why = loop {
             if ctx.cancel.load(Ordering::Relaxed) {
-                return Err(io::Error::from(io::ErrorKind::Interrupted));
+                break None;
             }
-            let main = !wait_object(&process, 200);
-            let helpers = match (&job, in_job) {
-                (Some(j), true) => {
-                    let mut pids = job_pids(j.0).unwrap_or_default();
-                    pids.push(main_pid);
-                    Waiting::set(pids);
-                    job_helpers(j.0, main_pid, &own, &temp, &system, &mut buf)
-                }
-                _ => 0,
-            };
+            let running = run.look(200);
+            if let Some(mut pids) = run.job.as_ref().and_then(|j| job_pids(j.0)) {
+                pids.push(main_pid);
+                Waiting::set(pids);
+            }
             let now = Instant::now();
             // El registro y las carpetas se miran como mucho una vez por segundo.
             if checked.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
                 gone = (ctx.gone)();
                 checked = Some(now);
             }
-            if policy.tick(now, gone, Some(Running { main, helpers })).is_some() {
-                break;
+            let why = policy.tick(now, gone, Some(running));
+            if why.is_some() {
+                break why;
             }
-            if !main {
-                std::thread::sleep(Duration::from_millis(200));
+        };
+        let code = if wait_object(&run.process, 0) { exit_code(&run.process).map(|c| Some(c as i32)) } else { Ok(None) };
+        if let Some(closed) = ctx.closed.clone() {
+            if why == Some(wait::Why::Finished) {
+                closed();
+            } else {
+                // Ya no se le espera, pero sigue a lo suyo.
+                let _ = std::thread::Builder::new().name("desinstalador".into()).spawn(move || {
+                    run.drain();
+                    closed();
+                });
             }
         }
-        if wait_object(&process, 0) { Ok(Some(exit_code(&process)? as i32)) } else { Ok(None) }
+        if why.is_none() { Err(io::ErrorKind::Interrupted.into()) } else { code }
     }
 
     fn open_url(&self, url: &str) -> io::Result<()> {
@@ -1163,21 +1205,26 @@ impl System for WinSystem {
     }
 
     fn create_restore_point(&self, description: &str) -> io::Result<()> {
-        if let Err(e) = shell::create_restore_point(description) {
-            match shell::points_missing(&e) {
+        let number = match shell::create_restore_point(description) {
+            Ok(n) => n,
+            Err(e) => match shell::points_missing(&e) {
                 Some(why) => return Err(io::Error::new(io::ErrorKind::Unsupported, why)),
-                None => powershell_do("Checkpoint-Computer -Description $env:RAIZ_ARG -RestorePointType APPLICATION_UNINSTALL", description)?,
-            }
-        }
-        // A veces dice que sí y no lo crea: se mira en su lista. Si no la da (o tarda), se le cree.
+                None => powershell_do("Checkpoint-Computer -Description $env:RAIZ_ARG -RestorePointType APPLICATION_UNINSTALL", description).map(|()| 0)?,
+            },
+        };
+        // Cuando se lo salta no lo dice: se mira en su lista, donde el recién hecho tarda un momento en
+        // salir. Si no la da, se le cree.
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let script = "$ErrorActionPreference='Stop'; ConvertTo-Json -Compress @(Get-ComputerRestorePoint | ForEach-Object { @{ name = $_.Description; age = [long]((Get-Date) - $_.ConvertToDateTime($_.CreationTime)).TotalMinutes } })";
-            drop(tx.send(ps_json(script, "")));
+            let script = "$ErrorActionPreference='Stop'; $n = [long]$env:RAIZ_ARG; $t = [Diagnostics.Stopwatch]::StartNew(); \
+                do { $all = @(Get-ComputerRestorePoint); $here = @($all | Where-Object { $_.SequenceNumber -eq $n }).Count; if (-not $here -and $n) { Start-Sleep 1 } } until ($here -or -not $n -or $t.Elapsed.TotalSeconds -gt 20); \
+                ConvertTo-Json -Compress @($all | ForEach-Object { @{ number = [long]$_.SequenceNumber; name = [string]$_.Description; age = [long]((Get-Date) - $_.ConvertToDateTime($_.CreationTime)).TotalMinutes } })";
+            drop(tx.send(ps_json(script, &number.to_string())));
         });
-        let Ok(Some(serde_json::Value::Array(list))) = rx.recv_timeout(Duration::from_secs(30)) else { return Ok(()) };
-        let list: Vec<(String, i64)> = list.iter().filter_map(|x| Some((x["name"].as_str()?.to_string(), x["age"].as_i64()?))).collect();
-        point_made(&list, description)
+        match rx.recv_timeout(Duration::from_secs(45)).ok().flatten().and_then(|v| serde_json::from_value::<Vec<RestorePoint>>(v).ok()) {
+            Some(list) => point_made(&list, number, description),
+            None => Ok(()),
+        }
     }
 
     fn no_restore_points(&self) -> Option<&'static str> {
@@ -1817,6 +1864,27 @@ mod tests {
         let cancel = AtomicBool::new(true);
         let err = WinSystem.run_and_wait(&cmd, &format!("\"{cmd}\" /c exit 0"), &WaitCtx::plain(&cancel)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    }
+
+    /// Lo del usuario se le devuelve cuando el desinstalador acaba, aunque ya nadie lo espere.
+    #[test]
+    fn avisa_cuando_se_cierra_del_todo() {
+        let cmd = format!(r"{}\cmd.exe", known_dirs().system32);
+        let run = |line: &str, cancel: bool| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let cancel = AtomicBool::new(cancel);
+            let r = WinSystem.run_and_wait(&cmd, line, &WaitCtx { closed: Some(Arc::new(move || tx.send(Instant::now()).unwrap())), ..WaitCtx::plain(&cancel) });
+            (r, rx)
+        };
+        let (r, rx) = run(&format!("\"{cmd}\" /c exit 0"), false);
+        assert_eq!(r.unwrap(), Some(0));
+        assert!(rx.try_recv().is_ok(), "si ha acabado, avisa antes de volver");
+        let (t0, (r, rx)) = (Instant::now(), run(&format!("\"{cmd}\" /c ping -n 4 127.0.0.1"), true));
+        assert_eq!(r.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert!(rx.try_recv().is_err(), "sigue trabajando");
+        let took = rx.recv_timeout(Duration::from_secs(60)).unwrap() - t0;
+        assert!(took >= Duration::from_secs(3), "ha avisado antes de tiempo: {took:?}");
+        assert!(rx.recv_timeout(Duration::from_secs(3)).is_err(), "una sola vez");
     }
 
     #[test]

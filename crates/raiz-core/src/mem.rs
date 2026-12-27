@@ -151,6 +151,7 @@ struct MemNode {
     path: String,
     is_dir: bool,
     is_link: bool,
+    remote: bool,
     size: u64,
     data: Option<Vec<u8>>,
     created: SystemTime,
@@ -191,7 +192,7 @@ impl MemFs {
         for p in chain.into_iter().rev() {
             nodes.insert(
                 winpath::norm(&p),
-                MemNode { path: p, is_dir: true, is_link: false, size: 0, data: None, created: when, modified: when },
+                MemNode { path: p, is_dir: true, is_link: false, remote: false, size: 0, data: None, created: when, modified: when },
             );
         }
     }
@@ -216,7 +217,7 @@ impl MemFs {
         let clean = winpath::clean(path);
         nodes.insert(
             winpath::norm(&clean),
-            MemNode { path: clean, is_dir: false, is_link: false, size, data: None, created, modified: created },
+            MemNode { path: clean, is_dir: false, is_link: false, remote: false, size, data: None, created, modified: created },
         );
         self
     }
@@ -234,12 +235,22 @@ impl MemFs {
                 path: clean,
                 is_dir: false,
                 is_link: false,
+                remote: false,
                 size: data.len() as u64,
                 data: Some(data),
                 created,
                 modified: created,
             },
         );
+        self
+    }
+
+    /// Un archivo de OneDrive que aquí solo es el nombre: con OneDrive cerrado no se puede ni leer.
+    pub fn add_remote(&self, path: &str, size: u64, created: SystemTime) -> &Self {
+        self.add_file(path, size, created);
+        if let Some(n) = self.nodes.lock().unwrap().get_mut(&winpath::norm(path)) {
+            n.remote = true;
+        }
         self
     }
 
@@ -278,7 +289,8 @@ impl MemFs {
             name: winpath::file_name(&n.path),
             is_dir: n.is_dir,
             is_link: n.is_link,
-            size: n.size,
+            remote: n.remote,
+            size: if n.remote { 0 } else { n.size },
             created: Some(n.created),
             modified: Some(n.modified),
         }
@@ -314,7 +326,7 @@ impl FileSystem for MemFs {
     fn read_file(&self, path: &str, max_bytes: usize) -> Option<Vec<u8>> {
         let nodes = self.nodes.lock().unwrap();
         let n = nodes.get(&winpath::norm(path))?;
-        if n.is_dir {
+        if n.is_dir || n.remote {
             return None;
         }
         let data = n.data.clone().unwrap_or_default();
@@ -363,6 +375,7 @@ impl FileSystem for MemFs {
                 path: clean,
                 is_dir: false,
                 is_link: false,
+                remote: false,
                 size: data.len() as u64,
                 data: Some(data.to_vec()),
                 created,
@@ -402,8 +415,8 @@ impl FileSystem for MemFs {
     fn copy_file(&self, from: &str, to: &str) -> io::Result<()> {
         let mut nodes = self.nodes.lock().unwrap();
         let mut node = nodes.get(&winpath::norm(from)).cloned().ok_or_else(|| not_found(from))?;
-        if node.is_dir {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "es una carpeta"));
+        if node.is_dir || node.remote {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "es una carpeta o solo está en la nube"));
         }
         let parent = winpath::parent(to).ok_or_else(|| not_found(to))?;
         if !nodes.get(&winpath::norm(&parent)).is_some_and(|n| n.is_dir) {
@@ -507,11 +520,15 @@ pub struct NullSystem {
     pub disk: Mutex<Option<DiskSpace>>,
     /// Lo que hacen los desinstaladores.
     pub job: Job,
+    /// Se deja de esperarlos antes de que acaben.
+    pub left: AtomicBool,
+    /// Lo que hay que hacer cuando se cierren esos.
+    pub open: Mutex<Vec<Job>>,
 }
 
 /// Lo que hace un desinstalador de prueba.
 #[derive(Default)]
-pub struct Job(pub Option<Box<dyn Fn() + Send + Sync>>);
+pub struct Job(pub Option<crate::wait::Closed>);
 
 impl std::fmt::Debug for Job {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -522,6 +539,14 @@ impl std::fmt::Debug for Job {
 impl NullSystem {
     fn log(&self, s: String) {
         self.calls.lock().unwrap().push(s);
+    }
+
+    /// Se cierran los desinstaladores que ya no se esperaban.
+    #[cfg(test)]
+    pub fn close(&self) {
+        for job in std::mem::take(&mut *self.open.lock().unwrap()) {
+            job.0.unwrap()();
+        }
     }
 }
 
@@ -559,7 +584,14 @@ impl System for NullSystem {
         if let Some(work) = &self.job.0 {
             work();
         }
-        if ctx.cancel.load(Ordering::Relaxed) { Err(io::ErrorKind::Interrupted.into()) } else { Ok(Some(0)) }
+        if self.left.load(Ordering::Relaxed) || ctx.cancel.load(Ordering::Relaxed) {
+            self.open.lock().unwrap().push(Job(ctx.closed.clone()));
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if let Some(closed) = &ctx.closed {
+            closed();
+        }
+        Ok(Some(0))
     }
     fn open_url(&self, url: &str) -> io::Result<()> {
         self.log(format!("open {url}"));

@@ -598,15 +598,21 @@ fn la_red_aguanta_cualquier_corte() {
             assert_eq!(items.len(), 2);
             let before = snapshot(&w);
             arm(&w, n, cut);
-            // Sin red no se abre el desinstalador. Con ella, se lo lleva todo.
+            // Sin red no se abre el desinstalador. Con ella, se lo lleva todo: antes de que se deje de
+            // esperar y después.
             if let Ok(net) = crate::rescue::cast(&w.p, &items, &[], false) {
-                w.fs.remove_dir_all(&foo).unwrap();
-                w.reg.delete_key_tree(Hive::CurrentUser, r"Software\Foo").unwrap();
-                net.expect("hay partidas").pull(&w.p);
+                let net = net.expect("hay partidas");
+                for last in [false, true] {
+                    let _ = w.fs.remove_dir_all(&foo);
+                    let _ = w.reg.delete_key_tree(Hive::CurrentUser, r"Software\Foo");
+                    net.pull(&w.p, last);
+                }
             }
             let hit = w.f.count.load(Ordering::SeqCst) >= n;
             reboot(&w);
-            crate::rescue::recover(&w.p);
+            for net in crate::rescue::recover(&w.p) {
+                net.pull(&w.p, true);
+            }
             assert_eq!(diff(&before, &snapshot(&w)), Vec::<String>::new(), "operación {n}, sin mover: {no_rename}, corte: {cut}");
             assert!(w.fs.list_dir(r"C:\ProgramData\Raiz\red").is_empty(), "queda una red: operación {n}, corte: {cut}");
             if !hit {

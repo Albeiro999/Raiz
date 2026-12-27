@@ -85,8 +85,11 @@ pub fn start(_target: Option<&str>) -> bool {
 #[cfg(not(windows))]
 pub fn release() {}
 
+#[cfg(not(windows))]
+pub fn close() {}
+
 #[cfg(windows)]
-pub use win::{release, start, window};
+pub use win::{close, release, start, window};
 
 #[cfg(windows)]
 mod win {
@@ -95,7 +98,7 @@ mod win {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::FromRawHandle;
     use std::ptr::null_mut;
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
     use std::sync::{Mutex, mpsc};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -119,6 +122,8 @@ mod win {
     static MARKS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
     /// La ventana de Raíz (`HWND`), en cuanto existe.
     static WINDOW: AtomicIsize = AtomicIsize::new(0);
+    /// La ventana ya no está, aunque Raíz siga: los recados son para otra.
+    static CLOSED: AtomicBool = AtomicBool::new(false);
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
@@ -147,6 +152,14 @@ mod win {
         }
     }
 
+    /// La ventana se ha cerrado y a Raíz aún le queda algo que hacer: suelta también el buzón.
+    pub fn close() {
+        release();
+        CLOSED.store(true, Ordering::SeqCst);
+        // Despierta a quien lo atiende, que está esperando un recado.
+        let _ = OpenOptions::new().read(true).write(true).open(pipe_name());
+    }
+
     /// `false` si ya había otra ventana y se ha encargado ella.
     pub fn start(target: Option<&str>) -> bool {
         // La segunda es para los instaladores que abra otra cuenta.
@@ -161,6 +174,7 @@ mod win {
         }
         let started = Instant::now();
         let alive = move || match WINDOW.load(Ordering::SeqCst) {
+            _ if CLOSED.load(Ordering::SeqCst) => false,
             0 => started.elapsed() < OPENING,
             // SAFETY: solo pregunta por el estado de la ventana; una que ya no existe da 0.
             h => unsafe { IsHungAppWindow(h as _) == 0 },
@@ -208,7 +222,7 @@ mod win {
     fn serve(pipe: &str, alive: impl Fn() -> bool, take: impl Fn(Option<String>)) {
         let name = wide(pipe);
         let mut failures = 0;
-        while failures < 50 {
+        while failures < 50 && !CLOSED.load(Ordering::SeqCst) {
             // SAFETY: el nombre termina en NUL y vive más que la llamada.
             let h = unsafe { CreateNamedPipeW(name.as_ptr(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, MAX as u32, MAX as u32, 0, std::ptr::null()) };
             if h == INVALID_HANDLE_VALUE {

@@ -1444,6 +1444,9 @@ impl System for DemoSystem {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelado"));
         }
         self.apply(official);
+        if let Some(closed) = &ctx.closed {
+            closed();
+        }
         Ok(Some(0))
     }
 
