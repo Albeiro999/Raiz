@@ -5,7 +5,7 @@ use crate::wait;
 use crate::platform::{Platform, RegValue};
 use crate::winpath;
 
-const NSIS_SCAN_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const NSIS_SCAN_BYTES: usize = 4 * 1024 * 1024;
 
 /// ¿Es un archivo? Para [`split_command`]: como Windows, una carpeta (`C:\Acme\Foo`) no corta la
 /// ruta sin comillas de `C:\Acme\Foo Beta\x.exe`.
@@ -149,7 +149,7 @@ pub fn detect_installer(p: &Platform, key_name: &str, values: &[RegValue], unins
     InstallerKind::Unknown
 }
 
-fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
+pub(crate) fn contains_bytes(hay: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle)
 }
 

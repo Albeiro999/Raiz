@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 use super::*;
 use crate::engine::{Engine, ExecuteOptions};
 use crate::mem::{MemFs, MemRegistry, NullSystem};
-use crate::platform::{KnownDirs, RegValue};
+use crate::platform::{FileSystem, KnownDirs, Registry, RegValue};
 use crate::quarantine::ItemStatus;
 
 const SID: &str = "S-1-5-21-1-2-3-1001";
@@ -502,4 +502,207 @@ fn reglas_del_cortafuegos() {
     pc.sz(HKLM, scan::FIREWALL, "sin programa", "v2.33|Action=Allow|LPort=80|Name=Regla|");
     let at = |name: &str| format!(r"HKLM\{} → {name}", scan::FIREWALL);
     assert_eq!(pc.brief(), [(at("en otra unidad"), Medium), (at("muerta"), High)]);
+}
+
+// ================================================================== Juegos de Steam e instaladores
+
+const STEAM: &str = r"C:\Program Files (x86)\Steam";
+const COMMON: &str = r"D:\SteamLibrary\steamapps\common";
+const CONTENT: &str = r"D:\SteamLibrary\steamapps\workshop\content";
+
+fn text(pc: &Pc, path: &str, content: &str) {
+    pc.fs.add_file_bytes(path, content.as_bytes().to_vec(), days_ago(500));
+}
+
+fn manifest(pc: &Pc, library: &str, id: &str, folder: &str) {
+    text(pc, &format!(r"{library}\steamapps\appmanifest_{id}.acf"), &format!("\"AppState\" {{ \"appid\" \"{id}\" \"name\" \"{folder}\" \"installdir\" \"{folder}\" }}"));
+}
+
+fn libraries(pc: &Pc, dirs: &[&str]) {
+    let list: String = dirs.iter().enumerate().map(|(i, d)| format!("\"{i}\" {{ \"path\" \"{}\" }}", d.replace('\\', r"\\"))).collect();
+    text(pc, &format!(r"{STEAM}\steamapps\libraryfolders.vdf"), &format!("\"libraryfolders\" {{ {list} }}"));
+}
+
+/// Steam con dos bibliotecas y un juego en cada una.
+fn gamer() -> Pc {
+    let pc = Pc::new();
+    pc.sz(HKCU, r"Software\Valve\Steam", "SteamPath", STEAM);
+    pc.file(&format!(r"{STEAM}\steam.exe"), 500);
+    libraries(&pc, &[STEAM, r"D:\SteamLibrary"]);
+    manifest(&pc, STEAM, "228980", "Steamworks Shared");
+    manifest(&pc, r"D:\SteamLibrary", "10", "Vigente");
+    pc.file(&format!(r"{COMMON}\Vigente\vigente.exe"), 500);
+    pc
+}
+
+#[test]
+fn carpetas_de_juegos_sin_dueno() {
+    let old = format!(r"{COMMON}\Antiguo");
+    let found = |change: &dyn Fn(&mut Pc)| {
+        let mut pc = gamer();
+        pc.file(&format!(r"{old}\datos\nivel.bin"), 40);
+        change(&mut pc);
+        pc.find()
+    };
+    let items = found(&|_| {});
+    assert_eq!(items.len(), 1, "{items:?}");
+    let i = &items[0];
+    assert_eq!((i.location(), i.kind, i.confidence, i.selected, i.owner.as_deref()), (old.clone(), LeftoverKind::Folder, Medium, false, Some("Antiguo")));
+    assert_eq!(i.evidence, [Evidence::NoGame { store: "Steam".into() }, Evidence::Untouched { days: 40 }]);
+    assert_eq!((i.size, i.personal), (1000, Some(Personal::SavedGames)), "se mira como en un juego");
+
+    type Change = Box<dyn Fn(&mut Pc)>;
+    let cases: Vec<(&str, Change)> = vec![
+        ("lo nombra un manifiesto de otra biblioteca", Box::new(|pc| manifest(pc, STEAM, "20", "ANTIGUO"))),
+        ("un manifiesto está roto", Box::new(|pc| text(pc, r"D:\SteamLibrary\steamapps\appmanifest_20.acf", "\"AppState\" {"))),
+        ("falta un disco", Box::new(|pc| libraries(pc, &[STEAM, r"D:\SteamLibrary", r"E:\Juegos"]))),
+        ("hay algo abierto", Box::new(|pc| pc.sys.running.push(r"D:\SteamLibrary\steamapps\common\Antiguo\juego.exe".into()))),
+        ("vive un programa dentro", Box::new(|pc| {
+            install(pc, "Servidor", "Alguien");
+            pc.sz(HKLM, &format!(r"{UNINSTALL}\Servidor"), "InstallLocation", r"D:\SteamLibrary\steamapps\common\Antiguo\server");
+        })),
+        ("tiene una carpeta que se llama como un programa", Box::new(|pc| {
+            install(pc, "Nebula Editor", "Alguien");
+            pc.file(r"D:\SteamLibrary\steamapps\common\Antiguo\Nebula Editor\n.exe", 500);
+        })),
+        ("no se sabe qué hay instalado", Box::new(|pc| pc.sys.no_store_list = true)),
+    ];
+    for (why, change) in cases {
+        assert_eq!(found(&change), [], "{why}");
+    }
+}
+
+#[test]
+fn carpetas_de_common_que_no_son_juegos() {
+    let pc = gamer();
+    pc.file(&format!(r"{COMMON}\Steamworks Shared\a.bin"), 500).file(&format!(r"{STEAM}\steamapps\common\Steam Controller Configs\1\c.vdf"), 500);
+    pc.file(&format!(r"{COMMON}\suelto.txt"), 500);
+    pc.fs.add_dir(&format!(r"{COMMON}\Vacia"), days_ago(500));
+    pc.fs.add_link(&format!(r"{COMMON}\Enlace"), days_ago(500));
+    pc.file(&format!(r"{COMMON}\Enlace\a.bin"), 500);
+    // Steamworks Shared de D: no la nombra ningún manifiesto de ahí, y tampoco sale.
+    let fs = pc.fs.clone();
+    fs.remove_file(&format!(r"{STEAM}\steamapps\appmanifest_228980.acf")).unwrap();
+    manifest(&pc, STEAM, "30", "Otro");
+    assert_eq!(pc.brief(), []);
+}
+
+#[test]
+fn mods_sin_su_juego() {
+    let found = |change: &dyn Fn(&mut Pc)| {
+        let mut pc = gamer();
+        pc.file(&format!(r"{CONTENT}\730\123\mod.vpk"), 100).file(&format!(r"{CONTENT}\10\5\mod.vpk"), 100).file(&format!(r"{CONTENT}\cosas\a.txt"), 100);
+        change(&mut pc);
+        pc.find()
+    };
+    let items = found(&|_| {});
+    assert_eq!(items.len(), 1, "{items:?}");
+    let i = &items[0];
+    assert_eq!((i.location(), i.confidence, i.selected, i.owner.as_deref()), (format!(r"{CONTENT}\730"), Medium, false, Some("Steam Workshop · 730")));
+    assert_eq!(i.evidence, [Evidence::NoGame { store: "Steam".into() }]);
+    assert_eq!(found(&|pc| manifest(pc, STEAM, "730", "cs")), []);
+    assert_eq!(found(&|pc| text(pc, r"D:\SteamLibrary\steamapps\appmanifest_20.acf", "roto")), []);
+    assert_eq!(found(&|pc| pc.sys.running.push(format!(r"{CONTENT}\730\123\herramienta.exe"))), []);
+}
+
+fn drive(root: &str) -> Drive {
+    Drive { root: root.into(), label: String::new(), total: 1, free: 0 }
+}
+
+#[test]
+fn bibliotecas_que_steam_no_conoce() {
+    let lost = r"E:\Viejo\steamapps";
+    let found = |change: &dyn Fn(&mut Pc)| {
+        let mut pc = gamer();
+        pc.sys.drives = vec![drive(r"C:\"), drive(r"D:\"), drive(r"E:\")];
+        manifest(&pc, r"E:\Viejo", "40", "Perdido");
+        pc.file(&format!(r"{lost}\common\Perdido\p.exe"), 500);
+        change(&mut pc);
+        pc.find()
+    };
+    let items = found(&|_| {});
+    assert_eq!(items.len(), 1, "las que Steam conoce no salen: {items:?}");
+    let i = &items[0];
+    assert_eq!((i.location(), i.confidence, i.selected, i.owner.as_deref()), (lost.into(), Medium, false, Some(r"Steam · E:\Viejo")));
+    assert_eq!(i.evidence, [Evidence::LostLibrary { store: "Steam".into() }]);
+    // Sin Steam, todas lo son.
+    let without = found(&|pc| {
+        pc.fs.remove_file(&format!(r"{STEAM}\steam.exe")).unwrap();
+        pc.reg.delete_key_tree(HKCU, r"Software\Valve\Steam").unwrap();
+    });
+    assert!(without.iter().any(|i| i.location() == r"D:\SteamLibrary\steamapps") && without.iter().any(|i| i.location() == lost), "{without:?}");
+    // Basta con algo en `common`.
+    assert_eq!(found(&|pc| pc.fs.remove_file(&format!(r"{lost}\appmanifest_40.acf")).unwrap()).len(), 1);
+
+    type Change = Box<dyn Fn(&mut Pc)>;
+    let cases: Vec<(&str, Change)> = vec![
+        ("ni apuntes ni juegos", Box::new(|pc| {
+            pc.fs.remove_dir_all(r"E:\Viejo\steamapps").unwrap();
+            pc.file(r"E:\Viejo\steamapps\notas.txt", 500);
+        })),
+        ("no hay discos", Box::new(|pc| pc.sys.drives.clear())),
+        ("el disco no está", Box::new(|pc| pc.sys.drives = vec![drive(r"C:\"), drive(r"F:\")])),
+        ("falta una biblioteca: puede ser esta con otra letra", Box::new(|pc| libraries(pc, &[STEAM, r"D:\SteamLibrary", r"F:\Viejo"]))),
+        ("Steam la conoce por un enlace", Box::new(|pc| {
+            pc.fs.add_link_to(r"D:\Atajo", r"E:\Viejo", days_ago(500));
+            manifest(pc, r"D:\Atajo", "40", "Perdido");
+            libraries(pc, &[STEAM, r"D:\SteamLibrary", r"D:\Atajo"]);
+        })),
+        ("hay algo abierto", Box::new(|pc| pc.sys.running.push(r"E:\Viejo\steam.exe".into()))),
+        ("vive un programa dentro", Box::new(|pc| {
+            install(pc, "Servidor", "Alguien");
+            pc.sz(HKLM, &format!(r"{UNINSTALL}\Servidor"), "InstallLocation", r"E:\Viejo\steamapps\common\Perdido");
+        })),
+        ("no se sabe qué hay instalado", Box::new(|pc| pc.sys.no_store_list = true)),
+    ];
+    for (why, change) in cases {
+        assert_eq!(found(&change), [], "{why}");
+    }
+}
+
+/// Ni enlaces, ni las carpetas de Windows y de las personas, ni más hondo, ni lo que no se podría quitar.
+#[test]
+fn donde_no_se_buscan_bibliotecas() {
+    let mut pc = Pc::new();
+    pc.sys.drives = vec![drive(r"C:\"), drive(r"D:\")];
+    for dir in [r"C:\Windows\x", r"C:\Users", r"C:\ProgramData", r"C:\Program Files", r"C:\Program Files (x86)", r"D:\$Recycle.Bin", r"D:\a\b"] {
+        let dir = if dir.ends_with(r"\x") { r"C:\Windows" } else { dir };
+        manifest(&pc, dir, "1", "J");
+    }
+    // En la raíz del disco: `D:\steamapps` no se puede quitar.
+    manifest(&pc, "D:", "1", "J");
+    manifest(&pc, r"D:\Enlace", "1", "J");
+    pc.fs.add_link(r"D:\Enlace", days_ago(500));
+    manifest(&pc, r"D:\Otra", "1", "J");
+    pc.fs.add_link(r"D:\Otra\steamapps", days_ago(500));
+    assert_eq!(pc.brief(), []);
+}
+
+#[test]
+fn de_principio_a_fin() {
+    let mut pc = gamer();
+    pc.sys.drives = vec![drive(r"E:\")];
+    let old = format!(r"{COMMON}\Antiguo\datos.bin");
+    let mods = format!(r"{CONTENT}\730\1\mod.vpk");
+    let lost = r"E:\Viejo\steamapps\common\Perdido\p.bin";
+    let setup = r"C:\Users\Ana\Downloads\instalar.msi";
+    pc.file(&old, 100).file(&mods, 100).file(lost, 100);
+    pc.fs.add_file_bytes(setup, vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1], days_ago(100));
+    let fs = pc.fs.clone();
+    let e = Engine::new(pc.platform());
+    let mut report = e.orphans(&|_| {});
+    assert_eq!((report.items.len(), report.selected_count()), (4, 0), "{:?}", report.items);
+    let installer = report.items.iter().find(|i| i.location() == setup).unwrap();
+    assert_eq!((installer.personal, installer.user_data, installer.kind), (None, false, LeftoverKind::File), "un instalador no es un documento");
+    report.items.iter_mut().for_each(|i| i.selected = true);
+
+    // Entre buscar y pulsar, el juego de los mods ha vuelto.
+    fs.add_file_bytes(r"D:\SteamLibrary\steamapps\appmanifest_730.acf", br#""AppState" { "appid" "730" "installdir" "cs" }"#.to_vec(), SystemTime::now());
+    let record = e.execute_orphans("Sobras", &report, &ExecuteOptions::default()).unwrap();
+    for i in &record.items {
+        assert_eq!(i.status == ItemStatus::Done, !i.location.ends_with("730"), "{i:?}");
+    }
+    assert!(!fs.exists(&old) && !fs.exists(lost) && !fs.exists(setup) && fs.exists(&mods));
+    e.restore(&record.id).unwrap();
+    assert!(fs.exists(&old) && fs.exists(lost) && fs.exists(setup));
 }
