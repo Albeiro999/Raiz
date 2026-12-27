@@ -526,6 +526,9 @@ impl RaizApp {
         match &op {
             QOp::Restored { id, .. } | QOp::Deleted { id, .. } => self.history.working(id, false),
             QOp::AllDeleted(r, total) => {
+                if r.is_err() {
+                    self.cleanup.take_emptying();
+                }
                 self.history.all_done();
                 if let Some(b) = &mut self.batch {
                     b.on_emptied(total, r.is_ok());
@@ -548,7 +551,11 @@ impl RaizApp {
                 self.reload_inventory();
             }
             QOp::Deleted { name, result: Ok(e), .. } => self.emptied_notes(ctx, e, lang.fill("Vaciado lo de {}: {} liberados.", "Emptied what was kept from {}: {} freed.", &[&name, &fmt_size(lang, e.bytes)])),
-            QOp::AllDeleted(Ok(e), _) => self.emptied_notes(ctx, e, lang.fill("Todo vacío: {} liberados.", "All emptied: {} freed.", &[&fmt_size(lang, e.bytes)])),
+            QOp::AllDeleted(Ok(e), _) => {
+                // Desde Limpieza solo se vacía lo suyo: no está «todo vacío».
+                let text = if self.cleanup.take_emptying() { lang.fill("{} liberados.", "{} freed.", &[&fmt_size(lang, e.bytes)]) } else { lang.fill("Todo vacío: {} liberados.", "All emptied: {} freed.", &[&fmt_size(lang, e.bytes)]) };
+                self.emptied_notes(ctx, e, text);
+            }
             QOp::Restored { result: Err(e), .. } | QOp::Deleted { result: Err(e), .. } | QOp::AllDeleted(Err(e), _) => self.toast(ctx, ToastKind::Error, i18n::fail(lang, &e)),
         }
     }
@@ -881,7 +888,7 @@ impl RaizApp {
                     if self.settings.permanent_delete {
                         lang.fill("{}.\n\nVan uno detrás de otro, sin preguntar cuando se puede. Si alguno abre su ventana, contesta ahí. Tienes activado borrar para siempre: ni los programas ni lo que quede de ellos se podrán devolver.", "{}.\n\nThey go one after another, without asking when possible. If one opens its window, answer there. Permanent delete is on: neither the programs nor what they leave behind can be put back.", &[&who])
                     } else {
-                        lang.fill("{}.\n\nVan uno detrás de otro, sin preguntar cuando se puede: así, alguno borra también sus ajustes. Si otro abre su ventana, contesta ahí. Para volver a usarlos habrá que instalarlos.\n\nLo que quede de ellos se guarda {} por si acaso, y Raíz no toca lo que sea tuyo.", "{}.\n\nThey go one after another, without asking when possible: that way, some also delete their settings. If another opens its window, answer there. To use them again you will have to install them.\n\nWhat they leave behind is kept for {} just in case, and Raíz does not touch what is yours.", &[&who, &days])
+                        lang.fill("{}.\n\nVan uno detrás de otro, y los que pueden se quitan sin preguntar (alguno borra también sus ajustes). Si otro abre su ventana, contesta ahí.\n\nPara volver a usarlos habrá que instalarlos. Lo que quede de ellos se guarda {} por si acaso, y Raíz no toca lo que sea tuyo.", "{}.\n\nThey go one after another, and those that can are removed without asking (some also delete their settings). If another opens its window, answer there.\n\nTo use them again you will have to install them. What they leave behind is kept for {} just in case, and Raíz does not touch what is yours.", &[&who, &days])
                     },
                     lang.pick("Desinstalar", "Uninstall"),
                     cancel,
@@ -1015,7 +1022,8 @@ impl RaizApp {
             }
             // El asistente puede estar encima de una tanda acabada: se vacía lo de la pantalla que se ve.
             Confirm::EmptyNow { .. } if self.wizard.is_some() => self.wiz_empty(),
-            Confirm::EmptyNow { .. } => self.batch_empty(),
+            Confirm::EmptyNow { .. } if self.batch.is_some() => self.batch_empty(),
+            Confirm::EmptyNow { .. } => self.cleanup_empty(),
             Confirm::CleanJunk => self.clean_junk(),
             Confirm::PermanentOn => self.settings.permanent_delete = true,
             Confirm::StartupKeep { id, .. } => self.set_startup(&id, false),

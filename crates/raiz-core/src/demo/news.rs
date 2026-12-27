@@ -18,3 +18,17 @@ pub(super) fn add(p: Platform) -> Platform {
     news::check(&p, &all, then);
     p
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lo_nuevo_tiene_fecha_de_esos_dias() {
+        let all = crate::Engine::demo().programs();
+        for name in NEW {
+            let date = all.iter().find(|q| q.name.starts_with(name)).and_then(|q| q.install_date).unwrap();
+            assert!((Utc::now().date_naive() - date).num_days() <= 9, "{name}: {date}");
+        }
+    }
+}

@@ -1237,6 +1237,11 @@ fn nodejs(c: &Ctx, out: &mut Vec<Official>) {
     out.push(o);
 }
 
+/// Los dos nuevos de la demo (`news`): su fecha de instalación es la de esos días.
+fn just_installed(c: &Ctx, (hive, path): &(Hive, String)) {
+    c.sz(*hive, path, "InstallDate", &(Utc::now() - chrono::Duration::days(8)).format("%Y%m%d").to_string());
+}
+
 fn free_pdf(c: &Ctx, out: &mut Vec<Official>) {
     let t = at(2024, 6, 18, 16, 20, 0);
     let ta = at(2024, 6, 18, 16, 20, 25);
@@ -1268,6 +1273,7 @@ fn free_pdf(c: &Ctx, out: &mut Vec<Official>) {
         size_kb: 28_672,
         msi: false,
     });
+    just_installed(c, &un);
     out.push(off("Free PDF Converter", &[&uninst], &[&dir], vec![un]));
 }
 
@@ -1307,6 +1313,7 @@ fn winrar(c: &Ctx, out: &mut Vec<Official>) {
         size_kb: 9_216,
         msi: false,
     });
+    just_installed(c, &un);
     out.push(off("WinRAR", &[&uninst], &[&dir], vec![un, ap]));
 }
 

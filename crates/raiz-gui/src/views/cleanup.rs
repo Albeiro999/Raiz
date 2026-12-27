@@ -1,12 +1,15 @@
 //! Limpieza: las sobras de programas que ya no están y los archivos temporales.
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use egui::{Align2, Color32, Context, CursorIcon, Frame, Id, Margin, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use raiz_core::cleanup::{CleanOutcome, JunkGroup, JunkKind};
-use raiz_core::model::{Confidence, LeftoverKind, ScanReport, ScanStage};
+use raiz_core::model::{Confidence, Leftover, LeftoverKind, ScanReport, ScanStage, Target};
+use raiz_core::quarantine::Record;
+use raiz_core::winpath;
 
 use crate::app::{Confirm, RaizApp, ToastKind};
 use crate::i18n::{self, Lang, fmt_size, junk_label, stage_label};
@@ -29,28 +32,69 @@ pub struct CleanupState {
     cleaning: Option<(Arc<AtomicBool>, u64)>,
     removing: bool,
     cleaned: Option<CleanOutcome>,
+    /// Lo que hay según las dos búsquedas: se suma una vez, no en cada fotograma.
+    total: OnceCell<Found>,
+    /// Lo quitado desde que se abrió Raíz que se guarda por si acaso: sus entradas.
+    kept: Vec<String>,
+    emptying: bool,
+}
+
+/// Lo que se ha encontrado, marcado o no.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Found {
+    /// Lo que se podría quitar.
+    pub bytes: u64,
+    /// Programas que ya no están y dejaron algo.
+    pub owners: usize,
+    /// En la lista queda algo que no cuenta en `bytes`: lo que no es seguro o es del usuario.
+    pub rest: bool,
+}
+
+fn tally(junk: &[JunkGroup], orphans: &ScanReport) -> Found {
+    let sure = |i: &Leftover| i.is_setup() || (i.confidence != Confidence::Low && i.personal.is_none());
+    let owners: HashSet<&str> = orphans.items.iter().filter(|i| i.confidence != Confidence::Low && !i.is_setup()).filter_map(|i| i.owner.as_deref()).collect();
+    let paths: Vec<(String, u64)> = orphans.items.iter().filter(|i| sure(i) && matches!(i.target, Target::Path { .. })).map(|i| (winpath::norm(&i.location()), i.size)).collect();
+    // Lo que está en las dos listas, una vez.
+    let twice = junk.iter().flat_map(|g| &g.items).map(|it| {
+        let item = winpath::norm(&it.path);
+        if paths.iter().any(|(p, _)| winpath::within_norm(&item, p)) {
+            it.size
+        } else {
+            worker::sum_bytes(paths.iter().filter(|(p, _)| winpath::within_norm(p, &item)).map(|(_, size)| *size))
+        }
+    });
+    let all = worker::sum_bytes(orphans.items.iter().filter(|i| sure(i)).map(|i| i.size).chain(junk.iter().map(|g| g.bytes)));
+    Found { bytes: all.saturating_sub(worker::sum_bytes(twice)), owners: owners.len(), rest: orphans.items.iter().any(|i| !sure(i)) }
+}
+
+/// De esas entradas, las que siguen guardadas y cuánto ocupan.
+fn still_kept(ids: &[String], records: &[Record]) -> (Vec<String>, u64) {
+    let alive: Vec<&Record> = records.iter().filter(|r| !r.restored && !r.permanent && ids.contains(&r.id)).collect();
+    (alive.iter().map(|r| r.id.clone()).collect(), worker::sum_bytes(alive.iter().map(|r| r.bytes)))
 }
 
 impl CleanupState {
     /// Empieza otra búsqueda: lo de antes ya no vale.
     pub fn start(&mut self, id: u64) {
-        *self = Self { id, cleaned: self.cleaned.take(), ..Self::default() };
+        *self = Self { id, cleaned: self.cleaned.take(), kept: std::mem::take(&mut self.kept), emptying: self.emptying, ..Self::default() };
     }
 
     pub fn busy(&self) -> bool {
         self.cleaning.is_some() || self.removing
     }
 
-    /// (bytes marcados para quitar, programas que ya no están y dejaron algo).
-    pub fn found(&self) -> Option<(u64, usize)> {
+    pub fn found(&self) -> Option<Found> {
         let (junk, orphans) = (self.junk.as_ref()?, self.orphans.as_ref()?);
-        let owners: HashSet<&str> = orphans.items.iter().filter(|i| i.confidence != Confidence::Low && !i.is_setup()).filter_map(|i| i.owner.as_deref()).collect();
-        let bytes = orphans.items.iter().filter(|i| i.selected).map(|i| i.size).chain(junk.iter().filter(|g| g.selected && g.busy.is_none()).map(|g| g.bytes));
-        Some((worker::sum_bytes(bytes), owners.len()))
+        Some(*self.total.get_or_init(|| tally(junk, orphans)))
+    }
+
+    /// Si lo que se acaba de vaciar era de aquí; solo se dice una vez.
+    pub fn take_emptying(&mut self) -> bool {
+        std::mem::take(&mut self.emptying)
     }
 
     pub fn badge(&self, lang: Lang) -> Option<String> {
-        self.found().filter(|(b, _)| *b >= 1 << 20).map(|(b, _)| fmt_size(lang, b))
+        self.found().filter(|f| f.bytes >= 1 << 20).map(|f| fmt_size(lang, f.bytes))
     }
 
     fn picked(&self) -> impl Iterator<Item = &JunkGroup> {
@@ -133,6 +177,7 @@ impl RaizApp {
             JunkMsg::Found(g) => {
                 self.cleanup.kind = None;
                 self.cleanup.junk = Some(g);
+                self.cleanup.total.take();
             }
             JunkMsg::Freed(b) => {
                 if let Some((_, freed)) = &mut self.cleanup.cleaning {
@@ -165,6 +210,7 @@ impl RaizApp {
             OrphanMsg::Report(r) => {
                 self.cleanup.stage = None;
                 self.cleanup.orphans = Some(*r);
+                self.cleanup.total.take();
             }
             OrphanMsg::Removed(res) => {
                 self.cleanup.removing = false;
@@ -173,6 +219,9 @@ impl RaizApp {
                 crate::diary::orphans(&res);
                 match res {
                     Ok(rec) => {
+                        if !rec.permanent && rec.bytes > 0 {
+                            self.cleanup.kept.push(rec.id.clone());
+                        }
                         let failed = rec.failed().len();
                         let ok = rec.items.len() - failed;
                         let mut text = lang.count(ok, ("sobra quitada", "sobras quitadas"), ("leftover removed", "leftovers removed"));
@@ -205,10 +254,40 @@ impl RaizApp {
                 self.rescan_cleanup();
             }
             ui.add_space(20.0);
+            self.kept_notice(ui);
             self.orphans_section(ui);
             ui.add_space(30.0);
             self.junk_section(ui);
         });
+    }
+
+    /// Lo quitado sigue en el disco: se dice, y se puede borrar desde aquí.
+    fn kept_notice(&mut self, ui: &mut Ui) {
+        let (p, lang) = (Palette::of(ui), self.lang);
+        let (ids, bytes) = still_kept(&self.cleanup.kept, &self.records);
+        if bytes < 1 << 20 {
+            return;
+        }
+        if ids.iter().any(|id| self.history.is_working(id)) {
+            kit::notice(ui, icons::INFO, p.info, lang.pick("Vaciando…", "Emptying…"));
+        } else {
+            let text = lang.fill("{} de lo que has quitado siguen ocupando sitio: se guardan por si acaso.", "{} of what you removed still take up space: they are kept just in case.", &[&fmt_size(lang, bytes)]);
+            if kit::offer(ui, icons::INFO, p.info, &text, lang.pick("Borrar ya…", "Delete now…")) {
+                self.confirm = Some(Confirm::EmptyNow { bytes });
+            }
+        }
+        ui.add_space(20.0);
+    }
+
+    /// Borra ya lo que se guardó al quitar sobras.
+    pub fn cleanup_empty(&mut self) {
+        let (ids, _) = still_kept(&self.cleanup.kept, &self.records);
+        if ids.is_empty() {
+            return;
+        }
+        ids.iter().for_each(|id| self.history.working(id, true));
+        self.cleanup.emptying = true;
+        worker::q_delete_all(self.engine.clone(), self.tx.clone(), ids);
     }
 
     fn orphans_section(&mut self, ui: &mut Ui) {
@@ -420,8 +499,8 @@ mod tests {
         assert_eq!(st.found(), None);
         st.junk = Some(e.junk(&|_| {}));
         st.orphans = Some(e.orphans(&|_| {}));
-        let (bytes, ghosts) = st.found().unwrap();
-        assert!(bytes > 1 << 20 && ghosts > 0);
+        let found = st.found().unwrap();
+        assert!(found.bytes > 1 << 20 && found.owners > 0 && found.rest);
         for lang in [Lang::Es, Lang::En] {
             assert!(st.badge(lang).is_some());
             assert!(st.confirm_text(lang).0.contains(&fmt_size(lang, st.picked_bytes())));
@@ -430,7 +509,8 @@ mod tests {
         let report = st.orphans.as_mut().unwrap();
         assert!(report.items.iter().any(|i| i.is_setup()));
         report.items.retain(|i| i.is_setup());
-        assert_eq!(st.found().unwrap().1, 0);
+        st.total.take();
+        assert_eq!(st.found().unwrap().owners, 0);
         // Lo ocupado no cuenta ni se manda a limpiar.
         for g in st.junk.as_mut().unwrap() {
             g.selected = true;
@@ -439,6 +519,39 @@ mod tests {
         assert_eq!(st.picked().count(), 0);
         st.start(9);
         assert!(st.found().is_none() && !st.busy());
+    }
+
+    #[test]
+    fn cuanto_hay_de_verdad() {
+        let base = Engine::demo().orphans(&|_| {}).items.into_iter().find(|i| !i.is_setup()).unwrap();
+        let left = |path: &str, size, confidence, personal, selected| Leftover { target: Target::Path { path: path.into(), is_dir: true }, size, confidence, personal, selected, evidence: Vec::new(), owner: Some("X".into()), ..base.clone() };
+        let item = |path: &str, size| raiz_core::cleanup::JunkItem { path: path.into(), is_dir: true, size, modified: None };
+        let group = |items: Vec<raiz_core::cleanup::JunkItem>, selected, busy: Option<&str>| JunkGroup { kind: JunkKind::AppCache, app: None, bytes: items.iter().map(|i| i.size).sum(), items, selected, busy: busy.map(Into::into) };
+        let found = |junk: &[JunkGroup], items| tally(junk, &ScanReport { items, ..ScanReport::default() });
+        let junk = [group(vec![item(r"C:\t\a", 1)], true, None), group(vec![item(r"C:\t\b", 2)], false, None), group(vec![item(r"C:\t\c", 4)], true, Some("Chrome"))];
+        let sure = vec![left(r"C:\p\a", 8, Confidence::High, None, true), left(r"C:\p\b", 16, Confidence::Medium, None, false)];
+        assert_eq!(found(&junk, sure.clone()), Found { bytes: 31, owners: 1, rest: false });
+        let dubious = left(r"C:\p\c", 32, Confidence::Low, None, false);
+        let mine = left(r"C:\p\d", 64, Confidence::High, Some(raiz_core::model::Personal::Passwords), false);
+        for other in [dubious, mine] {
+            assert_eq!(found(&junk, [sure.clone(), vec![other.clone()]].concat()), Found { bytes: 31, owners: 1, rest: true });
+            assert_eq!(found(&[], vec![other]).bytes, 0);
+        }
+        // Un archivo que sale en las dos listas cuenta una vez, sea cual sea la que lo abarca.
+        let junk = [group(vec![item(r"C:\P\A\Cache", 3), item(r"C:\p", 100)], false, None)];
+        assert_eq!(found(&junk[..], sure).bytes, 103 + 24 - 3 - 24);
+    }
+
+    #[test]
+    fn lo_quitado_que_sigue_guardado() {
+        let rec = |id: &str, bytes| Record { id: id.into(), bytes, ..Record::default() };
+        let records = [rec("a", 5), rec("b", 7), rec("otra", 100), Record { restored: true, ..rec("c", 1) }, Record { permanent: true, ..rec("d", 1) }];
+        let ids: Vec<String> = ["a", "b", "c", "d", "vaciada"].map(String::from).into();
+        assert_eq!(still_kept(&ids, &records), (vec!["a".to_string(), "b".to_string()], 12));
+        // Volver a buscar no lo olvida.
+        let mut st = CleanupState { kept: ids.clone(), ..CleanupState::default() };
+        st.start(3);
+        assert_eq!(st.kept, ids);
     }
 
     #[test]
