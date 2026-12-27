@@ -3,6 +3,10 @@
 //! Estructura de cada entrada: `<quarantine>\<id>\manifest.json`, `files\<n>\<nombre>`
 //! (archivos y carpetas movidos), `reg\<n>.json` (claves exportadas) y `tasks\<n>.xml`.
 //!
+//! Lo que estaba en otro disco se queda en él, en `D:\$Raiz\<id>\<n>\<nombre>`: moverlo es
+//! inmediato y no ocupa nada. El manifiesto sigue en la entrada y apunta el número de serie de ese
+//! disco, porque las letras cambian.
+//!
 //! El manifiesto se escribe ANTES de cada paso (como «interrumpido»): si el equipo se apaga
 //! a medias, lo que se llegó a mover queda anotado y se puede restaurar. Antes de tocar nada,
 //! y también antes de devolverlo, se vuelven a comprobar las reglas de seguridad.
@@ -13,6 +17,7 @@
 
 use std::cell::Cell;
 use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, Hasher};
 use std::io;
 
@@ -106,7 +111,9 @@ pub struct RestoreReport {
 }
 
 const MANIFEST: &str = "manifest.json";
-const MANIFEST_VERSION: u32 = 1;
+/// La más nueva que se entiende. Se escribe la 1 mientras no haya nada guardado en otro disco: así la
+/// 1.0 sigue entendiendo lo demás.
+const MANIFEST_VERSION: u32 = 2;
 const INTERRUPTED: &str = "se interrumpió a medias";
 const IN_USE: &str = "lo tiene abierto otro programa";
 const GONE_COPY: &str = "la copia ya no está";
@@ -123,6 +130,8 @@ const NO_COPY: &str = "no se pudo guardar la copia: ";
 /// Pasa en un Windows sin `ProgramData`, o con las variables de entorno borradas.
 pub(crate) const NO_STORE: &str = "Windows no dice dónde está su carpeta ProgramData, y ahí es donde Raíz guarda las cosas";
 const NOT_KEPT: &str = "eso ya no está guardado";
+const NO_DISK: &str = "el disco donde está guardado no está puesto";
+const NO_ROOM: &str = "no cabe en el disco de Windows: hacen falta ";
 const NOT_NOTED: &str = "no se pudo apuntar, así que no se ha tocado";
 /// Lo que se avisa antes de vaciar algo caducado.
 const NOTICE_HOURS: i64 = 24;
@@ -142,6 +151,8 @@ pub(crate) const REASONS: &[(&str, &str)] = &[
     (NO_COPY, "the copy could not be saved: "),
     (NO_STORE, "Windows does not say where its ProgramData folder is, and that is where Raíz keeps things"),
     (NOT_KEPT, "that is no longer kept"),
+    (NO_DISK, "the drive it is kept on is not connected"),
+    (NO_ROOM, "it does not fit on the Windows drive: it needs "),
     (NOT_NOTED, "it could not be written down, so it was left alone"),
     ("no hay nada guardado con ese código: ", "nothing is kept under that code: "),
     ("se borró para siempre: no hay copia", "it was deleted for good: there is no copy"),
@@ -166,6 +177,8 @@ const WINDOWS_ONLY: &str = "es de Windows: nunca se toca";
 /// Una clave más grande que esto no se exporta (y por tanto no se toca).
 const MAX_KEYS: usize = 20_000;
 const MAX_TASK_BYTES: usize = 4 << 20;
+/// Lo que se deja libre en el disco de Windows al traerle algo de otro.
+const SPARE: u64 = 1 << 30;
 
 // ================================================================== Manifiesto
 
@@ -185,11 +198,15 @@ enum Backup {
     None,
     /// Movido a `stored` (relativo a la carpeta de la entrada). `copied`: no se pudo mover
     /// tal cual y se guardó una copia; al devolverla también se copia, para que tome los
-    /// permisos de su sitio.
+    /// permisos de su sitio. `disk`: salió de otro disco, el que tiene ese número de serie, y si se
+    /// quedó en él `stored` es `<n>\<nombre>`, sin `files`. Es un campo y no otra variante para que la
+    /// 1.0 lo pase por alto y diga que es más nuevo, y no que está dañado.
     Moved {
         stored: String,
         #[serde(default)]
         copied: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        disk: Option<u32>,
     },
     Key { stored: String },
     Value { value: RegValue },
@@ -222,6 +239,13 @@ struct Entry {
     /// falte.
     #[serde(default)]
     merging: bool,
+}
+
+impl Entry {
+    /// ¿Se quedó en su propio disco?
+    fn stayed(&self) -> bool {
+        matches!(&self.backup, Backup::Moved { stored, disk: Some(_), .. } if !stored.starts_with("files"))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -329,6 +353,14 @@ fn save(p: &Platform, dir: &str, m: &Manifest) -> io::Result<()> {
     p.fs.write_atomic(&winpath::join(dir, MANIFEST), &data)
 }
 
+/// Escribe el manifiesto antes de tocar lo que dice `next`. Si está en otro disco, espera a que quede a
+/// salvo: no puede pasar que allí conste lo que se hizo y aquí no.
+fn save_before(p: &Platform, dir: &str, m: &Manifest, next: Option<&Entry>) -> io::Result<()> {
+    save(p, dir, m)?;
+    let other = next.and_then(|e| path_of(&e.target)).is_some_and(|x| drive(x) != drive(dir));
+    if other { settle(p, dir) } else { Ok(()) }
+}
+
 fn load(p: &Platform, dir: &str) -> Result<Manifest> {
     let path = winpath::join(dir, MANIFEST);
     if !p.fs.is_trusted(dir) || !p.fs.is_trusted(&path) {
@@ -343,13 +375,145 @@ fn load(p: &Platform, dir: &str) -> Result<Manifest> {
     Ok(m)
 }
 
-/// Ruta de una copia guardada. Solo vale dentro de las carpetas de su propia entrada.
+/// Ruta de una copia guardada. Solo vale dentro de las carpetas de su propia entrada, que en los
+/// demás discos solo llevan un número.
 fn stored_path(dir: &str, rel: &str) -> Result<String, String> {
     let mut parts = rel.split('\\');
-    let ok = matches!(parts.next(), Some("files" | "reg" | "tasks"))
+    let ok = parts.next().is_some_and(|s| matches!(s, "files" | "reg" | "tasks") || (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())))
         && parts.clone().count() > 0
         && parts.all(|s| !s.is_empty() && s != "." && s != ".." && !s.contains([':', '/']));
     if ok { Ok(winpath::join(dir, rel)) } else { Err("copia dañada".into()) }
+}
+
+// ================================================================== Cada disco guarda lo suyo
+
+/// La carpeta de Raíz en los discos que no son el de Windows.
+const DISK_STORE: &str = "$Raiz";
+
+/// `D:`, o nada si la ruta no es de una unidad.
+fn drive(path: &str) -> String {
+    winpath::clean(path).get(..2).filter(|d| d.ends_with(':')).unwrap_or_default().to_uppercase()
+}
+
+fn path_of(t: &Target) -> Option<&str> {
+    match t {
+        Target::Path { path, .. } | Target::DirIfEmpty { path } => Some(path),
+        _ => None,
+    }
+}
+
+/// La carpeta de una entrada en otro disco: `D:\$Raiz\<id>`.
+fn home_dir(drive: &str, id: &str) -> String {
+    format!(r"{drive}\{DISK_STORE}\{id}")
+}
+
+/// Los discos fijos, menos el de la cuarentena. Preguntar despierta a los que duermen: solo si hace falta.
+fn other_drives(p: &Platform) -> Vec<String> {
+    let own = drive(&p.dirs.quarantine);
+    p.sys.drives().iter().map(|d| drive(&d.root)).filter(|d| *d != own).collect()
+}
+
+/// ¿Es una carpeta de verdad y la puso un administrador?
+fn is_own(p: &Platform, dir: &str) -> bool {
+    p.fs.stat(dir).is_some_and(|e| e.is_dir && !e.is_link) && p.fs.is_trusted(dir)
+}
+
+/// Lo que haya en la carpeta de una entrada solo se cree si la hizo Raíz. Que no esté no es un fallo.
+fn check_home(p: &Platform, home: &str) -> Result<(), String> {
+    if p.fs.missing(home) || (is_own(p, home) && winpath::parent(home).is_some_and(|root| is_own(p, &root))) {
+        return Ok(());
+    }
+    Err(if p.fs.exists(home) { format!("no lo escribió Raíz: {home}") } else { format!("no se pudo leer {home}") })
+}
+
+/// Prepara la carpeta de una entrada en otro disco, solo para los administradores. Donde no se puede
+/// (exFAT no guarda de quién es cada cosa) falla y no deja nada.
+fn make_home(p: &Platform, home: &str) -> io::Result<()> {
+    let make = |dir: &str| {
+        p.fs.create_private_dir(dir)?;
+        if is_own(p, dir) {
+            return Ok(());
+        }
+        // Es nueva: si había una de otro, se ha apartado.
+        let _ = p.fs.remove_dir(dir);
+        Err(io::ErrorKind::Unsupported.into())
+    };
+    let root = winpath::parent(home).ok_or(io::ErrorKind::InvalidInput)?;
+    make(&root)?;
+    p.fs.hide(&root);
+    // Si la de la entrada ya está, no se le vuelven a poner los permisos: Windows se los cambiaría también
+    // a todo lo que guarda, y volvería a su sitio con ellos.
+    if is_own(p, home) { Ok(()) } else { make(home) }
+}
+
+/// Quita las carpetas de Raíz de un disco si se han quedado vacías.
+fn tidy(p: &Platform, home: &str) {
+    let _ = p.fs.remove_dir(home);
+    let _ = winpath::parent(home).map(|root| p.fs.remove_dir(&root));
+}
+
+/// Espera a que el disco de `dir` tenga a salvo lo último que se le ha hecho. Cada disco lleva su
+/// cuenta: tras un corte de luz, uno puede volver unos segundos atrás y el otro no.
+fn settle(p: &Platform, dir: &str) -> io::Result<()> {
+    let mark = winpath::join(dir, COPYING);
+    p.fs.write_atomic(&mark, b".")?;
+    let _ = p.fs.remove_file(&mark);
+    Ok(())
+}
+
+/// Las carpetas de una entrada en otros discos: lo guardado y lo que estaba en uso. Sin manifiesto no se
+/// sabe de cuáles quitó algo.
+fn homes(p: &Platform, id: &str, m: Option<&Manifest>) -> Vec<String> {
+    let own = drive(&p.dirs.quarantine);
+    if m.is_some_and(|m| m.entries.iter().filter_map(|e| path_of(&e.target)).all(|x| drive(x) == own)) {
+        return Vec::new();
+    }
+    other_drives(p).iter().map(|d| home_dir(d, id)).filter(|h| p.fs.exists(h) && check_home(p, h).is_ok()).collect()
+}
+
+/// Vacía la carpeta de una entrada en otro disco. Falla si queda algo, aunque se vaya a borrar al
+/// reiniciar: ese disco puede no estar puesto entonces.
+fn empty_home(p: &Platform, home: &str) -> io::Result<()> {
+    let bin = Remover::new(p, home);
+    for e in p.fs.try_list_dir(home)? {
+        let _ = bin.tree(&e.path);
+    }
+    if !p.fs.try_list_dir(home)?.is_empty() {
+        return Err(in_use());
+    }
+    settle(p, home)
+}
+
+/// Por cada letra apuntada, la que tiene hoy ese disco. `None`: guarda algo y no está puesto.
+fn letters(p: &Platform, id: &str, m: &Manifest) -> BTreeMap<String, Option<String>> {
+    let mut out = BTreeMap::new();
+    let mut disks = None;
+    for e in &m.entries {
+        let (Backup::Moved { stored, disk: Some(serial), .. }, Some(was)) = (&e.backup, path_of(&e.target).map(drive)) else { continue };
+        if matches!(out.get(&was), Some(Some(_))) {
+            continue;
+        }
+        let disks: &mut Vec<_> = disks.get_or_insert_with(|| other_drives(p).into_iter().map(|d| (p.sys.volume_serial(&d), d)).collect());
+        // Manda el número de serie. Si no lo tiene ninguno, es el que guarda justo esto: se pasó todo a un
+        // disco nuevo.
+        let rank = |s: Option<u32>, d: &str| (s == Some(*serial), stored_path(&home_dir(d, id), stored).is_ok_and(|x| p.fs.exists(&x)), *d == was);
+        let now = disks.iter().map(|(s, d)| (rank(*s, d), d)).filter(|((same, has, _), _)| *same || *has).max().map(|(_, d)| d.clone());
+        if now.is_some() || e.stayed() {
+            out.insert(was, now);
+        }
+    }
+    out
+}
+
+/// ¿Está a mano todo lo que guarda la entrada? Vaciarla sin uno de sus discos sería perderle la pista a
+/// lo que hay en él.
+fn reachable(p: &Platform, id: &str, m: &Manifest) -> Result<(), String> {
+    let now = letters(p, id, m);
+    let kept: BTreeSet<String> = m.entries.iter().filter(|e| e.stayed() && e.status != ItemStatus::Restored).filter_map(|e| path_of(&e.target).map(drive)).collect();
+    kept.iter().try_for_each(|was| match now.get(was) {
+        Some(Some(d)) => check_home(p, &home_dir(d, id)),
+        _ => Err(NO_DISK.into()),
+    })
 }
 
 // ================================================================== Registro
@@ -409,12 +573,16 @@ fn is_ignorable(name: &str) -> bool {
     IGNORABLE.contains(&name.to_lowercase().as_str())
 }
 
+/// Enlaces, uniones y archivos de la nube (OneDrive): copiarlos no es fiable. Mejor no mover nada que
+/// mover sin copia.
+fn has_link(path: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, format!("contiene un enlace o un archivo en la nube: {path}"))
+}
+
 fn copy_tree(p: &Platform, from: &str, to: &str) -> io::Result<()> {
     let st = p.fs.stat(from).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, from.to_string()))?;
     if st.is_link {
-        // Enlaces, uniones y archivos de la nube (OneDrive): copiarlos no es fiable. Mejor no
-        // mover nada que mover sin copia.
-        return Err(io::Error::new(io::ErrorKind::Unsupported, format!("contiene un enlace o un archivo en la nube: {from}")));
+        return Err(has_link(from));
     }
     if !st.is_dir {
         return p.fs.copy_file(from, to);
@@ -425,6 +593,25 @@ fn copy_tree(p: &Platform, from: &str, to: &str) -> io::Result<()> {
         copy_tree(p, &e.path, &winpath::join(to, &e.name))?;
     }
     Ok(())
+}
+
+/// Antes de empezar a copiar: que se pueda copiar todo y que quepa donde se guarda.
+fn check_copy(p: &Platform, path: &str, dir: &str) -> io::Result<()> {
+    let mut need = if drive(path) == drive(dir) { 0 } else { SPARE };
+    let mut todo = vec![p.fs.stat(path).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, path.to_string()))?];
+    while let Some(e) = todo.pop() {
+        if e.is_link {
+            return Err(has_link(&e.path));
+        }
+        if e.is_dir { todo.extend(p.fs.try_list_dir(&e.path)?) } else { need += e.size }
+    }
+    match p.sys.disk_space(dir) {
+        Some(d) if d.free < need => {
+            let (n, unit) = if need < 1 << 30 { (need.div_ceil(1 << 20), "MB") } else { (need.div_ceil(1 << 30), "GB") };
+            Err(io::Error::new(io::ErrorKind::StorageFull, format!("{NO_ROOM}{n} {unit}")))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Solo los administradores pueden cambiar lo que hay aquí: Windows puede borrarlo al
@@ -443,7 +630,7 @@ fn in_use() -> io::Error {
 /// aparta dentro de la entrada, donde solo llegan los administradores.
 struct Remover<'a> {
     p: &'a Platform,
-    /// Carpeta de la entrada de la cuarentena.
+    /// Carpeta de la entrada en el disco de lo que se quita: a otro no se puede mover algo en uso.
     dir: &'a str,
     aside: Cell<usize>,
 }
@@ -461,7 +648,9 @@ impl<'a> Remover<'a> {
         }
         // Windows no deja borrar un programa o una biblioteca en marcha, pero sí moverlos.
         let folder = winpath::join(self.dir, "en-uso");
-        if !winpath::is_within(path, &folder) && fs.create_dir_all(&folder).is_ok() {
+        // La de otro disco se hace la primera vez que hace falta.
+        let ready = || winpath::is_within(self.dir, &self.p.dirs.quarantine) || make_home(self.p, self.dir).is_ok();
+        if !winpath::is_within(path, &folder) && ready() && fs.create_dir_all(&folder).is_ok() {
             for _ in 0..1000 {
                 self.aside.set(self.aside.get() + 1);
                 let to = winpath::join(&folder, &self.aside.get().to_string());
@@ -481,7 +670,9 @@ impl<'a> Remover<'a> {
     /// Un archivo o una carpeta entera. Sigue con lo demás aunque algo esté en uso.
     fn tree(&self, path: &str) -> io::Result<bool> {
         let fs = &self.p.fs;
-        let Some(st) = fs.stat(path) else { return Ok(false) };
+        let Some(st) = fs.stat(path) else {
+            return if fs.missing(path) { Ok(false) } else { Err(io::Error::other(format!("no se pudo leer {path}"))) };
+        };
         if st.is_dir && st.is_link {
             // Una unión: se quita el enlace, nunca lo que hay detrás.
             return fs.remove_dir(path).map(|()| false);
@@ -517,7 +708,7 @@ impl<'a> Remover<'a> {
 pub(crate) fn copy_missing(p: &Platform, from: &str, to: &str) -> io::Result<bool> {
     let st = p.fs.stat(from).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, GONE_COPY))?;
     if st.is_link {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, format!("contiene un enlace o un archivo en la nube: {from}")));
+        return Err(has_link(from));
     }
     if !st.is_dir {
         if let Some(now) = p.fs.stat(to) {
@@ -538,6 +729,18 @@ pub(crate) fn copy_missing(p: &Platform, from: &str, to: &str) -> io::Result<boo
         differs |= copy_missing(p, &e.path, &winpath::join(to, &e.name))?;
     }
     Ok(differs)
+}
+
+/// ¿Está en la copia, y tal cual, todo lo que hay en `at`?
+fn is_part_of(p: &Platform, at: &str, copy: &str) -> bool {
+    let (Some(now), Some(kept)) = (p.fs.stat(at), p.fs.stat(copy)) else { return false };
+    if now.is_link || now.is_dir != kept.is_dir {
+        return false;
+    }
+    if !now.is_dir {
+        return now.size == kept.size && now.modified == kept.modified;
+    }
+    p.fs.try_list_dir(at).is_ok_and(|all| all.iter().all(|e| is_part_of(p, &e.path, &winpath::join(copy, &e.name))))
 }
 
 // ================================================================== Comprobaciones
@@ -672,11 +875,14 @@ struct Run<'a> {
     m: Manifest,
     /// Se pudo escribir el manifiesto: sin él no se hace nada irreversible.
     journal_ok: bool,
+    /// Por cada disco del que se quita algo, dónde guarda lo suyo y su número de serie, si puede.
+    homes: BTreeMap<String, Option<(String, u32)>>,
 }
 
 impl Run<'_> {
     fn save(&mut self) -> bool {
-        if save(self.p, &self.dir, &self.m).is_err() {
+        self.m.version = if self.m.entries.iter().any(Entry::stayed) { MANIFEST_VERSION } else { 1 };
+        if save_before(self.p, &self.dir, &self.m, self.m.entries.last()).is_err() {
             self.journal_ok = false;
         }
         self.journal_ok
@@ -730,31 +936,72 @@ impl Run<'_> {
         self.p.fs.write_atomic(abs, data)
     }
 
+    /// Dónde guarda lo suyo el disco de `path`, si es otro y se le va a poder volver a encontrar cuando
+    /// cambie de letra: uno fijo y con número de serie.
+    fn home(&mut self, path: &str) -> Option<(String, u32)> {
+        let (p, id, d) = (self.p, &self.m.id, drive(path));
+        if d == drive(&self.dir) {
+            return None;
+        }
+        let look = |d: &String| other_drives(p).contains(d).then(|| p.sys.volume_serial(d)).flatten().map(|serial| (home_dir(d, id), serial));
+        self.homes.entry(d).or_insert_with_key(look).clone()
+    }
+
+    /// Lo quita de su sitio para siempre.
+    fn take(&mut self, path: &str) -> ItemStatus {
+        let dir = self.home(path).map_or_else(|| self.dir.clone(), |(home, _)| home);
+        io_status(Remover::new(self.p, &dir).tree(path))
+    }
+
+    /// Lo guarda en su propio disco. `false`: ahí no se puede, y sigue en su sitio.
+    fn keep_there(&mut self, it: &Leftover, path: &str, size: u64, rel: &str) -> bool {
+        let p = self.p;
+        let Some((home, serial)) = self.home(path) else { return false };
+        if !self.begin(it, size, Backup::Moved { stored: rel.to_string(), copied: false, disk: Some(serial) }) {
+            return true;
+        }
+        let to = winpath::join(&home, rel);
+        let folder = winpath::parent(&to).unwrap_or_default();
+        if make_home(p, &home).and_then(|()| p.fs.create_dir_all(&folder)).and_then(|()| p.fs.rename(path, &to)).is_ok() {
+            self.finish(ItemStatus::Done);
+            return true;
+        }
+        let _ = p.fs.remove_dir(&folder);
+        tidy(p, &home);
+        self.m.entries.pop();
+        false
+    }
+
     /// Se lleva un archivo o una carpeta a lo guardado.
     fn keep(&mut self, n: usize, it: &Leftover, path: &str, size: u64) {
         let p = self.p;
         let name = winpath::file_name(path);
-        let rel = format!(r"files\{n}\{}", if name.is_empty() { "item".to_string() } else { name });
+        let rel = format!(r"{n}\{}", if name.is_empty() { "item".to_string() } else { name });
+        if self.keep_there(it, path, size, &rel) {
+            return;
+        }
+        let rel = format!(r"files\{rel}");
         let abs = winpath::join(&self.dir, &rel);
+        let disk = self.home(path).map(|(_, serial)| serial);
         if let Err(e) = p.fs.create_dir_all(&winpath::join(&self.dir, &format!(r"files\{n}"))) {
             return self.note(it, ItemStatus::Failed(format!("{NO_COPY}{e}")));
         }
-        if !self.begin(it, size, Backup::Moved { stored: rel.clone(), copied: false }) {
+        if !self.begin(it, size, Backup::Moved { stored: rel.clone(), copied: false, disk }) {
             return;
         }
         if p.fs.rename(path, &abs).is_ok() {
             return self.finish(ItemStatus::Done);
         }
         // Otra unidad, o algo de dentro en uso: se copia entero y luego se quita.
-        if let Err(e) = copy_tree(p, path, &abs) {
+        if let Err(e) = check_copy(p, path, &self.dir).and_then(|()| copy_tree(p, path, &abs)) {
             let _ = p.fs.remove_dir_all(&winpath::join(&self.dir, &format!(r"files\{n}")));
             return self.finish(ItemStatus::Failed(e.to_string()));
         }
         if let Some(e) = self.m.entries.last_mut() {
-            e.backup = Backup::Moved { stored: rel, copied: true };
+            e.backup = Backup::Moved { stored: rel, copied: true, disk };
         }
         if self.save() {
-            let status = io_status(Remover::new(p, &self.dir).tree(path));
+            let status = self.take(path);
             self.finish(status);
         }
     }
@@ -765,12 +1012,14 @@ impl Run<'_> {
         match &it.target {
             Target::Path { path, is_dir } => {
                 let Some(st) = p.fs.stat(path) else {
-                    return self.note(it, ItemStatus::Done);
+                    // Un disco que se acaba de quitar tampoco contesta, y ahí sigue todo.
+                    let gone = p.fs.missing(path);
+                    return self.note(it, if gone { ItemStatus::Done } else { ItemStatus::Failed(format!("no se pudo leer {path}")) });
                 };
                 let size = if *is_dir || st.is_dir { p.fs.dir_size(path) } else { st.size };
                 if permanent {
                     if self.begin(it, size, Backup::None) {
-                        let status = io_status(Remover::new(p, &self.dir).tree(path));
+                        let status = self.take(path);
                         self.finish(status);
                     }
                     return;
@@ -930,7 +1179,7 @@ pub fn execute(p: &Platform, name: &str, items: &[Leftover], others: &[Program],
     secure_store(p).and_then(|()| p.fs.create_dir_all(&p.dirs.quarantine)).with_context(|| format!("no se pudo crear la carpeta {}", p.dirs.quarantine))?;
     let (id, dir) = new_entry(p).with_context(|| format!("no se pudo escribir en {}", p.dirs.quarantine))?;
     let m = Manifest {
-        version: MANIFEST_VERSION,
+        version: 1,
         id,
         program_name: name.to_string(),
         created: Utc::now(),
@@ -942,7 +1191,7 @@ pub fn execute(p: &Platform, name: &str, items: &[Leftover], others: &[Program],
     };
     save(p, &dir, &m).with_context(|| format!("no se pudo escribir en {dir}"))?;
     let guard = Guard::new(p, others);
-    let mut run = Run { p, dir, m, journal_ok: true };
+    let mut run = Run { p, dir, m, journal_ok: true, homes: BTreeMap::new() };
 
     let mut order: Vec<&Leftover> = items.iter().collect();
     order.sort_by_key(|it| (stage(&it.target), Reverse(target_depth(&it.target))));
@@ -982,6 +1231,16 @@ enum Undo {
 fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: bool, starting: &mut dyn FnMut(bool)) -> Result<Undo, String> {
     let was_failed = matches!(e.status, ItemStatus::Failed(_));
     let stored_abs = |rel: &str| stored_path(dir, rel);
+    let home_of = |path: &str| home_dir(&drive(path), &winpath::file_name(dir));
+    // Hasta que su disco no lo tenga a salvo no consta como devuelto.
+    let landed = |path: &str| {
+        let home = home_of(path);
+        if drive(path) != drive(dir) && make_home(p, &home).is_ok() {
+            settle(p, &home).map_err(|e| e.to_string())?;
+            tidy(p, &home);
+        }
+        Ok(Undo::Restored { reboot: false })
+    };
     if e.backup == Backup::None {
         return Ok(Undo::Nothing);
     }
@@ -990,9 +1249,10 @@ fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: boo
         return Err(OTHER_ACCOUNT.into());
     }
     match (&e.backup, &e.target) {
-        (Backup::Moved { stored, copied }, Target::Path { path, .. } | Target::DirIfEmpty { path }) => {
-            let src = stored_abs(stored)?;
-            if !p.fs.exists(&src) {
+        (Backup::Moved { stored, copied, .. }, Target::Path { path, .. } | Target::DirIfEmpty { path }) => {
+            let home = home_of(path);
+            let src = if e.stayed() { check_home(p, &home).and_then(|()| stored_path(&home, stored))? } else { stored_abs(stored)? };
+            if p.fs.missing(&src) {
                 // Ya no hay copia que perder. Si en el sitio hay algo, es que se devolvió y no se
                 // pudo anotar (un corte de luz, el disco lleno).
                 if p.fs.exists(path) {
@@ -1006,7 +1266,9 @@ fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: boo
             }
             // Si se quedó a medias (algo estaba en uso), se completa lo que falte. Y a una carpeta que
             // estaba vacía le basta con su desktop.ini, aunque alguien la haya vuelto a crear.
-            if taken && !e.merging && !matches!(e.target, Target::DirIfEmpty { .. }) {
+            // También si todo sigue tal cual: tras un corte de luz, su disco puede tener otra vez parte de lo
+            // que ya se había borrado de él.
+            if taken && !e.merging && !matches!(e.target, Target::DirIfEmpty { .. }) && !is_part_of(p, path, &src) {
                 return Err(OCCUPIED.into());
             }
             if let Some(parent) = winpath::parent(path) {
@@ -1021,7 +1283,7 @@ fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: boo
                     return Err(OCCUPIED.into());
                 }
             }
-            Ok(Undo::Restored { reboot: false })
+            landed(path)
         }
         (Backup::Key { stored }, Target::RegKey { hive, path }) => {
             let tree = read_tree(p, &stored_abs(stored)?)?;
@@ -1097,9 +1359,10 @@ fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: boo
             Ok(Undo::Restored { reboot: false })
         }
         (Backup::Container, Target::DirIfEmpty { path }) => {
+            let there = p.fs.exists(path);
             starting(false);
             p.fs.create_dir_all(path).map_err(|e| e.to_string())?;
-            Ok(Undo::Restored { reboot: false })
+            if there { Ok(Undo::Restored { reboot: false }) } else { landed(path) }
         }
         (Backup::Container, Target::KeyIfEmpty { hive, path }) => {
             starting(false);
@@ -1124,9 +1387,16 @@ pub fn restore(p: &Platform, id: &str) -> Result<RestoreReport> {
     }
     let same_user = m.is_own(p);
     let guard = Guard::new(p, &[]);
+    let now = letters(p, id, &m);
     let mut rep = RestoreReport::default();
     for i in (0..m.entries.len()).rev() {
         if m.entries[i].status == ItemStatus::Restored {
+            continue;
+        }
+        let disk = path_of(&m.entries[i].target).and_then(|x| now.get(&drive(x)));
+        if disk == Some(&None) && (m.entries[i].stayed() || m.entries[i].backup == Backup::Container) {
+            // Se queda como estaba, para cuando se vuelva a poner.
+            rep.failed.push((m.entries[i].location.clone(), NO_DISK.into()));
             continue;
         }
         // Se quitó a medias: lo que sigue en el sitio es suyo. Se anota en la entrada porque, si
@@ -1134,11 +1404,15 @@ pub fn restore(p: &Platform, id: &str) -> Result<RestoreReport> {
         if matches!(m.entries[i].status, ItemStatus::Failed(_)) && matches!(m.entries[i].backup, Backup::Moved { copied: true, .. } | Backup::Service { .. }) {
             m.entries[i].merging = true;
         }
-        let entry = m.entries[i].clone();
+        let mut entry = m.entries[i].clone();
+        if let (Some(Some(d)), Target::Path { path, .. } | Target::DirIfEmpty { path }) = (disk, &mut entry.target) {
+            // Su sitio es el de su disco, tenga la letra que tenga hoy.
+            *path = format!("{d}{}", winpath::clean(path).get(2..).unwrap_or_default());
+        }
         let mut starting = |merging: bool| {
             m.entries[i].status = ItemStatus::RestoreFailed(INTERRUPTED.into());
             m.entries[i].merging |= merging;
-            let _ = save(p, &dir, &m);
+            let _ = save_before(p, &dir, &m, Some(&entry));
         };
         match restore_one(p, &guard, &dir, &entry, same_user, &mut starting) {
             Ok(Undo::Nothing) => {}
@@ -1166,6 +1440,10 @@ pub fn restore(p: &Platform, id: &str) -> Result<RestoreReport> {
         for sub in ["files", "reg", "tasks"] {
             let _ = bin.tree(&winpath::join(&dir, sub));
         }
+        for home in homes(p, id, Some(&m)) {
+            let _ = empty_home(p, &home);
+            tidy(p, &home);
+        }
         // Que conste como devuelto aunque luego se vacíe la entrada.
         let _ = history::persist(p);
     }
@@ -1188,7 +1466,7 @@ pub fn list(p: &Platform) -> Vec<Record> {
         .filter_map(|e| match load(p, &e.path) {
             Ok(m) => Some(Record { other_account: !m.is_own(p), ..m.record() }),
             Err(_) => {
-                let bytes = p.fs.dir_size(&e.path);
+                let bytes = homes(p, &e.name, None).iter().chain([&e.path]).map(|d| p.fs.dir_size(d)).sum();
                 let created = e.created.map(DateTime::<Utc>::from).unwrap_or_else(Utc::now);
                 (bytes > 0).then(|| Record { id: e.name.clone(), created, bytes, damaged: true, ..Default::default() })
             }
@@ -1204,9 +1482,25 @@ pub fn delete(p: &Platform, id: &str) -> Result<u64> {
     if !p.fs.exists(&dir) {
         bail!(NOT_KEPT);
     }
-    let bytes = p.fs.dir_size(&dir);
+    let m = match load(p, &dir) {
+        // No se entiende dónde guardó cada cosa: se vaciaría a medias.
+        Err(e) if e.to_string().starts_with(NEWER_RAIZ) => return Err(e),
+        m => m.ok(),
+    };
+    let homes = homes(p, id, m.as_ref());
+    // Después de saber dónde mirar: si quitan un disco entre medias, no se da por vaciada.
+    if let Some(m) = &m {
+        reachable(p, id, m).map_err(anyhow::Error::msg)?;
+    }
+    let size = || homes.iter().chain([&dir]).map(|d| p.fs.dir_size(d)).sum::<u64>();
+    let bytes = size();
+    // La entrada, lo último: mientras siga, se sabe que en el otro disco queda algo.
+    for home in &homes {
+        empty_home(p, home).with_context(|| format!("no se pudo vaciar {home}"))?;
+    }
     Remover::new(p, &dir).tree(&dir).with_context(|| format!("no se pudo vaciar {dir}"))?;
-    Ok(bytes.saturating_sub(p.fs.dir_size(&dir)))
+    homes.iter().for_each(|h| tidy(p, h));
+    Ok(bytes.saturating_sub(size()))
 }
 
 /// Lo que lleva guardado más de `days` días, salvo las cosas del usuario, lo que se empezó a
@@ -1237,10 +1531,13 @@ pub fn expire(p: &Platform, days: u32, now: DateTime<Utc>) -> Result<u64> {
     let mut total = 0;
     let mut failed = None;
     for r in older_than(p, days, now).into_iter().filter(|r| !r.other_account) {
+        let away = load(p, &winpath::join(&p.dirs.quarantine, &r.id)).is_ok_and(|m| reachable(p, &r.id, &m).is_err());
         let done = match r.warned(days, now) {
+            // Con su disco quitado no se puede devolver: el aviso empieza a contar cuando vuelva.
+            _ if away => if r.expiry_notice.is_some() { notice(p, &r.id, None).map(|()| 0) } else { Ok(0) },
             Some(at) if now - at >= chrono::Duration::hours(NOTICE_HOURS) => delete(p, &r.id),
             Some(_) => Ok(0),
-            None => notice(p, &r.id, now).map(|()| 0),
+            None => notice(p, &r.id, Some(now)).map(|()| 0),
         };
         match done {
             Ok(bytes) => total += bytes,
@@ -1250,10 +1547,10 @@ pub fn expire(p: &Platform, days: u32, now: DateTime<Utc>) -> Result<u64> {
     failed.map_or(Ok(total), Err)
 }
 
-fn notice(p: &Platform, id: &str, now: DateTime<Utc>) -> Result<()> {
+fn notice(p: &Platform, id: &str, at: Option<DateTime<Utc>>) -> Result<()> {
     let dir = record_dir(p, id)?;
     let mut m = load(p, &dir)?;
-    m.expiry_notice = Some(now);
+    m.expiry_notice = at;
     save(p, &dir, &m).with_context(|| format!("no se pudo escribir en {dir}"))
 }
 

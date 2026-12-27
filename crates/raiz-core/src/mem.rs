@@ -160,6 +160,10 @@ struct MemNode {
     id: u64,
 }
 
+/// Todo lo que hay en una unidad en un momento dado.
+#[derive(Clone, Debug)]
+pub struct Image(BTreeMap<String, MemNode>);
+
 /// Sistema de archivos en memoria con rutas de Windows.
 #[derive(Debug, Default)]
 pub struct MemFs {
@@ -172,6 +176,10 @@ pub struct MemFs {
     pub loaded: Mutex<Vec<String>>,
     /// Rutas de las que no se sabe si existen (un disco desconectado, sin permiso).
     pub unknown: Mutex<Vec<String>>,
+    /// Carpetas ocultas.
+    pub hidden: Mutex<Vec<String>>,
+    /// Carpetas a las que se les han puesto los permisos de Raíz, cada vez que se hace.
+    pub private: Mutex<Vec<String>>,
     /// Rutas que puso un usuario sin permisos de administrador.
     pub foreign: Mutex<Vec<String>>,
     /// Los permisos de cada carpeta que los tiene propios.
@@ -286,6 +294,28 @@ impl MemFs {
         self
     }
 
+    /// Windows le da otra letra a un disco (`E:` → `F:`). Con una que no salga en `drives`, está quitado.
+    pub fn change_letter(&self, from: &str, to: &str) {
+        let mut nodes = self.nodes.lock().unwrap();
+        let root = winpath::norm(from);
+        for (_, mut n) in nodes.extract_if(.., |k, _| k.starts_with(&root)).collect::<Vec<_>>() {
+            n.path = format!("{to}{}", &n.path[2..]);
+            nodes.insert(winpath::norm(&n.path), n);
+        }
+    }
+
+    pub fn image(&self, drive: &str) -> Image {
+        let root = winpath::norm(drive);
+        Image(self.nodes.lock().unwrap().iter().filter(|(k, _)| k.starts_with(&root)).map(|(k, n)| (k.clone(), n.clone())).collect())
+    }
+
+    /// La unidad vuelve a estar como entonces, como tras un corte de luz.
+    pub fn put_image(&self, drive: &str, image: &Image) {
+        let (mut nodes, root) = (self.nodes.lock().unwrap(), winpath::norm(drive));
+        nodes.retain(|k, _| !k.starts_with(&root));
+        nodes.extend(image.0.clone());
+    }
+
     fn is_locked(&self, path: &str) -> bool {
         let n = winpath::norm(path);
         self.locked.lock().unwrap().iter().any(|l| winpath::within_norm(&winpath::norm(l), &n))
@@ -314,6 +344,12 @@ impl MemFs {
 fn subtree_keys(nodes: &BTreeMap<String, MemNode>, base: &str) -> Vec<String> {
     let prefix = format!("{base}\\");
     nodes.keys().filter(|k| *k == base || k.starts_with(&prefix)).cloned().collect()
+}
+
+/// Como en Windows: nada se mueve ni se enlaza de una unidad a otra.
+fn same_drive(a: &str, b: &str) -> io::Result<()> {
+    let drive = |p: &str| winpath::norm(p).split('\\').next().map(str::to_string);
+    if drive(a) == drive(b) { Ok(()) } else { Err(io::Error::new(io::ErrorKind::CrossesDevices, "es otra unidad")) }
 }
 
 impl FileSystem for MemFs {
@@ -385,6 +421,15 @@ impl FileSystem for MemFs {
         !self.foreign.lock().unwrap().iter().any(|f| winpath::norm(f) == n)
     }
 
+    fn create_private_dir(&self, path: &str) -> io::Result<()> {
+        self.private.lock().unwrap().push(winpath::clean(path));
+        self.create_dir_all(path)
+    }
+
+    fn hide(&self, path: &str) {
+        self.hidden.lock().unwrap().push(winpath::clean(path));
+    }
+
     fn lock(&self, path: &str) -> io::Result<Box<dyn Send>> {
         if self.is_locked(path) { Err(io::Error::new(io::ErrorKind::PermissionDenied, "archivo en uso")) } else { Ok(Box::new(())) }
     }
@@ -416,6 +461,7 @@ impl FileSystem for MemFs {
     }
 
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        same_drive(from, to)?;
         if self.is_locked(from) || self.is_loaded(from, true) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "archivo en uso"));
         }
@@ -458,10 +504,7 @@ impl FileSystem for MemFs {
     }
 
     fn link_file(&self, from: &str, to: &str) -> io::Result<()> {
-        let drive = |p: &str| winpath::norm(p).split('\\').next().map(str::to_string);
-        if drive(from) != drive(to) {
-            return Err(io::Error::new(io::ErrorKind::CrossesDevices, "es otra unidad"));
-        }
+        same_drive(from, to)?;
         self.copy_file(from, to)?;
         let mut nodes = self.nodes.lock().unwrap();
         let id = nodes[&winpath::norm(from)].id;
