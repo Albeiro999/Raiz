@@ -101,7 +101,7 @@ enum Cmd {
         /// No pregunta · Don't ask
         #[arg(long, short = 'y')]
         yes: bool,
-        /// Salida en JSON · JSON output
+        /// Salida en JSON; sin --yes solo dice lo que hay · JSON output; without --yes it only lists what there is
         #[arg(long)]
         json: bool,
     },
@@ -984,6 +984,9 @@ fn cmd_clean(cx: &Ctx, yes: bool, json: bool) -> Result<()> {
     for g in groups.iter_mut().filter(|g| g.busy.is_some()) {
         g.selected = false;
     }
+    if json && !yes {
+        return cx.json(&clean_json(cx, &groups, None));
+    }
     let marked = groups.iter().filter(|g| g.selected).count();
     let bytes: u64 = groups.iter().filter(|g| g.selected).map(|g| g.bytes).sum();
     for g in &groups {
@@ -1420,8 +1423,12 @@ pub(crate) mod tests {
     #[test]
     fn limpiar_la_demo_borra_lo_marcado_y_nada_mas() {
         let e = demo();
+        // Sin --yes solo se mira, sin preguntar ni borrar nada.
+        let look: serde_json::Value = serde_json::from_str(&ok(&e, Lang::En, &["clean", "--json"])).unwrap();
+        assert!(look["outcome"].is_null() && e.p.fs.exists(r"C:\Users\Ana\AppData\Local\Temp\nsu8E1C.tmp"));
         let out = ok(&e, Lang::En, &["clean", "--yes", "--json"]);
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["groups"], look["groups"]);
         let kinds: Vec<_> = v["groups"].as_array().unwrap().iter().map(|g| g["kind"].as_str().unwrap()).collect();
         assert!(kinds.contains(&"UserTemp") && kinds.contains(&"RecycleBin") && kinds.contains(&"TempDocuments"));
         assert!(v["outcome"]["freed"].as_u64().unwrap() > 1 << 30 && v["outcome"]["removed"].as_u64().unwrap() > 5);
