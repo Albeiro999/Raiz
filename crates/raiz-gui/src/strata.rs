@@ -694,6 +694,8 @@ impl Shown {
 
 #[cfg(test)]
 mod tests {
+    use raiz_core::model::Drive;
+
     use super::*;
     use crate::theme::Soil;
 
@@ -773,6 +775,105 @@ mod tests {
         }
         // Si hay sitio, cada uno a la altura de lo suyo.
         assert_eq!(settle(&[50.0, 180.0, 340.0], 50.0, Rangef::new(0.0, 400.0)), [50.0, 180.0, 340.0]);
+    }
+
+    const GB: u64 = 1 << 30;
+    const CANVAS: Rect = Rect { min: pos2(0.0, 50.0), max: pos2(600.0, 550.0) };
+
+    /// Un disco de 100 GB con 20 libres. A medio medir no se sabe lo que ocupa Windows.
+    fn land(half: bool) -> Ground {
+        let thing = |name: &str, bytes, inside| Stone { name: name.into(), path: format!(r"C:\{name}"), bytes, what: raiz_core::disk::What::Folder, inside };
+        let photos = thing("fotos", 20 * GB, vec![thing("2024", 12 * GB, Vec::new()), thing("2023", 6 * GB, Vec::new())]);
+        let mut strata = Vec::new();
+        for (layer, loose, stones) in [
+            (Layer::Yours, 2 * GB, vec![photos, thing("vídeos", 8 * GB, Vec::new())]),
+            (Layer::Programs, 1 << 20, Vec::new()),
+            (Layer::Games, 0, vec![thing("uno", 20 * GB, Vec::new()), thing("dos", 5 * GB, Vec::new())]),
+            (Layer::Trash, 1, Vec::new()),
+        ] {
+            strata.push(raiz_core::disk::Stratum { layer, bytes: loose + stones.iter().map(|s: &Stone| s.bytes).sum::<u64>(), stones });
+        }
+        let rest = 80 * GB - strata.iter().map(|s| s.bytes).sum::<u64>();
+        if !half {
+            strata.push(raiz_core::disk::Stratum { layer: Layer::Windows, bytes: rest, stones: vec![thing("Windows", rest, Vec::new())] });
+        }
+        Ground { drive: Drive { root: r"C:\".into(), label: String::new(), total: 100 * GB, free: 20 * GB }, windows: true, strata, pending: if half { rest } else { 0 }, unseen: 0 }
+    }
+
+    fn whole(g: &Ground) -> Scene {
+        Scene::whole(g, CANVAS, CANVAS.y_range(), Rangef::new(29.0, 64.0))
+    }
+
+    fn inside_its_band(s: &Scene, q: &Piece) -> bool {
+        s.band(Slice::Layer(q.layer)).is_some_and(|b| q.rect.top() >= b.top - 0.01 && q.rect.bottom() <= b.bottom.max(b.top) + 0.01)
+    }
+
+    /// El dibujo no miente: el alto de cada franja es lo que ocupa. Lo minúsculo también se ve.
+    #[test]
+    fn cada_franja_mide_lo_que_ocupa() {
+        for half in [false, true] {
+            let g = land(half);
+            let s = whole(&g);
+            assert_eq!(s.bands.iter().map(|b| b.what).collect::<Vec<_>>()[..3], [Slice::Free, Slice::Layer(Layer::Yours), Slice::Layer(Layer::Programs)]);
+            assert!(s.bands[0].top == CANVAS.top() && (s.bands.last().unwrap().bottom - CANVAS.bottom()).abs() < 0.01);
+            assert!(s.bands.windows(2).all(|w| (w[0].bottom - w[1].top).abs() < 0.01), "{:?}", s.bands);
+            for b in &s.bands {
+                let bytes = match b.what {
+                    Slice::Free => g.drive.free,
+                    Slice::Pending => g.pending,
+                    Slice::Layer(l) => g.strata.iter().find(|s| s.layer == l).unwrap().bytes,
+                };
+                let want = bytes as f32 / g.drive.total as f32 * CANVAS.height();
+                assert!(if want < THIN { (b.height() - THIN).abs() < 0.01 } else { (b.height() - want).abs() <= want * 0.02 }, "{b:?}: {want}");
+            }
+            assert!(s.names.len() == s.bands.len() && s.names.windows(2).all(|w| w[1].top >= w[0].bottom - 0.01), "{:?}", s.names);
+            assert!(s.names.iter().all(|n| n.top >= CANVAS.top() - 0.01 && n.bottom <= CANVAS.bottom() + 0.01), "{:?}", s.names);
+            assert!(s.pieces.len() >= 4 && s.pieces.iter().all(|q| inside_its_band(&s, q)));
+        }
+        // Vacío, lleno o sin tamaño.
+        for (total, free) in [(100 * GB, 100 * GB), (100 * GB, 0), (0, 0), (GB, 5 * GB)] {
+            let s = whole(&Ground::unknown(&Drive { root: r"D:\".into(), label: String::new(), total, free }));
+            assert!(s.bands.iter().all(|b| b.height() >= 0.0) && (s.bands.last().unwrap().bottom - CANVAS.bottom()).abs() < 0.01, "{:?}", s.bands);
+        }
+    }
+
+    /// Al entrar en algo y al salir, lo de otras capas no se sale nunca de la suya, y todo acaba en su sitio.
+    #[test]
+    fn al_entrar_y_al_salir_cada_cosa_sigue_en_su_capa() {
+        let g = land(false);
+        let (all, photos) = (whole(&g), &g.strata[0].stones[0]);
+        let deep = Scene::inside(&g, Layer::Yours, &photos.inside, photos.bytes, CANVAS);
+        assert_eq!(deep.pieces.iter().filter(|q| q.item.is_some()).count(), 2);
+        let stone = *all.pieces.iter().find(|q| q.key == key(Layer::Yours, photos)).unwrap();
+        let into = Lens::into(stone.rect, CANVAS, Layer::Yours, Some(stone));
+        let out = Lens::out(CANVAS, stone.rect, Layer::Yours, Some(stone));
+        for (from, to, lens) in [(&all, &deep, into), (&deep, &all, out)] {
+            let shift = Shift::new(from.clone(), 10.0, Some(lens));
+            for i in 0..=20 {
+                let shown = shift.at(to, 10.0 + 0.45 * f64::from(i) / 20.0);
+                assert!((shown.scene.bands.last().unwrap().bottom - CANVAS.bottom()).abs() < 0.01);
+                for q in shown.scene.pieces.iter().chain(&shown.ghosts).filter(|q| q.layer != Layer::Yours) {
+                    assert!(inside_its_band(&shown.scene, q), "{i}: {q:?}");
+                }
+                let mut m = Mesh::default();
+                shown.paint(&mut m, CANVAS, &Palette::dark(), 0.2, 200.0, 1.0);
+                assert!(m.is_valid() && m.vertices.iter().all(|v| v.pos.is_finite()), "{i}");
+            }
+            let end = shift.at(to, 11.0);
+            assert!(end.t == 1.0 && end.scene == *to);
+        }
+    }
+
+    /// Al acabar de medir, la roca que faltaba por mirar se vuelve la capa de Windows, sin dar saltos.
+    #[test]
+    fn la_roca_por_mirar_se_vuelve_windows() {
+        let (half, done) = (whole(&land(true)), whole(&land(false)));
+        let shift = Shift::new(half.clone(), 0.0, None);
+        let (start, middle, end) = (shift.at(&done, 0.0), shift.at(&done, 0.2), shift.at(&done, 1.0));
+        let (rock, windows) = (half.band(Slice::Pending).unwrap(), start.scene.band(Slice::Layer(Layer::Windows)).unwrap());
+        assert_eq!((windows.top, windows.bottom), (rock.top, rock.bottom));
+        assert!(start.rock == 1.0 && middle.rock > 0.0 && middle.rock < 1.0 && end.rock == 0.0);
+        assert!(Shown::still(&half).rock == 1.0 && Shown::still(&done).rock == 0.0);
     }
 
     #[test]

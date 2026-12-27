@@ -1963,6 +1963,8 @@ mod tests {
             let found = data(name);
             assert!(found.iter().map(|d| d.bytes).sum::<u64>() >= min && found.iter().any(|d| d.path.contains(dir)), "{name}: {found:?}");
         }
+        // La carpeta de Steam, con los juegos de otros dentro, ya cuenta en lo que ocupa.
+        assert!(data("Steam").iter().all(|d| !d.path.eq_ignore_ascii_case(r"C:\Program Files (x86)\Steam")), "{:?}", data("Steam"));
     }
 
     #[test]
@@ -1979,6 +1981,33 @@ mod tests {
         assert!(e.p.fs.exists(&format!(r"{dir}\Mods\mas-semillas.pak")));
         assert!(e.programs().iter().all(|p| p.name != "Jardines en órbita"));
         assert!(e.drives()[1].free - free > 38 * GB);
+    }
+
+    /// Sin los apuntes del lanzador, sus juegos seguirían ocupando sin salir en ninguna lista.
+    #[test]
+    fn quitar_el_lanzador_de_epic_no_se_lleva_sus_juegos() {
+        use crate::model::{ScanMode, Target};
+        let e = Engine::demo();
+        let games = || e.programs().iter().filter(|p| p.epic.is_some()).count();
+        let (all, before) = (e.programs(), games());
+        let launcher = all.iter().find(|p| p.name == "Epic Games Launcher").unwrap();
+        let notes: Vec<String> = all.iter().filter_map(|p| p.epic.as_ref()).flat_map(|g| g.notes.clone()).collect();
+        assert!(before >= 2 && notes.len() >= before);
+        let mut report = e.scan(launcher, &e.prepare(launcher), ScanMode::Forced, &|_| {});
+        let has = |t: &Target| matches!(t, Target::Path { path, .. } if notes.iter().any(|n| crate::winpath::is_within(n, path)));
+        assert!(!report.items.is_empty() && !report.items.iter().any(|i| has(&i.target)), "{:?}", report.items);
+        // Ni aunque llegue marcado: se vuelve a mirar justo antes de quitar.
+        let data = r"C:\ProgramData\Epic\EpicGamesLauncher";
+        let extra = crate::model::Leftover { target: Target::Path { path: data.into(), is_dir: true }, ..report.items[0].clone() };
+        report.items.push(extra);
+        report.items.iter_mut().for_each(|i| i.selected = true);
+        let done = e.execute(launcher, &report, &crate::engine::ExecuteOptions { forced: true, permanent: false }).unwrap();
+        assert!(done.items.len() > 1 && e.p.fs.exists(data), "{done:?}");
+        assert_eq!(games(), before);
+        // Ya sin el lanzador, sus carpetas tampoco son sobras.
+        assert!(e.programs().iter().all(|p| p.name != "Epic Games Launcher"));
+        let left = e.orphans(&|_| {}).items;
+        assert!(!left.iter().any(|i| has(&i.target)), "{left:?}");
     }
 
     #[test]

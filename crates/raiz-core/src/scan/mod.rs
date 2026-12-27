@@ -180,6 +180,12 @@ pub(crate) fn needed_dirs(p: &Platform, prog: &Program) -> Vec<String> {
     said_dirs(p, prog, true)
 }
 
+/// Lo mismo, con los archivos sueltos que también le hacen falta: sin sus apuntes, el lanzador de Epic no
+/// sabe que el juego está.
+pub(crate) fn needed_paths(p: &Platform, prog: &Program) -> Vec<String> {
+    needed_dirs(p, prog).into_iter().chain(prog.epic.iter().flat_map(|g| g.notes.iter().cloned())).collect()
+}
+
 fn said_dirs(p: &Platform, prog: &Program, all: bool) -> Vec<String> {
     fn push_dir(dirs: &mut Vec<String>, d: String) {
         let d = winpath::clean(&d);
@@ -452,7 +458,7 @@ pub(crate) struct Rivals(Vec<Rival>);
 struct Rival {
     id: String,
     name: String,
-    /// Sus carpetas, normalizadas.
+    /// Lo que le hace falta, normalizado.
     dirs: Vec<String>,
     keys: NameKeys,
     signs: Signs,
@@ -465,7 +471,7 @@ impl Rivals {
         let rival = |(o, dirs): (&Program, &Vec<String>)| Rival {
             id: o.id.clone(),
             name: o.name.clone(),
-            dirs: dirs.clone(),
+            dirs: dirs.iter().cloned().chain(o.epic.iter().flat_map(|g| g.notes.iter().map(|n| winpath::norm(n)))).collect(),
             keys: NameKeys::new(o.search_name(), o.publisher.as_deref()),
             signs: Signs::new(p, o, dirs, &inside),
         };
@@ -638,7 +644,9 @@ impl<'a> Ctx<'a> {
                 && e.is_dir {
                 let name = winpath::file_name(&d);
                 let named = self.keys.product_match(&name) >= NameMatch::ExactShort || self.keys.vendor_match(&name);
-                let conf = if in_install_root(self.p, &d) || named { Confidence::High } else { Confidence::Medium };
+                // La que dice el lanzador de Epic, con lo que él deja en cada juego, se llame como se llame.
+                let epic = self.prog.is_epic() && crate::epic::placed(self.p, &d);
+                let conf = if in_install_root(self.p, &d) || named || epic { Confidence::High } else { Confidence::Medium };
                 self.add(LeftoverKind::Folder, Target::Path { path: e.path, is_dir: true }, conf, Evidence::IsInstallDir);
             }
         }
@@ -1541,6 +1549,10 @@ impl<'a> Ctx<'a> {
         });
 
         complete(self.p, &mut kept, &|n| self.dir_norms.iter().any(|a| winpath::within_norm(n, a)), wait::is_game(self.prog));
+        // Mientras se quede la carpeta de un juego (guarda partidas, por ejemplo), que siga en la lista.
+        if kept.iter().any(|i| !i.selected && matches!(&i.target, Target::Path { path, .. } if self.dir_norms.contains(&winpath::norm(path)))) {
+            kept.iter_mut().filter(|i| i.is_note()).for_each(|i| i.selected = false);
+        }
 
         let still_installed = mode == ScanMode::AfterUninstall && self.still_installed();
         // Lo que ya se llevó el desinstalador: lo que había (`Engine::prepare`) menos lo que queda.
@@ -1716,7 +1728,10 @@ pub(crate) fn data_dirs(p: &Platform, prog: &Program, rivals: &Rivals) -> Vec<St
     let mut ctx = Ctx::among(p, prog, &anchors, &[], rivals, &quiet);
     ctx.scan_files();
     ctx.scan_known();
-    let lost = |path: &str| ctx.in_anchor(path) || safety::is_protected_path(p, path) || (!p.dirs.temp.is_empty() && winpath::is_within(path, &p.dirs.temp));
+    // La suya puede no valer de referencia, como la de Steam con los juegos dentro: tampoco es de fuera.
+    let home: Vec<String> = anchors.dirs.iter().map(|d| winpath::norm(d)).collect();
+    let own = |path: &str| ctx.in_anchor(path) || home.iter().any(|h| winpath::within_norm(&winpath::norm(path), h));
+    let lost = |path: &str| own(path) || safety::is_protected_path(p, path) || (!p.dirs.temp.is_empty() && winpath::is_within(path, &p.dirs.temp));
     // Lo de dentro de la carpeta de otro es del otro.
     let foreign = |path: &str| ctx.other_dirs.iter().any(|(d, _)| winpath::within_norm(&winpath::norm(path), d));
     let mut dirs: Vec<String> = ctx.items.iter().filter(|i| i.confidence == Confidence::High).filter_map(|i| match &i.target {

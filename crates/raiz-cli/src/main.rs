@@ -1279,7 +1279,7 @@ pub(crate) mod tests {
         let (r, out) = exec(&e, Lang::Es, "", &["uninstall", "firefox", "--yes", "--force"]);
         r.unwrap();
         assert!(!e.p.fs.exists(dir), "{out}");
-        assert!(ok(&e, Lang::Es, &["history"]).contains("Quitado sin su desinstalador"));
+        assert!(ok(&e, Lang::Es, &["history"]).contains("Quitado sin desinstalador"));
         ok(&e, Lang::Es, &["quarantine", "restore", &e.history()[0].record.clone().unwrap()]);
         assert!(e.p.fs.exists(dir) && !e.history()[0].stays() && ok(&e, Lang::Es, &["history"]).contains("Devuelto a su sitio"));
     }

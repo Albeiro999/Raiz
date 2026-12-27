@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::history::{self, Fate};
 use crate::model::Program;
 use crate::platform::Platform;
-use crate::{engine, winpath};
+use crate::{engine, epic, winpath};
 
 const FILE: &str = "programs.json";
 const BROKEN: &str = "programs.dañado.json";
@@ -145,9 +145,11 @@ fn compare(p: &Platform, old: State, programs: &[Program], now: DateTime<Utc>) -
         }
         .filter(|n| counts && now.signed_duration_since(n.found) < Duration::days(DAYS) && n.found <= now + Duration::days(1));
     }
-    // Lo que ya no está se olvida, salvo que falte de golpe todo lo de su lista.
+    // Lo que ya no está se olvida, salvo que falte de golpe todo lo de su lista, o el disco del juego.
     let present: HashSet<String> = out.iter().map(|k| source(&k.id).to_string()).collect();
-    out.extend(old.known.into_iter().zip(taken).filter(|(k, taken)| !taken && !present.contains(source(&k.id))).map(|(k, _)| k));
+    let noted = std::cell::LazyCell::new(|| epic::apps(p));
+    let away = |k: &Known| !present.contains(source(&k.id)) || k.id.strip_prefix("epic:").is_some_and(|app| noted.contains(app));
+    out.extend(old.known.into_iter().zip(taken).filter(|(k, taken)| !taken && away(k)).map(|(k, _)| k));
     out
 }
 
@@ -283,6 +285,18 @@ mod tests {
         check(&p, &all, day(0));
         check(&p, &all[1..], day(1));
         assert_eq!(ids(&check(&p, &all, day(2))), ["store:A_1"]);
+    }
+
+    #[test]
+    fn un_juego_en_un_disco_que_se_desenchufa_no_brota_al_volver() {
+        let p = clean();
+        let noted = epic::apps(&p).into_iter().next().unwrap();
+        let (stays, away, gone) = (game("siempre"), game(&noted), game("quitado"));
+        let all = [stays.clone(), away, gone];
+        check(&p, &all, day(0));
+        // El lanzador sigue teniendo apuntado uno de los dos que faltan.
+        check(&p, &[stays], day(1));
+        assert_eq!(ids(&check(&p, &all, day(2))), ["epic:quitado"]);
     }
 
     #[test]

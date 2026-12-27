@@ -18,6 +18,8 @@ struct Ui {
     focus: NodeId,
     shapes: Vec<egui::epaint::ClippedShape>,
     size: egui::Vec2,
+    /// Dentro de cuánto se vuelve a pintar sin que pase nada.
+    rest: Duration,
 }
 
 impl Ui {
@@ -35,7 +37,7 @@ impl Ui {
         app.shot = shot.map(Into::into);
         ctx.all_styles_mut(|s| s.animation_time = 0.0);
         ctx.set_zoom_factor(1.0);
-        let mut ui = Ui { ctx, app, time: 0.0, nodes: Vec::new(), focus: NodeId(0), shapes: Vec::new(), size: vec2(1240.0, 800.0) };
+        let mut ui = Ui { ctx, app, time: 0.0, nodes: Vec::new(), focus: NodeId(0), shapes: Vec::new(), size: vec2(1240.0, 800.0), rest: Duration::ZERO };
         let start = Instant::now();
         loop {
             ui.run(Vec::new());
@@ -59,6 +61,7 @@ impl Ui {
         let mut out = self.ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
         out.textures_delta.clear();
         self.shapes = out.shapes;
+        self.rest = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::ZERO, |v| v.repaint_delay);
         if let Some(update) = out.platform_output.accesskit_update {
             self.nodes = update.nodes;
             self.focus = update.focus;
@@ -505,5 +508,51 @@ fn el_tabulador_desplaza_hasta_lo_que_no_se_ve() {
         ui.settle();
         let r = ui.focused().and_then(|n| n.bounds()).expect("sin foco");
         assert!(r.y0 >= 0.0 && r.y1 <= 800.0, "«{last}» se queda fuera: {r:?}");
+    }
+}
+
+/// Cada capa del disco es un botón que dice lo que ocupa. Al entrar, el foco va a «Volver»; al salir, a lo
+/// que se había abierto.
+#[test]
+fn el_disco_se_recorre_con_el_teclado() {
+    let mut ui = Ui::new(Page::Disk);
+    ui.wait_for("Windows, ");
+    ui.tab_to("Juegos, ");
+    let games = ui.focused_name().to_string();
+    assert!(games.ends_with(" GB, 15\u{a0}%"), "{games}");
+    ui.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(ui.focused_name(), "Volver");
+    assert!(ui.find("Juegos, ").is_empty(), "ya no se ven las capas");
+    ui.tab_to("Marea de Cobre, ");
+    let game = ui.focused_name().to_string();
+    ui.key(Key::Enter, Modifiers::NONE);
+    assert!(ui.focused_name() == "Volver" && !ui.find("Desinstalar").is_empty(), "{}", ui.dump());
+    ui.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(ui.focused_name(), game);
+    ui.key(Key::Backspace, Modifiers::NONE);
+    assert_eq!(ui.focused_name(), games);
+    // Arriba del todo ya no hay adónde volver.
+    ui.key(Key::Escape, Modifiers::NONE);
+    assert!(ui.app.page == Page::Disk && ui.find("Juegos, ").len() == 1);
+    // El otro disco.
+    ui.click("Disco: D:");
+    ui.wait_for("El propio disco, ");
+    assert!(ui.find("Windows, ").is_empty() && ui.find("Datos de programas, ").is_empty(), "{}", ui.dump());
+}
+
+/// Con todo quieto no se gasta nada: ni en la portada con sus plantas, ni en el dibujo del disco.
+#[test]
+fn en_reposo_no_se_repinta() {
+    for page in [Page::Home, Page::Programs, Page::Disk, Page::Cleanup, Page::Startup, Page::History, Page::Settings] {
+        let mut ui = Ui::new(page);
+        if page == Page::Disk {
+            ui.wait_for("Windows, ");
+        }
+        // Con las animaciones de verdad, que tienen que acabar.
+        ui.ctx.all_styles_mut(|s| s.animation_time = 0.12);
+        for _ in 0..60 {
+            ui.run(Vec::new());
+        }
+        assert!(ui.rest >= Duration::from_secs(1), "{page:?}: {:?}", ui.rest);
     }
 }

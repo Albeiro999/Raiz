@@ -294,7 +294,8 @@ impl RaizApp {
             let pose = Pose {
                 foot,
                 depth: deep,
-                spread: col * 0.42,
+                // Las de uno pequeño también son estrechas: si no, parecen aplastadas.
+                spread: (col * 0.42).min(deep * 1.15),
                 height: if low { 60.0 } else { 72.0 },
                 grow,
                 sway: (t * std::f32::consts::PI * 3.0).sin() * (1.0 - t) * 0.55,

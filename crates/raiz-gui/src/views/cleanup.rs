@@ -44,7 +44,7 @@ impl CleanupState {
     /// (bytes marcados para quitar, programas que ya no están y dejaron algo).
     pub fn found(&self) -> Option<(u64, usize)> {
         let (junk, orphans) = (self.junk.as_ref()?, self.orphans.as_ref()?);
-        let owners: HashSet<&str> = orphans.items.iter().filter(|i| i.confidence != Confidence::Low).filter_map(|i| i.owner.as_deref()).collect();
+        let owners: HashSet<&str> = orphans.items.iter().filter(|i| i.confidence != Confidence::Low && !i.is_setup()).filter_map(|i| i.owner.as_deref()).collect();
         let bytes = orphans.items.iter().filter(|i| i.selected).map(|i| i.size).chain(junk.iter().filter(|g| g.selected && g.busy.is_none()).map(|g| g.bytes));
         Some((worker::sum_bytes(bytes), owners.len()))
     }
@@ -118,11 +118,7 @@ impl RaizApp {
     fn remove_orphans(&mut self) {
         let lang = self.lang;
         let Some(report) = self.cleanup.orphans.clone().filter(|_| !self.cleanup.busy()) else { return };
-        let owners: HashSet<&str> = report.items.iter().filter(|i| i.selected).filter_map(|i| i.owner.as_deref()).collect();
-        let name = match owners.len() {
-            1 => owners.into_iter().next().unwrap_or_default().to_string(),
-            n => lang.count(n, ("programa que ya no está", "programas que ya no están"), ("program that is gone", "programs that are gone")),
-        };
+        let name = removed_name(lang, &report);
         self.cleanup.removing = true;
         worker::remove_orphans(self.engine.clone(), self.tx.clone(), self.cleanup.id, name, report, self.settings.permanent_delete);
     }
@@ -298,6 +294,23 @@ pub(super) fn remove_list(ui: &mut Ui, lang: Lang, report: &mut ScanReport, st: 
     .inner
 }
 
+/// Cómo se llama en el historial lo que se quita de la lista de sobras.
+fn removed_name(lang: Lang, report: &ScanReport) -> String {
+    let picked = || report.items.iter().filter(|i| i.selected);
+    let owners: HashSet<&str> = picked().filter(|i| !i.is_setup()).filter_map(|i| i.owner.as_deref()).collect();
+    let setups = picked().filter(|i| i.is_setup()).count();
+    let programs = match owners.len() {
+        1 => owners.into_iter().next().unwrap_or_default().to_string(),
+        n => lang.count(n, ("programa que ya no está", "programas que ya no están"), ("program that is gone", "programs that are gone")),
+    };
+    let files = lang.count(setups, ("instalador olvidado", "instaladores olvidados"), ("forgotten installer", "forgotten installers"));
+    match (picked().any(|i| !i.is_setup()), setups) {
+        (_, 0) => programs,
+        (false, _) => files,
+        (true, _) => lang.fill("{} y {}", "{} and {}", &[&programs, &files]),
+    }
+}
+
 pub(super) fn section(ui: &mut Ui, icon: &str, title: &str) {
     let p = Palette::of(ui);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
@@ -398,6 +411,7 @@ fn junk_row(ui: &mut Ui, lang: Lang, g: &mut JunkGroup, i: usize, first: bool, l
 mod tests {
     use super::*;
     use raiz_core::Engine;
+    use raiz_core::model::Leftover;
 
     #[test]
     fn cuentas_de_la_demo() {
@@ -412,6 +426,11 @@ mod tests {
             assert!(st.badge(lang).is_some());
             assert!(st.confirm_text(lang).0.contains(&fmt_size(lang, st.picked_bytes())));
         }
+        // Un instalador no es de un programa que ya no está.
+        let report = st.orphans.as_mut().unwrap();
+        assert!(report.items.iter().any(|i| i.is_setup()));
+        report.items.retain(|i| i.is_setup());
+        assert_eq!(st.found().unwrap().1, 0);
         // Lo ocupado no cuenta ni se manda a limpiar.
         for g in st.junk.as_mut().unwrap() {
             g.selected = true;
@@ -420,5 +439,19 @@ mod tests {
         assert_eq!(st.picked().count(), 0);
         st.start(9);
         assert!(st.found().is_none() && !st.busy());
+    }
+
+    #[test]
+    fn el_nombre_de_lo_que_se_quita() {
+        let mut report = Engine::demo().orphans(&|_| {});
+        let mut name = |pick: &dyn Fn(&Leftover) -> bool| {
+            report.items.iter_mut().for_each(|i| i.selected = pick(i));
+            removed_name(Lang::Es, &report)
+        };
+        assert_eq!(name(&|i| i.is_setup() && i.location().contains("vlc")), "1 instalador olvidado");
+        assert_eq!(name(&|i| i.is_setup()), "2 instaladores olvidados");
+        assert_eq!(name(&|i| i.owner.as_deref() == Some("FaroHundido")), "FaroHundido");
+        assert_eq!(name(&|i| i.is_setup() || i.owner.as_deref() == Some("FaroHundido")), "FaroHundido y 2 instaladores olvidados");
+        assert!(name(&|i| !i.is_setup()).ends_with(" programas que ya no están"));
     }
 }

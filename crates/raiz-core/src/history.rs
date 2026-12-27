@@ -13,7 +13,7 @@ use crate::{quarantine, winpath};
 pub enum EventKind {
     /// Desinstalado con su desinstalador.
     Uninstall,
-    /// Quitado sin su desinstalador.
+    /// Quitado sin desinstalador: no funciona, o no lo tiene.
     Forced,
     /// Sobras de programas que ya no estaban.
     Orphans,

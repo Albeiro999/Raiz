@@ -231,10 +231,12 @@ impl Map {
             m.put(dir, Many(Programs, What::Folder), None);
         }
         m.put(&at(root, "XboxGames"), Many(Games, What::Folder), None);
-        for lib in steam::find(p).iter().flat_map(|s| &s.libraries) {
+        for (steam, lib) in steam::find(p).iter().flat_map(|s| s.libraries.iter().map(move |l| (s, l))) {
             m.put(&lib.common(), Many(Games, What::Folder), None);
-            // Lo demás de una biblioteca: mods y descargas. La de la carpeta de Steam es de Steam.
-            m.put(&lib.dir, One(Games, What::Folder), None);
+            // Lo demás de una biblioteca: mods y descargas. En la carpeta de Steam es de Steam.
+            if !winpath::eq(&lib.dir, &steam.home) {
+                m.put(&lib.dir, One(Games, What::Folder), None);
+            }
         }
         m
     }

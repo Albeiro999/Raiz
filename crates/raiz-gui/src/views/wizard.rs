@@ -954,7 +954,9 @@ impl RaizApp {
         let Some(rec) = &wz.record else { return };
         let name = kit::truncate_chars(&wz.prog.name, 60);
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            kit::title(ui, &lang.fill("{} ya no está", "{} is gone", &[&name]), 29.0);
+            // Un juego de Epic al que se le deja su sitio.
+            let listed = wz.report.as_ref().is_some_and(|r| r.items.iter().any(|i| i.is_note() && !i.selected));
+            kit::title(ui, &if listed { lang.fill("{} sigue en la lista", "{} is still listed", &[&name]) } else { lang.fill("{} ya no está", "{} is gone", &[&name]) }, 29.0);
             let left = wz.report.as_ref().map_or(0, |r| r.items.iter().filter(|i| !i.selected).count());
             let (failed, later) = (rec.failed(), rec.at_restart() > 0);
             let size = fmt_size(lang, wz.report.as_ref().map_or(0, |r| r.left_bytes));

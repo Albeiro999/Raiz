@@ -88,12 +88,10 @@ fn draw(lang: Lang, g: &Ground, elevated: bool) -> Vec<String> {
     // Sin nombre, los dos puntos de la unidad ya separan: «Disco D: 10 GB…».
     let name = if d.label.trim().is_empty() { unit.to_string() } else { format!("{unit} «{}»:", truncate(&d.label, 40)) };
     let mut out = vec![lang.fill("Disco {} {} ocupados de {}, {} libres.", "Drive {} {} used of {}, {} free.", &[&name, &size(used), &size(d.total), &size(d.free)])];
+    // De todo el disco, como en la ventana: el dibujo de las barras y el tanto por ciento.
     for s in &g.strata {
-        let cells = parts(s.bytes, used, BAR).max(u64::from(s.bytes > 0 && used > 0));
-        let share = match parts(s.bytes, used, 100) {
-            0 if s.bytes > 0 && used > 0 => "<1 %".to_string(),
-            n => format!("{n} %"),
-        };
+        let cells = parts(s.bytes, d.total, BAR).max(u64::from(s.bytes > 0));
+        let share = text::percent(lang, s.bytes, d.total);
         out.push(String::new());
         out.push(format!("{} {} {} {share:>5}", pad(text::layer_label(lang, g, s.layer), NAME), pad(&"█".repeat(cells as usize), BAR as usize), pad(&size(s.bytes), 9)));
         for x in s.stones.iter().take(BIGGEST) {
@@ -217,17 +215,21 @@ mod tests {
 
     #[test]
     fn barras_y_tantos_por_ciento() {
-        let out = draw(Lang::Es, &ground(1000 * GB, vec![layer(Layer::Yours, 500 * GB), layer(Layer::Games, 1), layer(Layer::Windows, 1000 * GB)]), true);
+        // 999 GB ocupados de 1000.
+        let g = ground(999 * GB, vec![layer(Layer::Yours, 506 * GB), layer(Layer::Games, 1), layer(Layer::Windows, 999 * GB)]);
+        let out = draw(Lang::Es, &g, true);
         let line = |name: &str| out.iter().find(|l| l.starts_with(name)).unwrap().clone();
         let bar = |name: &str| line(name).matches('█').count();
-        assert_eq!((bar("Tus cosas"), bar("Juegos"), bar("Windows")), (10, 1, 20));
-        assert!(line("Tus cosas").ends_with(" 50 %") && line("Juegos").ends_with("<1 %") && line("Windows").ends_with("100 %"), "{out:?}");
+        assert_eq!((bar("Tus cosas"), bar("Juegos"), bar("Windows")), (10, 1, 19));
+        // Como en la ventana, al más cercano.
+        assert!(line("Tus cosas").ends_with(" 51\u{a0}%") && line("Juegos").ends_with("<1\u{a0}%") && line("Windows").ends_with("100\u{a0}%"), "{out:?}");
+        assert!(draw(Lang::En, &g, true).iter().any(|l| l.ends_with(" 51%")));
         // Un disco vacío, o cifras que no cuadran, no rompen nada.
         assert_eq!(draw(Lang::Es, &ground(0, Vec::new()), true).len(), 1);
-        let odd = draw(Lang::Es, &ground(0, vec![layer(Layer::Other, 5)]), true);
-        assert!(!odd[2].contains('█') && odd[2].ends_with(" 0 %"), "{odd:?}");
+        let none = Ground { drive: drive(r"D:\", "", 0, 0), ..ground(0, vec![layer(Layer::Other, 5)]) };
+        assert!(draw(Lang::Es, &none, true)[2].ends_with("<1\u{a0}%"));
         let over = draw(Lang::Es, &ground(10, vec![layer(Layer::Other, u64::MAX)]), true);
-        assert!(over[2].matches('█').count() == 20 && over[2].ends_with("100 %"), "{over:?}");
+        assert!(over[2].matches('█').count() == 20 && over[2].ends_with("100\u{a0}%"), "{over:?}");
         assert_eq!(measured(&Ground { pending: 25, ..ground(100, Vec::new()) }), 75);
         assert_eq!(measured(&ground(0, Vec::new())), 0);
     }

@@ -70,7 +70,7 @@ fn groups(lang: Lang, report: &ScanReport, by: By) -> Vec<Group> {
         }
         By::Owner => {
             let mut map: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-            for (k, i) in sure() {
+            for (k, i) in sure().filter(|(_, i)| !i.is_setup()) {
                 map.entry(i.owner.clone().unwrap_or_default()).or_default().push(k);
             }
             for (owner, items) in map {
@@ -87,6 +87,11 @@ fn groups(lang: Lang, report: &ScanReport, by: By) -> Vec<Group> {
                     hint += &lang.fill(". Tuyo: {}", ". Yours: {}", &[&mine.join(", ").to_lowercase()]);
                 }
                 out.push(Group { key: format!("de:{owner}"), title, hint, icon: None, items });
+            }
+            let setups: Vec<usize> = sure().filter(|(_, i)| i.is_setup()).map(|(k, _)| k).collect();
+            if !setups.is_empty() {
+                let hint = lang.pick("Solo hacen falta para volver a instalar.", "Only needed to install again.");
+                out.push(Group { key: "instaladores".into(), title: lang.pick("Instaladores olvidados en Descargas", "Installers forgotten in Downloads").into(), hint: hint.into(), icon: Some(icons::DOWNLOAD_SIMPLE), items: setups });
             }
             // Primero lo que más ocupa.
             out.sort_by_key(|g| std::cmp::Reverse(worker::sum_bytes(g.items.iter().map(|k| report.items[*k].size))));
@@ -176,7 +181,7 @@ fn more(ui: &mut Ui, lang: Lang, report: &mut ScanReport, by: By) -> bool {
         return false;
     }
     let mut text = match by {
-        By::Owner => lang.count(n, ("cosa sin marcar parece de estos programas", "cosas sin marcar parecen de estos programas"), ("unticked thing seems to belong to these programs", "unticked things seem to belong to these programs")),
+        By::Owner => lang.count(n, ("cosa sin marcar parece una sobra", "cosas sin marcar parecen sobras"), ("unticked thing seems to be a leftover", "unticked things seem to be leftovers")),
         By::Category => lang.count(n, ("cosa sin marcar parece suya", "cosas sin marcar parecen suyas"), ("unticked thing seems to belong to it", "unticked things seem to belong to it")),
     };
     if bytes > 0 {
@@ -509,6 +514,16 @@ mod tests {
         // Lo personal va primero aunque sea dudoso, y las dudas al final.
         assert_eq!(keys(By::Category), [("Personal".to_string(), vec![2]), ("Files".into(), vec![0, 3]), ("dudas".into(), vec![1])]);
         assert_eq!(keys(By::Owner), [("de:".to_string(), vec![3]), ("de:B".into(), vec![2]), ("de:A".into(), vec![0]), ("dudas".into(), vec![1])]);
+    }
+
+    /// El programa de un instalador puede seguir ahí: no son sus sobras.
+    #[test]
+    fn los_instaladores_van_aparte() {
+        let file = |s: &str| Target::Path { path: s.into(), is_dir: false };
+        let setup = |id, name: &str| Leftover { evidence: vec![Evidence::Setup { made_with: "Inno Setup".into() }], ..item(id, file(&format!(r"C:\d\{name}.exe")), Confidence::Medium, None, Some(name)) };
+        let r = ScanReport { items: vec![setup(1, "VLC"), item(2, file(r"C:\a"), Confidence::High, None, Some("VLC")), setup(3, "Otro")], ..Default::default() };
+        let got: Vec<_> = groups(Lang::Es, &r, By::Owner).into_iter().map(|g| (g.title, g.items)).collect();
+        assert_eq!(got, [("Instaladores olvidados en Descargas".to_string(), vec![0, 2]), ("VLC".into(), vec![1])]);
     }
 
     /// La casilla de un programa no marca de una vez lo del usuario, y nunca dice que no hay nada

@@ -91,7 +91,10 @@ impl Default for Settings {
 
 /// Ruta del archivo de ajustes según el sistema.
 pub fn settings_path() -> Option<PathBuf> {
-    if cfg!(windows) {
+    // Las pruebas ni leen ni cambian los de quien las lanza.
+    if cfg!(test) {
+        None
+    } else if cfg!(windows) {
         let appdata = std::env::var_os("APPDATA").filter(|v| !v.is_empty())?;
         Some(PathBuf::from(appdata).join("Raiz").join("settings.json"))
     } else {

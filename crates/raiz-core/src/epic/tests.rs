@@ -313,6 +313,9 @@ fn un_juego_en_la_raiz_de_un_disco() {
     let pc = Pc::new();
     pc.bytes(&format!(r"{NOTES}\A.item"), item("Turaco", "Nuclear Throne", "E:/Turaco", "AA", r#""games""#, ""));
     pc.bytes(r"E:\Turaco\.egstore\AA.manifest", list(&[("nuclearthrone.exe", 900)], 1, 21)).file(r"E:\Turaco\nuclearthrone.exe", 900);
+    // Se llame como se llame su carpeta, es la suya: lo dice el lanzador y tiene su lista.
+    let report = pc.e.scan(&pc.prog(), &pc.e.prepare(&pc.prog()), ScanMode::Forced, &|_| {});
+    assert!(report.items.iter().any(|i| i.location() == r"E:\Turaco" && i.confidence == Confidence::High && i.selected), "{:?}", report.items);
     assert_eq!(pc.quit().unwrap(), DONE);
     assert!(!pc.has(r"E:\Turaco"));
 }
@@ -331,6 +334,20 @@ fn quitarlo_sin_su_lista_se_puede_deshacer() {
     assert!(!pc.has(DIR) && pc.e.programs().is_empty());
     assert_eq!(pc.e.restore(&record.id).unwrap().failed.len(), 0);
     assert_eq!(pc.prog().name, "Nuclear Throne");
+}
+
+/// Con partidas dentro, la carpeta no se marca. Si se fuera solo el apunte, el juego dejaría de salir en la
+/// lista con todo dentro.
+#[test]
+fn si_su_carpeta_se_queda_su_apunte_tambien() {
+    let pc = Pc::game();
+    let prog = pc.prog();
+    let report = pc.e.scan(&prog, &pc.e.prepare(&prog), ScanMode::Forced, &|_| {});
+    let dir = report.items.iter().find(|i| i.location() == DIR).unwrap();
+    assert!(dir.confidence == Confidence::High && dir.personal.is_some() && !dir.selected);
+    assert_eq!(report.items.iter().filter(|i| i.is_note()).map(|i| i.selected).collect::<Vec<_>>(), [false, false]);
+    pc.e.execute(&prog, &report, &ExecuteOptions { forced: true, ..Default::default() }).unwrap();
+    assert!(pc.has(DIR) && pc.prog().name == "Nuclear Throne");
 }
 
 #[test]

@@ -161,6 +161,11 @@ fn notes(p: &Platform) -> Vec<Note> {
     places(p).into_iter().flat_map(|(dir, ext)| files(p, &dir, ext).unwrap_or_default().into_iter().filter_map(move |f| read(p, &f, ext))).collect()
 }
 
+/// Los juegos que el lanzador tiene apuntados, aunque ahora no esté su disco.
+pub(crate) fn apps(p: &Platform) -> HashSet<String> {
+    notes(p).into_iter().map(|n| n.app).collect()
+}
+
 /// Las carpetas que el lanzador tiene apuntadas, también las de lo que está instalando. `None` si un apunte
 /// no se entiende: puede ser el de cualquiera.
 pub(crate) fn noted(p: &Platform) -> Option<Vec<String>> {

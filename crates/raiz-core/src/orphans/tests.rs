@@ -751,6 +751,27 @@ fn un_juego_de_epic_no_es_un_fantasma() {
     assert_eq!((ghost(false), ghost(true)), (1, 0));
 }
 
+/// El lanzador de Epic se quitó a mano y sus juegos siguen ahí. Lo que tiene apuntado de ellos no es una sobra.
+#[test]
+fn los_apuntes_de_los_juegos_no_son_sobras_del_lanzador() {
+    let found = |game: bool| {
+        let mut pc = Pc::new();
+        pc.sys.drives = vec![drive(r"C:\"), drive(r"D:\")];
+        let exe = r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe";
+        pc.sz(HKCU, MUI, &format!("{exe}.FriendlyAppName"), "EpicGamesLauncher").sz(HKCU, MUI, &format!("{exe}.ApplicationCompany"), "Epic Games, Inc.");
+        pc.file(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\EMS\x.dat", 200).file(r"C:\Users\Ana\AppData\Local\EpicGamesLauncher\Saved\x.log", 200);
+        used(&pc, r"C:\Windows\notepad.exe", 1);
+        if game {
+            epic_game(&pc, r"D:\Epic Games\Viejo", Some(NOTES));
+        }
+        let e = Engine::new(pc.platform());
+        assert_eq!(e.programs().len(), usize::from(game));
+        e.orphans(&|_| {}).items.iter().map(Leftover::location).filter(|l| !l.starts_with("HK")).collect::<Vec<_>>()
+    };
+    let (shared, own) = (r"C:\ProgramData\Epic\EpicGamesLauncher", r"C:\Users\Ana\AppData\Local\EpicGamesLauncher");
+    assert_eq!((found(false), found(true)), (vec![shared.to_string(), own.into()], vec![own.to_string()]));
+}
+
 /// Con muchos archivos en un juego, las partidas de otro también se dicen.
 #[test]
 fn lo_guardado_de_cada_juego_de_una_biblioteca_perdida() {

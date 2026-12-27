@@ -14,7 +14,7 @@ use egui::text::LayoutJob;
 use egui::{Align, Align2, Context, CursorIcon, Frame, Galley, Key, Layout, Margin, Modifiers, Painter, PointerButton, Rangef, Rect, Response, RichText, Role, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
 use raiz_core::disk::{Ground, Layer, Part, Stone, Stratum, What};
 use raiz_core::model::Drive;
-use raiz_core::text::{layer_label, stone_label};
+use raiz_core::text::{layer_label, percent, stone_label};
 
 use crate::app::{Page, RaizApp, ToastKind};
 use crate::i18n::{self, Lang, fmt_size};
@@ -208,6 +208,8 @@ pub struct DiskState {
     cut: Cut,
     /// A qué se le da el foco del teclado, que estaba en algo que ya no está.
     focus: Option<Focus>,
+    /// En el fotograma anterior había algo enfocado. Escape lo suelta antes de que se vea aquí.
+    keyboard: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -347,7 +349,8 @@ impl RaizApp {
         self.land = st;
         // Volver, como en el Explorador: Escape, Retroceso, Alt+izquierda o el botón del ratón.
         let back = self.confirm.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::NONE, Key::Backspace) || i.consume_key(Modifiers::ALT, Key::ArrowLeft) || i.pointer.button_clicked(PointerButton::Extra1));
-        let focus = ui.memory(|m| m.focused().is_some());
+        let focused = ui.memory(|m| m.focused().is_some());
+        let focus = std::mem::replace(&mut self.land.keyboard, focused) || focused;
         match act {
             Some(Act::Drive(root)) => (self.land.root, self.land.spot) = (root, None),
             Some(Act::Again) => self.look_disk(true),
@@ -942,13 +945,6 @@ fn drive_name(d: &Drive) -> String {
     if d.label.trim().is_empty() { letter(d) } else { format!("{} {}", letter(d), kit::truncate_chars(d.label.trim(), 16)) }
 }
 
-/// «36 %». Lo que no llega a uno se dice.
-fn percent(lang: Lang, part: u64, total: u64) -> String {
-    let k = part as f64 * 100.0 / total.max(1) as f64;
-    let n = if part > 0 && k < 1.0 { "<1".to_string() } else { format!("{k:.0}") };
-    n + lang.pick("\u{a0}%", "%")
-}
-
 /// Lo que más ocupa, sin contar Windows: con él no se puede hacer gran cosa.
 fn insight(lang: Lang, g: &Ground) -> String {
     let Some(top) = g.strata.iter().filter(|s| s.layer != Layer::Windows).max_by_key(|s| s.bytes) else {
@@ -1037,4 +1033,103 @@ fn about(lang: Lang, layer: Layer, s: &Stone) -> String {
         _ => return String::new(),
     };
     lang.pick(es, en).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROOT: &str = r"C:\";
+
+    fn stone(name: &str, bytes: u64, inside: Vec<Stone>) -> Stone {
+        Stone { name: name.into(), path: format!(r"C:\{name}"), bytes, what: What::Folder, inside }
+    }
+
+    fn land(layer: Layer, stones: Vec<Stone>) -> Land {
+        let strata = vec![Stratum { layer, bytes: stones.iter().map(|s| s.bytes).sum(), stones }];
+        let ground = Ground { strata, ..Ground::unknown(&Drive { root: ROOT.into(), label: String::new(), total: 1000, free: 100 }) };
+        Land { ground, next: None, work: None, done: None, old: false }
+    }
+
+    fn names(s: &Spot, g: &Ground) -> Vec<String> {
+        s.walk(g).unwrap().1.iter().map(|x| x.name.clone()).collect()
+    }
+
+    /// Una carpeta que solo tiene otra es un pasillo: se pasa de largo al entrar y también al salir.
+    #[test]
+    fn los_pasillos_se_pasan_de_largo() {
+        let room = stone("sala", 98, vec![stone("uno", 60, vec![stone("x", 5, Vec::new())]), stone("dos", 38, Vec::new())]);
+        let g = land(Layer::Data, vec![stone("a", 100, vec![stone("b", 99, vec![room])]), stone("z", 10, Vec::new())]).ground;
+        let top = Spot { layer: Layer::Data, keys: Vec::new() };
+        let mut spot = top.clone();
+        spot.enter(&g.strata[0].stones[0]);
+        assert_eq!(names(&spot, &g), ["a", "b", "sala"]);
+        let mut deep = spot.clone();
+        // «x» no tiene nada dentro: ahí no se entra solo.
+        deep.enter(&spot.walk(&g).unwrap().1[2].inside[0]);
+        assert_eq!(names(&deep, &g), ["a", "b", "sala", "uno"]);
+        assert_eq!(deep.leave(&g), Some(spot.clone()));
+        assert_eq!(spot.leave(&g), Some(top.clone()));
+        assert_eq!(top.leave(&g), None);
+        assert!(Spot { layer: Layer::Games, keys: Vec::new() }.walk(&g).is_none());
+    }
+
+    #[test]
+    fn si_ya_no_esta_lo_que_se_miraba_se_sube() {
+        let (last, this) = (|| stone("2023", 20, Vec::new()), stone("2024", 30, vec![stone("x", 5, Vec::new())]));
+        let mut st = DiskState { root: ROOT.into(), ..DiskState::default() };
+        let put = |st: &mut DiskState, l: Land| {
+            st.lands.insert(ROOT.into(), l);
+            st.news();
+        };
+        put(&mut st, land(Layer::Yours, vec![stone("fotos", 50, vec![this.clone(), last()])]));
+        let mut spot = Spot { layer: Layer::Yours, keys: Vec::new() };
+        let g = st.lands[ROOT].ground.clone();
+        spot.enter(&g.strata[0].stones[0]);
+        spot.enter(&this);
+        st.spot = Some(spot.clone());
+        st.news();
+        assert_eq!(st.spot, Some(spot.clone()));
+        put(&mut st, land(Layer::Yours, vec![stone("fotos", 20, vec![last(), stone("2022", 1, Vec::new())])]));
+        assert_eq!(st.spot.as_ref().map(|s| &s.keys[..]), Some(&spot.keys[..1]));
+        put(&mut st, land(Layer::Games, vec![last()]));
+        assert_eq!(st.spot, None);
+    }
+
+    /// Mientras se mide, las cifras no bailan: cada paso dura lo bastante para leerlo.
+    #[test]
+    fn lo_que_se_va_midiendo_se_ensena_a_pasos() {
+        let ctx = Context::default();
+        let at = |t: f64| ctx.run_ui(egui::RawInput { time: Some(t), ..Default::default() }, |_| {}).textures_delta.clear();
+        let mut st = DiskState { root: ROOT.into(), ..DiskState::default() };
+        st.lands.insert(ROOT.into(), land(Layer::Yours, Vec::new()));
+        let mut look = |t: f64, bytes: u64| {
+            at(t);
+            st.lands.get_mut(ROOT).unwrap().next = Some(Box::new(land(Layer::Yours, vec![stone("x", bytes, Vec::new())]).ground));
+            st.step(&ctx);
+            (st.lands[ROOT].ground.strata[0].bytes, st.news)
+        };
+        assert_eq!(look(10.0, 1), (1, 1), "lo primero se enseña en cuanto se sabe");
+        assert_eq!([look(10.4, 2), look(10.9, 3)], [(1, 1); 2]);
+        assert_eq!(look(11.3, 4), (4, 2));
+    }
+
+    /// Solo se agranda o se encoge algo al entrar en ello o al salir.
+    #[test]
+    fn de_una_capa_a_otra_no_hay_lupa() {
+        let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0));
+        let g = land(Layer::Yours, vec![stone("fotos", 800, vec![stone("2024", 500, Vec::new())]), stone("nada", 1, Vec::new())]).ground;
+        let made = |spot: Option<&Spot>| Made { canvas, room: canvas.y_range(), root: ROOT.into(), spot: spot.cloned(), news: 0, dark: true, feather: 1.0 };
+        let layer = Spot { layer: Layer::Yours, keys: Vec::new() };
+        let inside = |i: usize| Spot { layer: Layer::Yours, keys: vec![strata::key(Layer::Yours, &g.strata[0].stones[i])] };
+        let (big, tiny) = (inside(0), inside(1));
+        let go = |from: Option<&Spot>, to: Option<&Spot>| lens(from, to, &build(&g, &made(from)), &build(&g, &made(to)), canvas);
+        for (from, to) in [(None, Some(&layer)), (Some(&layer), Some(&big)), (None, Some(&big)), (Some(&layer), Some(&tiny))] {
+            assert!(go(from, to).is_some() && go(to, from).is_some(), "{from:?} {to:?}");
+        }
+        let games = Spot { layer: Layer::Games, keys: Vec::new() };
+        for (from, to) in [(None, None), (Some(&big), Some(&tiny)), (Some(&layer), Some(&games)), (Some(&big), Some(&games))] {
+            assert_eq!(go(from, to), None);
+        }
+    }
 }

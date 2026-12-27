@@ -357,6 +357,16 @@ impl Leftover {
     pub fn location(&self) -> String {
         self.target.location()
     }
+
+    /// ¿Es el instalador de un programa? No lo dejó nadie, y el programa puede seguir ahí.
+    pub fn is_setup(&self) -> bool {
+        self.evidence.iter().any(|e| matches!(e, Evidence::Setup { .. }))
+    }
+
+    /// ¿Es con lo que un lanzador sabe que el juego está?
+    pub fn is_note(&self) -> bool {
+        self.evidence.iter().any(|e| matches!(e, Evidence::LauncherNote { .. }))
+    }
 }
 
 /// Algo que se encontró pero NO se va a tocar, y por qué. Se muestra por transparencia.

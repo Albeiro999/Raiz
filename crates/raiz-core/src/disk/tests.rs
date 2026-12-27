@@ -158,7 +158,10 @@ fn los_juegos_de_cada_tienda() {
     all.push(Program { id: "store:Halo".into(), name: "Halo".into(), source: ProgramSource::Store, store: Some(store), install_location: Some(r"D:\XboxGames\Halo Infinite\Content".into()), ..Default::default() });
     let ground = |i: usize| e.ground(&pc.drives[i], &all, &AtomicBool::new(false), &|_| {}).unwrap();
     assert_eq!(layer(&ground(1), Layer::Games), [("Halo", 50), ("Suelto", 5), ("Sin dueño", 3), ("SteamLibrary", 2)]);
-    assert!(layer(&ground(0), Layer::Data).contains(&("Halo", 1)));
+    let c = ground(0);
+    assert!(layer(&c, Layer::Data).contains(&("Halo", 1)));
+    // Lo demás de la carpeta de Steam es de Steam, aunque también sea una biblioteca.
+    assert_eq!((layer(&c, Layer::Programs)[0], layer(&c, Layer::Games)), (("Steam", 7), vec![("Counter-Strike 2", 60)]));
 }
 
 /// Lo que no se deja leer no se pierde: cuenta en lo que queda, y se dice. Por los enlaces no se pasa.

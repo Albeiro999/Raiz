@@ -85,6 +85,13 @@ pub fn fmt_size(lang: Lang, bytes: u64) -> String {
     format!("{s} {}", UNITS[u])
 }
 
+/// «36 %». Lo que no llega a uno se dice.
+pub fn percent(lang: Lang, part: u64, total: u64) -> String {
+    let k = part.min(total) as f64 * 100.0 / total.max(1) as f64;
+    let n = if part > 0 && k < 1.0 { "<1".to_string() } else { format!("{k:.0}") };
+    n + lang.pick("\u{a0}%", "%")
+}
+
 pub fn days_since(when: DateTime<Utc>) -> i64 {
     (Utc::now() - when).num_days().max(0)
 }
@@ -488,7 +495,7 @@ pub fn startup_source_label(lang: Lang, s: &StartupSource) -> &'static str {
 pub fn event_label(lang: Lang, k: EventKind) -> &'static str {
     let (es, en) = match k {
         EventKind::Uninstall => ("Desinstalado", "Uninstalled"),
-        EventKind::Forced => ("Quitado sin su desinstalador", "Removed without its uninstaller"),
+        EventKind::Forced => ("Quitado sin desinstalador", "Removed without an uninstaller"),
         EventKind::Orphans => ("Sobras quitadas", "Leftovers removed"),
         EventKind::Junk => ("Archivos temporales", "Temporary files"),
     };
@@ -514,6 +521,14 @@ pub fn event_fate(lang: Lang, e: &HistoryEvent) -> &'static str {
 mod tests {
     use super::*;
     use chrono::Duration;
+
+    #[test]
+    fn tantos_por_ciento() {
+        for (part, total, es) in [(0, 0, "0"), (0, 9, "0"), (1, 1000, "<1"), (999, 1000, "100"), (506, 1000, "51"), (9, 5, "100"), (5, 0, "<1"), (u64::MAX, u64::MAX, "100")] {
+            assert_eq!(percent(Lang::Es, part, total), format!("{es}\u{a0}%"), "{part} de {total}");
+        }
+        assert_eq!(percent(Lang::En, 1, 4), "25%");
+    }
 
     #[test]
     fn sizes_extremes() {
