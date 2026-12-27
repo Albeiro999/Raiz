@@ -1,0 +1,112 @@
+# Raíz 1.1: los gigas que no se ven
+
+Documento de trabajo de la versión 1.1. Las reglas, las palabras y la imagen de [la 1.0](diseno-1.0.md) siguen valiendo enteras; aquí solo está lo que se añade.
+
+## Intención
+
+La 1.0 responde a «qué tengo, qué me sobra y qué dejé a medias». Pero quien abre Raíz porque se le llena el disco sigue sin saber **en qué se le va**: Windows no apunta los juegos de Epic, la lista dice que Discord ocupa 480 MB y se calla los 2 GB que guarda aparte, y de los 400 GB ocupados los programas suman 60. La 1.1 enseña esos gigas y deja quitar los que se pueden quitar.
+
+| Pieza | En una frase |
+|---|---|
+| El terreno | Una página nueva, «Disco»: el disco entero dibujado como un corte de tierra, y se puede excavar |
+| Lo que ocupa de verdad | Cada programa cuenta también lo que guarda fuera de su carpeta |
+| Juegos de Epic | Salen en la lista y se quitan sin abrir su lanzador |
+| La red para la Store | Antes de quitar una app de la Store, sus notas o partidas quedan a salvo |
+| Más limpieza | Sombreadores de Steam, copias de actualizaciones, cachés de más programas, instaladores olvidados y carpetas de juegos sin dueño |
+| Brotes nuevos | Qué programas han aparecido desde la última vez que abriste Raíz |
+
+No entra: vigilar instalaciones (1.2), borrar archivos personales desde Raíz, tocar piezas de Windows (se explica qué son y se abre la pantalla de Windows que toca), HoYoPlay, itch, Amazon y otros lanzadores sin una prueba clara de qué archivos son suyos.
+
+## 1. Lo que ocupa de verdad
+
+`Engine::size` sigue siendo la carpeta del programa. Se añade `Engine::data(prog, all)`: lo que guarda fuera de ella (AppData, ProgramData, `.carpeta` del perfil, `Packages\<familia>`).
+
+- Solo cuentan las carpetas que la búsqueda de restos daría como «Es suyo» (`Confidence::High`). Lo dudoso y lo compartido no suma: si hay error, que sea por poco.
+- La misma lógica que la búsqueda (`scan_files` + `scan_known`), nunca una copia: `scan::data_dirs`.
+- Lo que vive dentro de otro programa es del otro; lo de otros que viva dentro se resta.
+- Para todos los programas a la vez se usa una `Platform` con memoria (`memo.rs`): lo que ya se leyó no se vuelve a leer.
+
+En pantalla, «Ocupa» es la suma. La ficha lo parte: «480 MB el programa · 1,9 GB lo que guarda», con sus carpetas. La barra de la fila tiene dos tonos. En el jardín, la raíz llega hasta la suma.
+
+## 2. El terreno (`disk.rs`, `views/disk.rs`)
+
+Un corte de tierra que es, de verdad, un diagrama de áreas: **el cielo es lo libre y cada capa es tan gruesa como lo que ocupa**. Dentro de cada capa, lo más grande son piedras y bulbos con su nombre; su área también es su tamaño. Un clic excava: la capa llena el terreno y enseña lo que tiene dentro; otro clic en una carpeta sigue bajando. Raíz aquí solo mira: de los programas lleva a su ficha, de las carpetas abre el Explorador.
+
+De arriba abajo, siempre en el mismo orden:
+
+| Capa | Qué es |
+|---|---|
+| Libre | El cielo |
+| Tus cosas | Documentos, Imágenes, Vídeos, Música, Escritorio, Descargas, partidas guardadas y las demás carpetas de tu perfil |
+| Programas | Las carpetas de los programas |
+| Juegos | Las de los juegos |
+| Lo que guardan los programas | AppData, ProgramData; con el nombre del programa si se sabe |
+| Papelera y temporales | Papelera, `%TEMP%`, `Windows\Temp` |
+| Guardado por si acaso | Lo de Raíz |
+| Otras carpetas | Lo que hay suelto en el disco |
+| Windows | Lo que queda: Windows, hibernación, memoria de reserva, puntos de restauración, el Windows anterior |
+
+Las cifras: ocupado y libre los da Windows y son exactos. Lo demás se mide carpeta a carpeta. **La capa de Windows es el resto**, y se dice: así la suma cuadra siempre y no se cuentan dos veces los archivos que Windows tiene con dos nombres. Mientras se mide, lo que falta es roca «Por mirar».
+
+- Cada carpeta se cuenta una vez: gana el sitio conocido más hondo (un juego dentro de Steam es del juego).
+- Lo que solo está en la nube no ocupa. De un archivo comprimido o disperso cuenta lo que ocupa en el disco, no lo que dice medir.
+- Varios hilos, cancelable, avisa cada poco para que el dibujo crezca. No se siguen enlaces.
+- Un terreno por unidad fija.
+- De las cosas de Windows se dice qué son y qué se puede hacer, y se abre la pantalla de Windows que toca. Raíz no las toca.
+
+## 3. Juegos de Epic (`epic.rs`)
+
+El lanzador clásico no apunta sus juegos en Windows. Se leen de sus apuntes, como hacen Playnite o Legendary:
+
+- `<AppDataPath>\Manifests\*.item` (`HKLM\SOFTWARE\Epic Games\EpicGamesLauncher`, las dos vistas; si no, `ProgramData\Epic\EpicGamesLauncher\Data`).
+- `ProgramData\Epic\EpicOnlineServicesShared\InstallHelper\InstalledItems\*.egi`, en los equipos donde solo existen esos.
+- El lanzador nuevo sí crea su entrada en Windows (`EpicGames-<AppName>`): esos ya salían y se quitan por el lanzador. Si un juego está en los dos sitios, manda la entrada.
+
+Un juego está instalado si su carpeta existe y dentro está su `.egstore` o su ejecutable. Los complementos (DLC) van con su juego. Los de Ubisoft, EA o Rockstar comprados en Epic tienen su propia entrada: manda ella.
+
+**Quitarlo lo hace Raíz**, con el lanzador y el juego cerrados, como lo haría Epic: borra los archivos que dice la lista del propio juego (`.egstore\<GUID>.manifest`) y nada más. Lo que no está en esa lista (mods, partidas, capturas) se queda y se revisa después, como siempre.
+
+- Antes, la red: lo del usuario que haya dentro.
+- Cada ruta de la lista tiene que ser relativa, sin `..`, y acabar dentro de la carpeta del juego sin pasar por enlaces. Esa lista la puede escribir cualquiera: no se cree.
+- La carpeta pasa las mismas reglas que cualquier otra (`safety::validate_anchor`), y si otro juego dice vivir en ella no se toca.
+- Los apuntes del lanzador se quitan los últimos, cuando ya no queda ningún archivo de la lista. Si algo falla a la mitad, Epic lo sigue viendo y puede repararlo.
+- Si la lista no se puede leer, no se adivina: se ofrece «Quitar sin su desinstalador», que lo guarda todo por si acaso.
+
+No se ha podido probar con una cuenta de Epic de verdad: se dice en las notas de la versión.
+
+## 4. La red para las apps de la Store
+
+Windows borra los datos de una app al quitarla, y no hay vuelta atrás. Antes de pedírselo, la misma red que ya se pone debajo de los desinstaladores silenciosos: cada archivo del usuario en `Packages\<familia>` recibe un segundo nombre, y después vuelve a su sitio. Se revisa como lo demás. Así también se pueden quitar varias a la vez.
+
+Si algo suyo no se puede poner a salvo, no se quita, y se dice.
+
+## 5. Limpieza
+
+Nuevos grupos de temporales (para siempre, se vuelven a crear solos):
+
+| Grupo | Dónde | De serie |
+|---|---|---|
+| Sombreadores de los juegos de Steam | `steamapps\shadercache` de cada biblioteca, con Steam cerrado | sin marcar |
+| Descargas a medias de Steam | `steamapps\downloading`, `temp`, `workshop\downloads`, `workshop\temp`; solo con Steam cerrado y sin nada pendiente en ningún manifiesto | sin marcar |
+| Copias de actualizaciones para otros equipos | Optimización de distribución, con la orden de Windows (`Delete-DeliveryOptimizationCache`) | marcado |
+| Instaladores de controladores | se añade `ProgramData\NVIDIA Corporation\Downloader`, sin `config` ni `status.json` | como hoy |
+| Cachés de más programas | Epic, NuGet, Yarn, Cargo, Gradle, Go, Adobe (Media Cache) | sin marcar |
+
+Nuevas sobras (recuperables, **nunca marcadas de serie**):
+
+- **Carpetas de juegos sin dueño**: en `steamapps\common` de una biblioteca donde ningún manifiesto la nombra. Todas las bibliotecas tienen que estar y leerse enteras; nunca `Steamworks Shared` ni `Steam Controller Configs`.
+- **Mods de Steam sin su juego**: `workshop\content\<id>` de un juego que no está en ninguna biblioteca.
+- **Instaladores en Descargas**: por su contenido (MSI, Inno Setup, NSIS, WiX), no por su nombre, y con más de 30 días. Si el programa que instalan ya está, se dice. No son «tuyos» (se vuelven a descargar), pero están en tu carpeta: los eliges tú.
+
+## 6. Brotes nuevos
+
+Raíz apunta qué programas había la última vez. Los que aparecen después brotan en el jardín, pequeños, con «Nuevo desde el 20 de diciembre». No juzga: a veces un instalador trae a otros consigo y así se ven. La primera vez no hay brotes. No cuenta una actualización ni una app que cambia de versión.
+
+## 7. Pruebas
+
+Además de lo de siempre (motor en Linux con el Windows simulado, Windows estricto, revisores que intentan romperlo):
+
+- `e2e/epic.ps1`: juego de Epic inventado (apuntes, `.egstore` con una lista de verdad, mod y partida dentro) que se quita; su vecino queda idéntico.
+- `e2e/store.ps1`: una app empaquetada de prueba, registrada en modo desarrollo, con sus notas dentro: se quita, las notas siguen, se vuelve a registrar y las ve.
+- `e2e/disco.ps1`: el terreno de la máquina de GitHub: suma lo que Windows dice, cada cosa sembrada sale en su capa, y se mide cuánto tarda.
+- `e2e/steam.ps1`: dos bibliotecas falsas con un juego, una carpeta sin dueño y sombreadores.

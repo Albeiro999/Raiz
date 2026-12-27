@@ -1,0 +1,15 @@
+# Preguntas a un Windows de verdad mientras se programa la 1.1. Se quita antes de publicarla.
+name: Sonda
+on:
+  push:
+    paths: ['.github/scripts/sonda.ps1', '.github/workflows/sonda.yml']
+permissions:
+  contents: read
+jobs:
+  sonda:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        run: .\.github\scripts\sonda.ps1
