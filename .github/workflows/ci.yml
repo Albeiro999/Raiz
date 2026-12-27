@@ -84,7 +84,7 @@ jobs:
           path: dist/Raiz-instalador.exe
           if-no-files-found: error
 
-  # En dos equipos a la vez: cada uno tarda un cuarto de hora.
+  # En varios equipos a la vez: los más largos tardan un cuarto de hora.
   e2e:
     needs: windows
     runs-on: windows-latest
@@ -94,6 +94,7 @@ jobs:
         include:
           - { nombre: programas, partes: "reales,inventado,resto,parecidos" }
           - { nombre: tiendas y disco, partes: "epic,store,steam,disco" }
+          - { nombre: otro disco, partes: "otrodisco" }
     name: e2e (${{ matrix.nombre }})
     steps:
       - uses: actions/checkout@v5

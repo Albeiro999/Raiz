@@ -585,6 +585,19 @@ mod tests {
         assert!(nets(&e) == 0 && !pc.fs.exists(BOX) && *pc.fs.hidden.lock().unwrap() == [BOX]);
     }
 
+    /// En exFAT no se sabe de quién es cada cosa: ahí no se guarda nada, se copia al de Windows.
+    #[test]
+    fn donde_no_hay_permisos_se_copia() {
+        const SAVE: &str = r"D:\Notepad++\backup\otra@2026-12-26_101010";
+        let pc = pc();
+        pc.reg.set_value(Hive::LocalMachine, KEY, &RegValue::sz("InstallLocation", r"D:\Notepad++")).unwrap();
+        pc.fs.add_file_bytes(SAVE, b"otra lista".to_vec(), SystemTime::now());
+        *pc.fs.foreign.lock().unwrap() = vec![r"D:\$Raiz".into()];
+        let e = pc.raiz(|fs, _| fs.remove_dir_all(r"D:\Notepad++").unwrap());
+        quit(&e, true);
+        assert_eq!((pc.text(SAVE).as_deref(), nets(&e), pc.fs.exists(r"D:\$Raiz")), (Some("otra lista"), 0, false));
+    }
+
     /// Se desenchufa ese disco con el desinstalador a medias, y se vuelve a enchufar otro día.
     #[test]
     fn la_red_espera_a_que_vuelva_su_disco() {

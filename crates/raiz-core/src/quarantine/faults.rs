@@ -39,6 +39,8 @@ struct Fault {
     games: Mutex<String>,
     /// Se ha preguntado por los discos.
     asked: AtomicBool,
+    /// Las veces que Windows aún no sabe decir si algo está: lo está borrando.
+    slow: AtomicUsize,
     /// Los que en un corte vuelven a lo último que tenían a salvo: el de Windows y el de los juegos.
     back: Mutex<[bool; 2]>,
     safe: Mutex<BTreeMap<String, Image>>,
@@ -169,6 +171,10 @@ impl FileSystem for Fs {
         self.fs.read_file(p, n)
     }
     fn missing(&self, p: &str) -> bool {
+        if self.f.slow.load(Ordering::SeqCst) > 0 {
+            self.f.slow.fetch_sub(1, Ordering::SeqCst);
+            return false;
+        }
         self.f.plugged(p).is_ok() && !self.fs.exists(p)
     }
     fn try_list_dir(&self, p: &str) -> io::Result<Vec<FsEntry>> {
@@ -930,6 +936,28 @@ fn de_dos_redes_recientes_vuelve_la_ultima() {
                 break;
             }
         }
+    }
+}
+
+/// Si justo al acabar Windows aún está borrando, se le espera un momento. Y a los demás discos solo se les
+/// pregunta si hay algo en ellos: despertar a uno que duerme son varios segundos.
+#[test]
+fn la_red_espera_lo_justo() {
+    let w = world(false);
+    let (foo, mut items) = games(&w);
+    let before = snapshot(&w);
+    for other_disk in [true, false] {
+        w.f.asked.store(false, Ordering::SeqCst);
+        let net = crate::rescue::cast(&w.p, "", &items, &[], false).unwrap().unwrap();
+        assert_eq!(w.f.asked.load(Ordering::SeqCst), other_disk);
+        if other_disk {
+            wipe(&w.fs, &w.reg, &foo);
+        }
+        w.f.slow.store(5, Ordering::SeqCst);
+        assert!(net.pull(&w.p, true, &[]).1 && no_nets(&w));
+        w.f.slow.store(0, Ordering::SeqCst);
+        assert_eq!(diff(&before, &snapshot(&w)), [""; 0]);
+        items.retain(|i| i.location() != GAME);
     }
 }
 
