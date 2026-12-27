@@ -3,6 +3,7 @@
 mod disk;
 mod fmt;
 mod resolve;
+mod room;
 
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, IsTerminal, Write};
@@ -67,6 +68,17 @@ enum Cmd {
     Disk {
         /// La unidad (C, C: o C:\); sin ella, la de Windows · The drive (C, C: or C:\); Windows' one by default
         unidad: Option<String>,
+        /// Salida en JSON · JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Qué quitar de un disco para hacer sitio; solo lo dice · What to remove from a disk to make room; it only tells you
+    Room {
+        /// La unidad (C, C: o C:\); sin ella, la de Windows · The drive (C, C: or C:\); Windows' one by default
+        unidad: Option<String>,
+        /// Los GB que quieres tener libres · The GB you want to have free
+        #[arg(long, value_name = "GB")]
+        free: Option<u64>,
         /// Salida en JSON · JSON output
         #[arg(long)]
         json: bool,
@@ -370,6 +382,7 @@ fn run(cx: &Ctx, cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::List { json, all, fast } => cmd_list(cx, json, all, fast),
         Cmd::Disk { unidad, json } => disk::cmd_disk(cx, unidad.as_deref(), json),
+        Cmd::Room { unidad, free, json } => room::cmd_room(cx, unidad.as_deref(), free, json),
         Cmd::Scan { programa, json } => cmd_scan(cx, &programa, json),
         Cmd::Uninstall(a) => {
             let r = cmd_uninstall(cx, &a);

@@ -12,6 +12,7 @@ use crate::history::{EventKind, Fate, HistoryEvent};
 use crate::model::*;
 use crate::platform::KnownDirs;
 use crate::quarantine::{self, ItemStatus};
+use crate::room::{Offer, Thing};
 use crate::startup::StartupSource;
 use crate::usage;
 
@@ -583,6 +584,29 @@ pub fn startup_source_label(lang: Lang, s: &StartupSource) -> &'static str {
 }
 
 /// Qué clase de cosa quitó Raíz, para el historial.
+/// Lo que se ofrece quitar para hacer sitio: cómo se llama y qué pasa al quitarlo.
+pub fn offer_text(lang: Lang, o: &Offer, programs: &[Program]) -> (String, String) {
+    let (es, en) = match &o.thing {
+        Thing::Temp => (("Archivos temporales", "Ya no los usa nadie."), ("Temporary files", "Nobody uses them any more.")),
+        Thing::Caches => (("Cachés", "Se vuelven a crear solas: algo irá más lento la primera vez."), ("Caches", "They are created again: something will be slower the first time.")),
+        Thing::Kept => (("Guardado por si acaso", "Lo que ya quitó Raíz. Al vaciarlo, no se podrá devolver."), ("Kept just in case", "What Raíz already removed. Once emptied, it can't be put back.")),
+        Thing::Bin => (("Papelera", "Lo que ya tiraste, en todos los discos."), ("Recycle Bin", "What you already threw away, on every drive.")),
+        Thing::Gone => (("Sobras de programas que ya no están", "No le hacen falta a nadie."), ("Leftovers of programs that are gone", "Nobody needs them.")),
+        Thing::Setups => (("Instaladores que siguen en Descargas", "Si te hacen falta, los descargas otra vez."), ("Installers still in Downloads", "If you need them, you can download them again.")),
+        Thing::Maybe(who) => return (who.clone(), lang.pick("Parece una sobra suya, pero no es seguro: míralo antes.", "It looks like a leftover of it, but it is not certain: check it first.").into()),
+        Thing::Idle(id) | Thing::Used(id) => {
+            let name = programs.iter().find(|p| p.id == *id).map(|p| p.name.clone()).unwrap_or_default();
+            let note = match o.days {
+                Some(days) => lang.fill("Se abrió por última vez {}.", "Last opened {}.", &[&fmt_ago(lang, Utc::now() - chrono::Duration::days(days))]),
+                None => lang.pick("No se sabe cuándo se abrió.", "It is not known when it was opened.").into(),
+            };
+            return (name, note);
+        }
+    };
+    let (name, note) = lang.pick(es, en);
+    (name.into(), note.into())
+}
+
 pub fn event_label(lang: Lang, k: EventKind) -> &'static str {
     let (es, en) = match k {
         EventKind::Uninstall => ("Desinstalado", "Uninstalled"),

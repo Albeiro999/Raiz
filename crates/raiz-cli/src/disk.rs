@@ -5,7 +5,7 @@ use std::io::IsTerminal;
 use anyhow::{Result, bail};
 use chrono::Utc;
 use raiz_core::disk::{Ground, Layer, Stone};
-use raiz_core::model::Drive;
+use raiz_core::model::{Drive, Program};
 use raiz_core::text::{self, Lang};
 use serde_json::json;
 
@@ -38,7 +38,8 @@ fn pick(lang: Lang, mut drives: Vec<Drive>, wanted: Option<&str>) -> Result<Driv
     }
 }
 
-pub(crate) fn cmd_disk(cx: &Ctx, unit: Option<&str>, json: bool) -> Result<()> {
+/// Mide un disco. Da también los programas, que es de quien son las carpetas.
+pub(crate) fn measure(cx: &Ctx, unit: Option<&str>, json: bool) -> Result<(Ground, Vec<Program>)> {
     let e = &cx.engine;
     let drive = pick(cx.lang, e.drives(), unit)?;
     let mut programs = e.programs();
@@ -56,11 +57,15 @@ pub(crate) fn cmd_disk(cx: &Ctx, unit: Option<&str>, json: bool) -> Result<()> {
     if live {
         eprint!("\r{:40}\r", "");
     }
-    let Some(ground) = ground else { return Err(cx.cancelled()) };
+    ground.map(|g| (g, programs)).ok_or_else(|| cx.cancelled())
+}
+
+pub(crate) fn cmd_disk(cx: &Ctx, unit: Option<&str>, json: bool) -> Result<()> {
+    let (ground, _) = measure(cx, unit, json)?;
     if json {
         return cx.json(&json!(ground));
     }
-    for line in draw(lang, &ground, e.p.sys.is_elevated()) {
+    for line in draw(cx.lang, &ground, cx.engine.p.sys.is_elevated()) {
         cx.say(&line);
     }
     Ok(())

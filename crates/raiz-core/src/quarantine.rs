@@ -1515,6 +1515,23 @@ pub fn list(p: &Platform) -> Vec<Record> {
     out
 }
 
+/// Lo guardado en el disco `root` que se puede vaciar sin perder nada del usuario: cada entrada, con lo que ocupa en él.
+pub fn kept_on(p: &Platform, root: &str) -> Vec<(String, u64)> {
+    let here = drive(root);
+    entries(p)
+        .into_iter()
+        .filter_map(|e| {
+            let m = load(p, &e.path).ok().filter(|m| !m.emptied && m.is_own(p))?;
+            let r = m.record();
+            if r.permanent || r.personal || r.bytes == 0 {
+                return None;
+            }
+            let bytes = homes(p, &e.name, Some(&m)).iter().chain([&e.path]).filter(|d| drive(d) == here).map(|d| p.fs.dir_size(d)).sum();
+            (bytes > 0).then_some((e.name, bytes))
+        })
+        .collect()
+}
+
 /// Lo que ha hecho vaciar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Emptied {

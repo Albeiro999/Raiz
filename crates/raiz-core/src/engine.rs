@@ -17,7 +17,7 @@ use crate::quarantine::{self, Emptied, ItemStatus, Record, RecordItem, RestoreRe
 use crate::startup::{self, StartupEntry};
 use crate::update::{self, Release};
 use crate::usage::{self, UsageIndex};
-use crate::{cmdline, epic, inventory, orphans, rescue, scan, wait, winpath};
+use crate::{cmdline, epic, inventory, orphans, rescue, room, scan, wait, winpath};
 
 /// Opciones al quitar los restos.
 #[derive(Clone, Debug, Default)]
@@ -391,6 +391,18 @@ impl Engine {
         let mut ground = disk::measure(&self.p, drive.clone(), &map, cancel, progress)?;
         disk::memory::remember(&self.p, &mut ground, Utc::now());
         Some(ground)
+    }
+
+    /// Lo que se puede quitar de un disco ya medido para hacer sitio, de lo que menos duele a lo que más. Sin marcar.
+    /// Puede tardar: llamar en segundo plano.
+    pub fn room(&self, g: &Ground, known: &room::Known) -> Vec<room::Offer> {
+        let kept = self.kept_on(&g.drive.root).iter().map(|(_, bytes)| bytes).sum();
+        room::offers(g, known, kept, &|dir| crate::personal::inspect(&self.p, dir).is_some())
+    }
+
+    /// Lo guardado por si acaso en un disco que se puede vaciar para hacer sitio: cada entrada, con lo que ocupa en él.
+    pub fn kept_on(&self, root: &str) -> Vec<(String, u64)> {
+        quarantine::kept_on(&self.p, root)
     }
 
     /// Tamaño, uso, procesos y arranque automático de un programa. Puede tardar (calcula
