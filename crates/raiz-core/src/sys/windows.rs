@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_NO_MORE_FILES, FALSE, GetLastError, HANDLE, HWND, INVALID_HANDLE_VALUE, POINT, WAIT_OBJECT_0,
+    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_FILES, FALSE, GetLastError, HANDLE, HWND, INVALID_HANDLE_VALUE, POINT, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
@@ -418,49 +418,7 @@ impl FileSystem for WinFs {
         // SAFETY: `w` termina en NUL; sin atributos de seguridad ni plantilla.
         let h = unsafe { CreateFileW(w.as_ptr(), FILE_LIST_DIRECTORY, share, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, std::ptr::null_mut()) };
         let h = Handle::new(h).ok_or_else(last_error)?;
-        // En `u64`: los registros piden empezar en múltiplos de 8.
-        let mut buf = vec![0u64; 8192];
-        let mut out = Vec::new();
-        loop {
-            // SAFETY: `buf` está alineado a 8 bytes y se da su tamaño en bytes.
-            let ok = unsafe { GetFileInformationByHandleEx(h.0, FileFullDirectoryInfo, buf.as_mut_ptr().cast(), size_of_val(buf.as_slice()) as u32) };
-            if ok == 0 {
-                let e = last_error();
-                return if e.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) { Ok(out) } else { Err(e) };
-            }
-            let mut at = 0usize;
-            loop {
-                // SAFETY: Windows deja en `buf` registros seguidos y alineados; `NextEntryOffset`
-                // lleva al siguiente y el nombre va dentro de cada uno, con su longitud en bytes
-                // y sin NUL.
-                let (e, name) = unsafe {
-                    let p = buf.as_ptr().cast::<u8>().add(at).cast::<FILE_FULL_DIR_INFO>();
-                    let name = std::slice::from_raw_parts((&raw const (*p).FileName).cast::<u16>(), (*p).FileNameLength as usize / 2);
-                    (&*p, String::from_utf16_lossy(name))
-                };
-                if name != "." && name != ".." {
-                    let is_dir = e.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-                    // En un punto de reanálisis, `EaSize` trae su etiqueta.
-                    let tag = if e.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 { e.EaSize } else { 0 };
-                    // Listar lo que hay que traer de la nube lo bajaría: no se entra.
-                    let away = e.FileAttributes & FILE_ATTRIBUTE_RECALL_ON_OPEN != 0;
-                    let is_link = tag & NAME_SURROGATE != 0 || (is_dir && away);
-                    let size = u64::try_from(e.EndOfFile).unwrap_or(0);
-                    let bytes = if is_dir || is_link || away || e.FileAttributes & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS != 0 {
-                        0
-                    } else if e.AllocationSize == 0 && size > 0 {
-                        compressed_size(&join_win(dir, &name)).unwrap_or(size)
-                    } else {
-                        u64::try_from(e.AllocationSize).unwrap_or(0)
-                    };
-                    out.push(Weighed { name, is_dir, is_link, bytes });
-                }
-                if e.NextEntryOffset == 0 {
-                    break;
-                }
-                at += e.NextEntryOffset as usize;
-            }
-        }
+        LIST.with_borrow_mut(|buf| read_dir(&h, dir, buf))
     }
 
     fn dir_size(&self, path: &str) -> u64 {
@@ -487,6 +445,58 @@ impl FileSystem for WinFs {
             }
         }
         total
+    }
+}
+
+thread_local! {
+    /// Donde Windows deja la lista de una carpeta: medir un disco son cientos de miles. En `u64`, porque
+    /// los registros piden empezar en múltiplos de 8.
+    static LIST: std::cell::RefCell<Vec<u64>> = std::cell::RefCell::new(vec![0; 8192]);
+}
+
+/// Lo que hay en la carpeta `dir`, ya abierta.
+fn read_dir(h: &Handle, dir: &str, buf: &mut [u64]) -> io::Result<Vec<Weighed>> {
+    let mut out = Vec::new();
+    loop {
+        // SAFETY: `buf` está alineado a 8 bytes y se da su tamaño en bytes.
+        let ok = unsafe { GetFileInformationByHandleEx(h.0, FileFullDirectoryInfo, buf.as_mut_ptr().cast(), size_of_val(buf) as u32) };
+        if ok == 0 {
+            let e = last_error();
+            // Un disco vacío no tiene ni «.»: dice que no encuentra el archivo.
+            return if matches!(e.raw_os_error().map(|c| c as u32), Some(ERROR_NO_MORE_FILES | ERROR_FILE_NOT_FOUND)) { Ok(out) } else { Err(e) };
+        }
+        let mut at = 0usize;
+        loop {
+            // SAFETY: Windows deja en `buf` registros seguidos y alineados; `NextEntryOffset`
+            // lleva al siguiente y el nombre va dentro de cada uno, con su longitud en bytes
+            // y sin NUL.
+            let (e, name) = unsafe {
+                let p = buf.as_ptr().cast::<u8>().add(at).cast::<FILE_FULL_DIR_INFO>();
+                let name = std::slice::from_raw_parts((&raw const (*p).FileName).cast::<u16>(), (*p).FileNameLength as usize / 2);
+                (&*p, String::from_utf16_lossy(name))
+            };
+            if name != "." && name != ".." {
+                let is_dir = e.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+                // En un punto de reanálisis, `EaSize` trae su etiqueta.
+                let tag = if e.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 { e.EaSize } else { 0 };
+                // Listar lo que hay que traer de la nube lo bajaría: no se entra.
+                let away = e.FileAttributes & FILE_ATTRIBUTE_RECALL_ON_OPEN != 0;
+                let is_link = tag & NAME_SURROGATE != 0 || (is_dir && away);
+                let size = u64::try_from(e.EndOfFile).unwrap_or(0);
+                let bytes = if is_dir || is_link || away || e.FileAttributes & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS != 0 {
+                    0
+                } else if e.AllocationSize == 0 && size > 0 {
+                    compressed_size(&join_win(dir, &name)).unwrap_or(size)
+                } else {
+                    u64::try_from(e.AllocationSize).unwrap_or(0)
+                };
+                out.push(Weighed { name, is_dir, is_link, bytes });
+            }
+            if e.NextEntryOffset == 0 {
+                break;
+            }
+            at += e.NextEntryOffset as usize;
+        }
     }
 }
 

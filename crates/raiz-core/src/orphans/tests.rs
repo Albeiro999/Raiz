@@ -549,7 +549,9 @@ fn carpetas_de_juegos_sin_dueno() {
     let i = &items[0];
     assert_eq!((i.location(), i.kind, i.confidence, i.selected, i.owner.as_deref()), (old.clone(), LeftoverKind::Folder, Medium, false, Some("Antiguo")));
     assert_eq!(i.evidence, [Evidence::NoGame { store: "Steam".into() }, Evidence::Untouched { days: 40 }]);
-    assert_eq!((i.size, i.personal), (1000, Some(Personal::SavedGames)), "se mira como en un juego");
+    // Las piezas del juego no son partidas; una partida, sí.
+    assert_eq!((i.size, i.personal), (1000, None));
+    assert_eq!(found(&|pc| { pc.file(&format!(r"{old}\saves\uno.dat"), 40); })[0].personal, Some(Personal::SavedGames));
 
     type Change = Box<dyn Fn(&mut Pc)>;
     let cases: Vec<(&str, Change)> = vec![
@@ -557,6 +559,7 @@ fn carpetas_de_juegos_sin_dueno() {
         ("un manifiesto está roto", Box::new(|pc| text(pc, r"D:\SteamLibrary\steamapps\appmanifest_20.acf", "\"AppState\" {"))),
         ("falta un disco", Box::new(|pc| libraries(pc, &[STEAM, r"D:\SteamLibrary", r"E:\Juegos"]))),
         ("hay algo abierto", Box::new(|pc| pc.sys.running.push(r"D:\SteamLibrary\steamapps\common\Antiguo\juego.exe".into()))),
+        ("se ha jugado hace poco", Box::new(|pc| used(pc, r"D:\SteamLibrary\steamapps\common\Antiguo\juego.exe", 29))),
         ("vive un programa dentro", Box::new(|pc| {
             install(pc, "Servidor", "Alguien");
             pc.sz(HKLM, &format!(r"{UNINSTALL}\Servidor"), "InstallLocation", r"D:\SteamLibrary\steamapps\common\Antiguo\server");
@@ -599,7 +602,7 @@ fn mods_sin_su_juego() {
     assert_eq!(items.len(), 1, "{items:?}");
     let i = &items[0];
     assert_eq!((i.location(), i.confidence, i.selected, i.owner.as_deref()), (format!(r"{CONTENT}\730"), Medium, false, Some("Steam Workshop · 730")));
-    assert_eq!(i.evidence, [Evidence::NoGame { store: "Steam".into() }]);
+    assert_eq!(i.evidence, [Evidence::NoGame { store: "Steam".into() }, Evidence::Untouched { days: 100 }]);
     assert_eq!(found(&|pc| manifest(pc, STEAM, "730", "cs")), []);
     assert_eq!(found(&|pc| text(pc, r"D:\SteamLibrary\steamapps\appmanifest_20.acf", "roto")), []);
     assert_eq!(found(&|pc| pc.sys.running.push(format!(r"{CONTENT}\730\123\herramienta.exe"))), []);
@@ -672,6 +675,80 @@ fn bibliotecas_que_steam_no_conoce() {
     for (why, change) in cases {
         assert_eq!(found(&change), [], "{why}");
     }
+}
+
+const NOTES: &str = r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests";
+
+/// Un juego que puso Epic, y su apunte si `noted` dice dónde.
+fn epic_game(pc: &Pc, dir: &str, noted: Option<&str>) {
+    let guid = winpath::file_name(dir);
+    pc.file(&format!(r"{dir}\juego.exe"), 60).file(&format!(r"{dir}\.egstore\{guid}.mancpn"), 60);
+    if let Some(at) = noted {
+        text(pc, &format!(r"{at}\{guid}.item"), &format!(r#"{{"AppName":"{guid}","DisplayName":"{guid}","AppCategories":["games"],"InstallationGuid":"{guid}","InstallLocation":"{}"}}"#, dir.replace('\\', "/")));
+    }
+}
+
+#[test]
+fn juegos_de_epic_que_el_lanzador_no_conoce() {
+    let found = |change: &dyn Fn(&mut Pc)| {
+        let mut pc = Pc::new();
+        pc.sys.drives = vec![drive(r"C:\"), drive(r"D:\")];
+        epic_game(&pc, r"D:\Epic Games\Viejo", None);
+        change(&mut pc);
+        pc.find()
+    };
+    let items = found(&|_| {});
+    assert_eq!(items.len(), 1, "{items:?}");
+    let i = &items[0];
+    assert_eq!((i.location(), i.kind, i.confidence, i.selected, i.owner.as_deref()), (r"D:\Epic Games\Viejo".into(), LeftoverKind::Folder, Medium, false, Some("Viejo")));
+    assert_eq!(i.evidence, [Evidence::NoGame { store: "Epic Games".into() }, Evidence::Untouched { days: 60 }]);
+    // En la carpeta de siempre, y junto a otro que sí conoce aunque estén muy adentro.
+    let more = found(&|pc| {
+        epic_game(pc, r"C:\Program Files\Epic Games\Otro", None);
+        epic_game(pc, r"D:\a\b\c\Conocido", Some(NOTES));
+        epic_game(pc, r"D:\a\b\c\Tercero", None);
+    });
+    assert_eq!(more.iter().map(Leftover::location).collect::<Vec<_>>(), [r"C:\Program Files\Epic Games\Otro", r"D:\a\b\c\Tercero", r"D:\Epic Games\Viejo"]);
+
+    type Change = Box<dyn Fn(&mut Pc)>;
+    let cases: Vec<(&str, Change)> = vec![
+        ("está apuntado", Box::new(|pc| epic_game(pc, r"D:\Epic Games\Viejo", Some(NOTES)))),
+        ("se está instalando", Box::new(|pc| epic_game(pc, r"D:\Epic Games\Viejo", Some(&format!(r"{NOTES}\Pending"))))),
+        ("un apunte está roto: puede ser el suyo", Box::new(|pc| text(pc, &format!(r"{NOTES}\roto.item"), "{"))),
+        ("un apunte está vacío", Box::new(|pc| text(pc, &format!(r"{NOTES}\vacio.item"), ""))),
+        ("hay algo abierto", Box::new(|pc| pc.sys.running.push(r"D:\Epic Games\Viejo\juego.exe".into()))),
+        ("se ha jugado hace poco", Box::new(|pc| used(pc, r"D:\Epic Games\Viejo\juego.exe", 29))),
+        ("vive un programa dentro", Box::new(|pc| {
+            install(pc, "Servidor", "Alguien");
+            pc.sz(HKLM, &format!(r"{UNINSTALL}\Servidor"), "InstallLocation", r"D:\Epic Games\Viejo\server");
+        })),
+        ("es un enlace", Box::new(|pc| {
+            pc.fs.add_link(r"D:\Epic Games\Viejo", days_ago(500));
+        })),
+        ("no dice que lo pusiera Epic", Box::new(|pc| pc.fs.remove_file(r"D:\Epic Games\Viejo\.egstore\Viejo.mancpn").unwrap())),
+        ("no se sabe qué hay instalado", Box::new(|pc| pc.sys.no_store_list = true)),
+    ];
+    for (why, change) in cases {
+        assert_eq!(found(&change), [], "{why}");
+    }
+    // En la raíz de un disco no se podría quitar.
+    let mut pc = Pc::new();
+    pc.sys.drives = vec![drive(r"D:\")];
+    epic_game(&pc, r"D:\Solo", None);
+    assert_eq!(pc.find(), []);
+}
+
+/// De la carpeta de un juego de Epic no se adivina otra cosa por lo que Windows recuerde.
+#[test]
+fn un_juego_de_epic_no_es_un_fantasma() {
+    let ghost = |epic: bool| {
+        let (pc, dir) = (nebula(), r"C:\Users\Ana\AppData\Roaming\Nebula Editor");
+        if epic {
+            pc.file(&format!(r"{dir}\.egstore\x.manifest"), 200);
+        }
+        pc.brief().into_iter().filter(|(l, _)| l == dir).count()
+    };
+    assert_eq!((ghost(false), ghost(true)), (1, 0));
 }
 
 /// Con muchos archivos en un juego, las partidas de otro también se dicen.

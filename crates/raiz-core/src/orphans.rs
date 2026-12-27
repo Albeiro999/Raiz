@@ -14,7 +14,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use crate::model::*;
 use crate::names::{self, NameKeys, NameMatch};
 use crate::platform::{FsEntry, KnownDirs, Platform, REG_EXPAND_SZ, REG_SZ, RegValue};
-use crate::{cmdline, inventory, lnk, personal, safety, scan, setups, startup, steam, tasks, usage, winpath};
+use crate::{cmdline, epic, inventory, lnk, personal, safety, scan, setups, startup, steam, tasks, usage, winpath};
 
 use Hive::{CurrentUser as HKCU, LocalMachine as HKLM};
 
@@ -42,7 +42,7 @@ const HELPER_WORDS: [&str; 22] = [
 pub fn find(p: &Platform, installed: &[Program], progress: &dyn Fn(ScanEvent)) -> ScanReport {
     let started = Instant::now();
     let stage = |s| progress(ScanEvent::Stage(s));
-    let mut f = Finder { p, judge: Judge::new(p), progress, items: Vec::new(), memories: memories(p), vendors: HashSet::new(), played: Vec::new() };
+    let mut f = Finder { p, judge: Judge::new(p), progress, items: Vec::new(), memories: memories(p), vendors: HashSet::new(), used: usage::build(p) };
     let companies = installed.iter().map(|o| &o.publisher).chain(f.memories.iter().map(|m| &m.company)).flatten();
     f.vendors = companies.map(|c| NameKeys::new("", Some(c))).flat_map(|k| [k.vendor, k.vendor_brand]).filter(|v| !v.is_empty()).collect();
     stage(ScanStage::Shortcuts);
@@ -62,23 +62,23 @@ pub fn find(p: &Platform, installed: &[Program], progress: &dyn Fn(ScanEvent)) -
     // Sin todas las listas de programas delante no se puede decir que algo ya no está.
     if let Ok(all) = inventory::everything(p) {
         f.ghosts(&all, &homes);
+        f.games(&all);
     }
-    f.games();
     f.setups(installed);
     stage(ScanStage::Finishing);
     f.name_owners(&homes);
+    // De una carpeta en la que Epic tiene un juego solo se dice eso, y solo si no lo tiene apuntado.
+    let games = |i: &Leftover| matches!(&i.target, Target::Path { path, is_dir: true } if epic::placed(p, path)) && !matches!(i.evidence.first(), Some(Evidence::NoGame { .. }));
+    f.items.retain(|i| !games(i));
     let snapshot = f.items.clone();
     f.items.retain(|i| !scan::is_target_protected(p, &i.target) && !snapshot.iter().any(|o| scan::covers(&o.target, &i.target)));
     scan::complete(p, &mut f.items, &|_| false, false);
     for i in &mut f.items {
-        match (&i.target, i.evidence.first()) {
+        match i.evidence.first() {
             // Un instalador se vuelve a descargar: que esté en tu carpeta no lo hace un documento.
-            (_, Some(Evidence::Setup { .. })) => (i.personal, i.user_data) = (None, false),
-            (t @ Target::Path { path, .. }, first) if f.played.contains(t) => {
-                // En una biblioteca, juego por juego: si no, los primeros agotan lo que se llega a mirar.
-                let games = matches!(first, Some(Evidence::LostLibrary { .. })).then(|| p.fs.list_dir(&winpath::join(path, "common")));
-                i.personal = games.into_iter().flatten().map(|g| g.path).chain([path.clone()]).filter_map(|d| personal::inspect_game(p, &d)).max();
-            }
+            Some(Evidence::Setup { .. }) => (i.personal, i.user_data) = (None, false),
+            // Juego por juego: si no, los primeros agotan lo que se llega a mirar.
+            Some(Evidence::LostLibrary { .. }) => i.personal = p.fs.list_dir(&winpath::join(&i.location(), "common")).iter().filter_map(|g| personal::inspect(p, &g.path)).max().max(i.personal),
             _ => {}
         }
     }
@@ -228,8 +228,8 @@ struct Finder<'a> {
     memories: Vec<Memory>,
     /// Fabricantes conocidos: su carpeta (`Adobe`) no es la de un programa.
     vendors: HashSet<String>,
-    /// Las carpetas de juegos: lo que haya del usuario dentro se mira como en un juego.
-    played: Vec<Target>,
+    /// Qué se ha abierto, y cuándo.
+    used: usage::UsageIndex,
 }
 
 impl<'a> Finder<'a> {
@@ -653,7 +653,6 @@ impl Finder<'_> {
             .flat_map(|(h, b)| p.reg.subkeys(*h, b).into_iter().map(move |s| (*h, b.to_string(), s)))
             .filter(|(_, _, s)| !scan::SKIP_SOFTWARE.contains(&s.to_lowercase().as_str()))
             .collect();
-        let used = usage::build(p);
 
         for home in homes.values() {
             // Ahí se ejecutan instaladores y cosas de paso.
@@ -684,7 +683,7 @@ impl Finder<'_> {
             let known = memories.iter().find(|m| m.name.is_some()).unwrap_or(&memories[0]);
             let exe = known.exe.clone();
             let name = home.name.clone().unwrap_or_else(|| names[0].1.clone());
-            let last_used = used.last_used_in(&memories.iter().map(|m| m.exe.clone()).collect::<Vec<_>>());
+            let last_used = self.used.last_used_in(&memories.iter().map(|m| m.exe.clone()).collect::<Vec<_>>());
 
             let exact = |n: &str| names.iter().any(|(k, _)| k.product_match(n) == NameMatch::Exact);
             let vendor = |n: &str| names.iter().any(|(k, _)| k.vendor_match(n));
@@ -790,9 +789,12 @@ impl Finder<'_> {
 
 // ================================================================== Juegos e instaladores
 
-const STORE: &str = "Steam";
+const STEAM: &str = "Steam";
+const EPIC: &str = "Epic Games";
 /// Carpetas de `common` que son de Steam y de ningún juego.
 const NOT_GAMES: [&str; 2] = ["Steamworks Shared", "Steam Controller Configs"];
+/// Lo que se ha abierto hace menos que esto se está usando.
+const RECENT_DAYS: i64 = 30;
 
 /// Lo que impide señalar una carpeta de juegos entera.
 struct Busy {
@@ -802,25 +804,17 @@ struct Busy {
 }
 
 impl Busy {
-    /// `None` si no se sabe todo lo que hay instalado.
-    fn new(p: &Platform) -> Option<Self> {
-        let all = inventory::everything(p).ok()?;
-        Some(Self {
+    fn new(p: &Platform, all: &[Program]) -> Self {
+        Self {
             running: p.sys.processes().into_iter().filter_map(|x| x.exe).map(|e| winpath::norm(&e)).collect(),
             dirs: all.iter().flat_map(|o| scan::needed_dirs(p, o).into_iter().map(|d| (winpath::norm(&d), o.name.clone()))).collect(),
             keys: all.iter().map(|o| (NameKeys::new(o.search_name(), o.publisher.as_deref()), o.name.clone())).collect(),
-        })
+        }
     }
 
     fn open(&self, dir: &str) -> bool {
         let n = winpath::norm(dir);
         self.running.iter().any(|r| winpath::within_norm(r, &n))
-    }
-
-    /// ¿Hay algo abierto o instalado dentro?
-    fn holds(&self, p: &Platform, dir: &str) -> bool {
-        let n = winpath::norm(dir);
-        self.open(dir) || self.dirs.iter().any(|(d, _)| winpath::within_norm(d, &n)) || safety::contains_other_program(p, dir, &self.keys, &self.dirs).is_some()
     }
 }
 
@@ -848,39 +842,68 @@ fn places(p: &Platform, root: &str) -> Vec<String> {
 }
 
 impl Finder<'_> {
-    fn games(&mut self) {
-        let p = self.p;
-        let steam = steam::find(p);
+    /// `all`: todo lo que hay instalado.
+    fn games(&mut self, all: &[Program]) {
+        let busy = Busy::new(self.p, all);
+        let steam = steam::find(self.p);
         // Sin todas las bibliotecas delante no se puede decir que un juego no está, ni que una no es
         // ninguna de ellas: la que falta puede haber cambiado de letra.
-        if steam.as_ref().is_some_and(|s| !s.whole) || (steam.is_none() && steam::away(p)) {
-            return;
-        }
-        let busy = Busy::new(p);
-        let no_game = || vec![Evidence::NoGame { store: STORE.into() }];
-        for lib in steam.iter().flat_map(|s| &s.libraries) {
-            for e in full_folders(p, &lib.common()) {
-                let Some((s, busy)) = steam.as_ref().zip(busy.as_ref()) else { break };
-                if s.has_folder(&e.name) || NOT_GAMES.iter().any(|n| n.eq_ignore_ascii_case(&e.name)) || busy.holds(p, &e.path) {
-                    continue;
-                }
-                let mut evidence = no_game();
-                let touched = p.fs.last_touched(&e.path).map(|t| (Utc::now() - DateTime::<Utc>::from(t)).num_days());
-                evidence.extend(touched.filter(|d| *d > 0).map(|days| Evidence::Untouched { days }));
-                let target = Target::Path { path: e.path, is_dir: true };
-                self.played.push(target.clone());
-                self.add(LeftoverKind::Folder, target, Confidence::Medium, &e.name, evidence);
+        if steam.as_ref().map_or_else(|| !steam::away(self.p), |s| s.whole) {
+            if let Some(s) = &steam {
+                self.steam_games(s, &busy);
             }
-            for e in full_folders(p, &winpath::join(&lib.apps(), r"workshop\content")) {
-                let Some((s, busy)) = steam.as_ref().zip(busy.as_ref()) else { break };
-                if e.name.bytes().all(|b| b.is_ascii_digit()) && !s.has_game(&e.name) && !busy.holds(p, &e.path) {
-                    let owner = format!("Steam Workshop · {}", e.name);
-                    self.add(LeftoverKind::Folder, Target::Path { path: e.path, is_dir: true }, Confidence::Medium, &owner, no_game());
-                }
-            }
-        }
-        if let Some(busy) = busy {
             self.lost_libraries(steam.as_ref(), &busy);
+        }
+        self.epic_games(&busy);
+    }
+
+    /// ¿Hay algo abierto, instalado o usado hace poco dentro?
+    fn in_use(&self, busy: &Busy, dir: &str) -> bool {
+        let n = winpath::norm(dir);
+        let recent = || self.used.last_used_in(&[dir.to_string()]).is_some_and(|t| (Utc::now() - t).num_days() < RECENT_DAYS);
+        busy.open(dir) || busy.dirs.iter().any(|(d, _)| winpath::within_norm(d, &n)) || safety::contains_other_program(self.p, dir, &busy.keys, &busy.dirs).is_some() || recent()
+    }
+
+    /// La carpeta de un juego que `store` no tiene apuntado.
+    fn no_game(&mut self, dir: FsEntry, owner: &str, store: &str) {
+        let touched = self.p.fs.last_touched(&dir.path).map(|t| (Utc::now() - DateTime::<Utc>::from(t)).num_days());
+        let untouched = touched.filter(|d| *d > 0).map(|days| Evidence::Untouched { days });
+        let evidence = [Evidence::NoGame { store: store.into() }].into_iter().chain(untouched).collect();
+        self.add(LeftoverKind::Folder, Target::Path { path: dir.path, is_dir: true }, Confidence::Medium, owner, evidence);
+    }
+
+    fn steam_games(&mut self, steam: &steam::Steam, busy: &Busy) {
+        for lib in &steam.libraries {
+            for e in full_folders(self.p, &lib.common()) {
+                let theirs = steam.has_folder(&e.name) || NOT_GAMES.iter().any(|n| n.eq_ignore_ascii_case(&e.name));
+                if !theirs && !self.in_use(busy, &e.path) {
+                    let name = e.name.clone();
+                    self.no_game(e, &name, STEAM);
+                }
+            }
+            for e in full_folders(self.p, &winpath::join(&lib.apps(), r"workshop\content")) {
+                if e.name.bytes().all(|b| b.is_ascii_digit()) && !steam.has_game(&e.name) && !self.in_use(busy, &e.path) {
+                    let owner = format!("Steam Workshop · {}", e.name);
+                    self.no_game(e, &owner, STEAM);
+                }
+            }
+        }
+    }
+
+    /// Juegos de Epic que el lanzador no tiene apuntados: de un Windows de antes, o a medio quitar.
+    fn epic_games(&mut self, busy: &Busy) {
+        let p = self.p;
+        let Some(noted) = epic::noted(p) else { return };
+        let ours = [&p.dirs.program_files, &p.dirs.program_files_x86].map(|d| winpath::join(d, EPIC));
+        let beside = noted.iter().filter_map(|d| winpath::parent(d));
+        let drives = p.sys.drives().into_iter().flat_map(|d| places(p, &d.root));
+        for e in ours.into_iter().chain(beside).chain(drives).flat_map(|d| p.fs.list_dir(&d)).filter(|e| e.is_dir && !e.is_link) {
+            // En la raíz de un disco no se podría quitar.
+            let theirs = noted.iter().any(|d| winpath::is_within(d, &e.path) || winpath::is_within(&e.path, d));
+            if winpath::depth(&e.path) >= 2 && !theirs && epic::placed(p, &e.path) && !self.in_use(busy, &e.path) {
+                let name = e.name.clone();
+                self.no_game(e, &name, EPIC);
+            }
         }
     }
 
@@ -900,17 +923,15 @@ impl Finder<'_> {
             let Some(apps) = steamapps(p, &dir) else { continue };
             // En la raíz de un disco no se podría quitar.
             let at = real(&apps);
-            if winpath::depth(&apps) < 2 || known.iter().any(|k| winpath::within_norm(k, &at)) || busy.open(&dir) || busy.holds(p, &apps) {
+            if winpath::depth(&apps) < 2 || known.iter().any(|k| winpath::within_norm(k, &at)) || busy.open(&dir) || self.in_use(busy, &apps) {
                 continue;
             }
-            let target = Target::Path { path: apps, is_dir: true };
-            self.played.push(target.clone());
-            self.add(LeftoverKind::Folder, target, Confidence::Medium, &format!("Steam · {dir}"), vec![Evidence::LostLibrary { store: STORE.into() }]);
+            self.add(LeftoverKind::Folder, Target::Path { path: apps, is_dir: true }, Confidence::Medium, &format!("Steam · {dir}"), vec![Evidence::LostLibrary { store: STEAM.into() }]);
         }
     }
 
     fn setups(&mut self, installed: &[Program]) {
-        for s in setups::find(self.p, installed) {
+        for s in setups::find(self.p, installed, &self.used) {
             self.add(LeftoverKind::File, Target::Path { path: s.path, is_dir: false }, Confidence::Medium, &s.owner, s.evidence);
         }
     }

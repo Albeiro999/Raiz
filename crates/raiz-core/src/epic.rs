@@ -132,25 +132,53 @@ impl Note {
     }
 }
 
-/// Las carpetas donde apunta sus juegos el lanzador.
-fn notes(p: &Platform) -> Vec<Note> {
+/// Dónde apunta sus juegos el lanzador, y cómo acaban los nombres de sus apuntes.
+fn places(p: &Platform) -> Vec<(String, &'static str)> {
     let said = ["Epic Games", r"WOW6432Node\Epic Games"].iter().filter_map(|k| p.reg.string(Hive::LocalMachine, &format!(r"SOFTWARE\{k}\EpicGamesLauncher"), "AppDataPath"));
     let mut places: Vec<(String, &str)> = said.map(|d| (winpath::join(&p.expand_path(&d), "Manifests"), "item")).collect();
     for (dir, ext) in [(r"Epic\EpicGamesLauncher\Data\Manifests", "item"), (r"Epic\EpicOnlineServicesShared\InstallHelper\InstalledItems", "egi")] {
         places.push((winpath::join(&p.dirs.program_data, dir), ext));
     }
-    let mut out: Vec<Note> = Vec::new();
-    for (dir, ext) in places {
-        for e in p.fs.list_dir(&dir) {
-            if e.is_dir || e.is_link || winpath::extension(&e.name).as_deref() != Some(ext) || out.iter().any(|n| winpath::eq(&n.file, &e.path)) {
-                continue;
+    places.dedup_by(|a, b| winpath::eq(&a.0, &b.0));
+    places
+}
+
+/// Los apuntes de una carpeta. `None` si no se puede mirar.
+fn files(p: &Platform, dir: &str, ext: &str) -> Option<Vec<String>> {
+    match p.fs.try_list_dir(dir) {
+        Ok(list) => Some(list.into_iter().filter(|e| !e.is_dir && !e.is_link && winpath::extension(&e.name).as_deref() == Some(ext)).map(|e| e.path).collect()),
+        Err(_) => p.fs.missing(dir).then(Vec::new),
+    }
+}
+
+/// `None` si no se entiende. Los hay vacíos: Epic los deja a veces.
+fn read(p: &Platform, file: &str, ext: &str) -> Option<Note> {
+    let v = serde_json::from_str(&tasks::decode_text(&p.fs.read_file(file, MAX_NOTE)?)).ok()?;
+    if ext == "item" { Some(Note::item(&v)) } else { Note::record(&v) }?.checked(file)
+}
+
+fn notes(p: &Platform) -> Vec<Note> {
+    places(p).into_iter().flat_map(|(dir, ext)| files(p, &dir, ext).unwrap_or_default().into_iter().filter_map(move |f| read(p, &f, ext))).collect()
+}
+
+/// Las carpetas que el lanzador tiene apuntadas, también las de lo que está instalando. `None` si un apunte
+/// no se entiende: puede ser el de cualquiera.
+pub(crate) fn noted(p: &Platform) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    for (dir, ext) in places(p) {
+        for d in [winpath::join(&dir, "Pending"), dir] {
+            for f in files(p, &d, ext)? {
+                out.push(read(p, &f, ext)?.dir);
             }
-            // Hay apuntes vacíos: Epic los deja a veces.
-            let Some(v) = p.fs.read_file(&e.path, MAX_NOTE).and_then(|b| serde_json::from_str::<Value>(&tasks::decode_text(&b)).ok()) else { continue };
-            out.extend(if ext == "item" { Some(Note::item(&v)) } else { Note::record(&v) }.and_then(|n| n.checked(&e.path)));
         }
     }
-    out
+    Some(out)
+}
+
+/// ¿Es la carpeta de un juego que puso Epic?
+pub(crate) fn placed(p: &Platform, dir: &str) -> bool {
+    let store = winpath::join(dir, STORE);
+    p.fs.stat(&store).is_some_and(|e| e.is_dir && !e.is_link) && p.fs.list_dir(&store).iter().any(|e| !e.is_dir && matches!(winpath::extension(&e.name).as_deref(), Some("manifest" | "mancpn")))
 }
 
 /// Los juegos que Epic no apunta en Windows. `known`: los que Windows ya sabe que están; si uno sale en

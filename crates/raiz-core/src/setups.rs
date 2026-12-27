@@ -9,9 +9,11 @@ use crate::cmdline::NSIS_SCAN_BYTES;
 use crate::model::{Evidence, Program};
 use crate::names::{NameKeys, NameMatch};
 use crate::platform::{FsEntry, Platform};
+use crate::usage::UsageIndex;
 use crate::winpath;
 
-/// Uno más reciente puede estar a punto de usarse.
+/// Uno más reciente puede estar a punto de usarse. Y si se ha abierto después, no es un instalador
+/// olvidado: hay programas que no se instalan y van empaquetados igual.
 const MIN_DAYS: i64 = 30;
 const HEAD: usize = 64 << 10;
 const OLE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
@@ -25,7 +27,7 @@ pub(crate) struct Setup {
     pub evidence: Vec<Evidence>,
 }
 
-pub(crate) fn find(p: &Platform, installed: &[Program]) -> Vec<Setup> {
+pub(crate) fn find(p: &Platform, installed: &[Program], used: &UsageIndex) -> Vec<Setup> {
     if p.dirs.downloads.is_empty() {
         return Vec::new();
     }
@@ -37,8 +39,9 @@ pub(crate) fn find(p: &Platform, installed: &[Program]) -> Vec<Setup> {
             continue;
         }
         let Some(changed) = e.created.max(e.modified) else { continue };
-        let days = (Utc::now() - DateTime::<Utc>::from(changed)).num_days();
-        if days <= MIN_DAYS {
+        let ago = |t: DateTime<Utc>| (Utc::now() - t).num_days();
+        let days = ago(changed.into());
+        if days <= MIN_DAYS || used.last_used_in(std::slice::from_ref(&e.path)).is_some_and(|t| ago(t) <= MIN_DAYS) {
             continue;
         }
         let Some(made_with) = made_with(p, &e) else { continue };
@@ -184,7 +187,7 @@ mod tests {
     fn what(name: &str, data: Vec<u8>) -> Option<String> {
         let fs = MemFs::new();
         fs.add_file_bytes(&format!(r"{DOWNLOADS}\{name}"), data, days_ago(31));
-        find(&plat(fs, NullSystem::default()), &[]).pop().map(|s| match &s.evidence[0] {
+        find(&plat(fs, NullSystem::default()), &[], &UsageIndex::default()).pop().map(|s| match &s.evidence[0] {
             Evidence::Setup { made_with } => made_with.clone(),
             other => panic!("{other:?}"),
         })
@@ -227,11 +230,16 @@ mod tests {
         fs.add_file_bytes(&at("abierto.exe"), inno(), days_ago(90)).add_file_bytes(&at(r"carpeta\dentro.exe"), inno(), days_ago(90));
         fs.add_file_bytes(&at("nube.exe"), inno(), days_ago(90)).add_remote(&at("nube.exe"), 10, days_ago(90));
         fs.add_file_bytes(&at("enlace.exe"), inno(), days_ago(90)).add_link(&at("enlace.exe"), days_ago(90));
+        fs.add_file_bytes(&at("portatil.exe"), inno(), days_ago(90)).add_file_bytes(&at("usado.exe"), inno(), days_ago(90));
         let sys = NullSystem { running: vec![at("abierto.exe")], ..Default::default() };
-        let got: Vec<String> = find(&plat(fs, sys), &[]).into_iter().map(|s| s.path).collect();
-        assert_eq!(got, [at("viejo.exe")]);
+        // Uno que se abre a menudo no es un instalador olvidado. Otro se abrió el día que se instaló.
+        let entries = [("portatil.exe", 3), ("usado.exe", 89)].map(|(n, d)| (winpath::norm(&at(n)), days_ago(d).into())).to_vec();
+        let used = UsageIndex { entries, tracking: true, ..Default::default() };
+        let mut got: Vec<String> = find(&plat(fs, sys), &[], &used).into_iter().map(|s| s.path).collect();
+        got.sort();
+        assert_eq!(got, [at("usado.exe"), at("viejo.exe")]);
         // Sin Descargas no hay nada que mirar.
-        assert!(find(&plat(MemFs::new(), NullSystem::default()), &[]).is_empty());
+        assert!(find(&plat(MemFs::new(), NullSystem::default()), &[], &used).is_empty());
     }
 
     struct Named(NullSystem, Option<&'static str>);
@@ -296,7 +304,7 @@ mod tests {
             fs.add_file_bytes(&format!(r"{DOWNLOADS}\nebula-4.exe"), inno(), days_ago(40));
             let mut p = plat(fs, NullSystem::default());
             p.sys = Arc::new(Named(NullSystem::default(), product));
-            find(&p, installed).pop().map(|s| (s.owner, s.evidence)).unwrap()
+            find(&p, installed, &UsageIndex::default()).pop().map(|s| (s.owner, s.evidence)).unwrap()
         };
         let have = [program("Nebula Editor", false)];
         let (owner, evidence) = found(Some("Nebula Editor  "), &have);
