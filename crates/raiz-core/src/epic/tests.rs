@@ -302,7 +302,8 @@ fn no_pasa_por_enlaces() {
     pc.fs.remove_dir_all(&format!(r"{DIR}\Data")).unwrap();
     pc.file(r"C:\Fotos\pak.bin", 7000);
     pc.fs.add_link_to(&format!(r"{DIR}\Data"), r"C:\Fotos", pc.now);
-    pc.file(&format!(r"{DIR}\Data\pak.bin"), 7000).file(&format!(r"{DIR}\Data\mio.bin"), 5);
+    pc.file(&format!(r"{DIR}\Data\pak.bin"), 7000);
+    pc.file(r"C:\Fotos\mio.bin", 5);
     let stays = pc.stays();
     assert_eq!(pc.quit().unwrap(), DONE);
     assert!(pc.has(&format!(r"{DIR}\Data\pak.bin")) && pc.has(r"C:\Fotos\pak.bin"));
