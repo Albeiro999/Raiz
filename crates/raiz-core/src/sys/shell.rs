@@ -1137,6 +1137,34 @@ mod tests {
         }
     }
 
+    /// Vacía de verdad la papelera de D:, así que hay que pedirla. Lo hacen las pruebas de GitHub, en un equipo de usar y tirar.
+    #[test]
+    #[ignore = "vacía la papelera de D:"]
+    fn vaciar_la_de_un_disco_no_toca_las_demas() {
+        use windows_sys::Win32::UI::Shell::{FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW};
+        const SIZE: u64 = 3 << 20;
+        let throw = |dir: &std::path::Path| {
+            let file = dir.join("raiz-para-la-papelera.bin");
+            std::fs::write(&file, vec![7u8; SIZE as usize]).unwrap();
+            // Es una lista de rutas: acaba en dos ceros.
+            let from = [to_wide(file.to_str().unwrap()), vec![0]].concat();
+            let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT;
+            let mut op = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: from.as_ptr(), fFlags: flags as u16, ..Default::default() };
+            // SAFETY: la lista acaba en dos ceros y vive hasta el final; sin ventanas ni preguntas.
+            assert_eq!(unsafe { SHFileOperationW(&mut op) }, 0);
+            assert!(!file.exists());
+        };
+        let bins = || [r"C:\", r"D:\"].map(|d| recycle_bin(Some(d)).unwrap());
+        let before = bins();
+        throw(&std::env::temp_dir());
+        throw(std::path::Path::new(r"D:\"));
+        let full = bins();
+        assert!(before.iter().zip(&full).all(|(b, f)| f.items == b.items + 1 && f.bytes >= b.bytes + SIZE), "{before:?} {full:?}");
+        empty_recycle_bin(Some(r"D:\")).unwrap();
+        let after = bins();
+        assert!(after[0].items == full[0].items && after[0].bytes == full[0].bytes && after[1].items == 0 && after[1].bytes == 0, "{full:?} {after:?}");
+    }
+
     #[test]
     fn vaciar_una_papelera_vacia_no_es_error() {
         let vacia = || Some(RecycleBin { items: 0, bytes: 0 });

@@ -74,12 +74,13 @@ Las cifras: ocupado y libre los da Windows y son exactos. Lo demás se mide carp
 
 Quien abre Raíz con el disco lleno no quiere una lista de programas: quiere 100 GB. Se dice cuánto, con los botones o arrastrando la hierba, y Raíz marca lo justo. El terreno enseña **cómo quedará**, y la columna, qué se va. Es otra forma de ver la página «Disco», no otra página.
 
-- **Raíz solo marca** temporales, cachés, lo que guardaba por si acaso y programas olvidados (180 días o más sin abrirse según Windows, con su desinstalador, sin arrancar solos y cerrados). Lo demás se ofrece sin marcar: papelera, sobras seguras, sobras dudosas de 50 MB o más, instaladores y los programas que sí se usan. Lo que Raíz no sabe quitar no se ofrece, y al señalarlo se dice por qué.
+- **Raíz solo marca** temporales, cachés, lo que guardaba por si acaso y programas olvidados (180 días o más sin abrirse según Windows, con su desinstalador, sin arrancar solos y cerrados). Lo demás se ofrece sin marcar: la papelera de ese disco, sobras seguras, sobras dudosas de 50 MB o más, instaladores y los programas que sí se usan. Lo que Raíz no sabe quitar no se ofrece (piezas compartidas, el que tiene otros dentro, el que no trae un desinstalador que funcione, el que guarda algo del usuario), y al señalarlo se dice por qué.
 - **Lo del usuario no se ofrece**: ni los documentos de Temp, ni un `%TEMP%` puesto a mano, ni una sobra con algo suyo dentro, ni la carpeta de datos de un programa donde haya algo suyo.
 - **El orden** para llegar a lo que se pide: lo que se vuelve a hacer solo, lo guardado y los programas olvidados, primero los que más ocupan por lo que llevan sin abrirse. Después se desmarca lo que ya sobra, empezando por lo que más se echaría en falta.
-- **Las cifras**: lo que se queda guardado por si acaso no se gana ahora; en el terreno pasa a su capa y se dice aparte. Lo que está dentro de otra cosa que también se va cuenta una vez.
+- **Las cifras**: el disco se parte en trozos según qué está dentro de qué, y cada trozo cuenta una vez, con lo primero que se lo lleve. Así, lo marcado suma justo lo prometido, y el terreno pierde ese mismo peso. Lo que se queda guardado por si acaso no se gana ahora: pasa a su capa y se dice aparte. Un programa que solo merece la pena por su caché no se marca si la caché ya se va.
 - **Lo que toca el usuario manda**: desde que marca algo a mano, Raíz no elige más hasta que se pulse otro botón, y si la cuenta se rehace, lo suyo sigue marcado.
 - **Hacerlo**: primero lo que quita Raíz y después los programas, con la misma pantalla de varios a la vez. Nada de esto borra por otro camino: son las mismas limpiezas, el mismo «quitar sobras» y los mismos desinstaladores, con sus comprobaciones.
+- **Lo que cambia entre la cuenta y el botón**: se vacía solo lo guardado que se dijo, no lo que entre después. El programa que se acaba de abrir se queda. Y espera si Limpieza está trabajando, para no contar lo que se está yendo.
 - `raiz-cli room` dice lo mismo sin quitar nada, con la orden que haría cada cosa.
 
 ## 3. Juegos de Epic (`epic.rs`)

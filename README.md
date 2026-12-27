@@ -138,7 +138,7 @@ raiz-cli scan Firefox                      enseña sus restos, sin quitar nada
 raiz-cli uninstall Firefox --dry-run       lo que haría
 raiz-cli uninstall 7-Zip --silent --yes    desinstala sin preguntar
 raiz-cli orphans                           sobras de programas que ya no están
-raiz-cli clean                             archivos temporales
+raiz-cli clean                             archivos temporales; con --caches, también las cachés
 raiz-cli startup                           lo que arranca con Windows
 raiz-cli quarantine list                   lo guardado por si acaso
 raiz-cli history                           todo lo que quitó

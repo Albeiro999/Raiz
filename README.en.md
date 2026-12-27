@@ -138,7 +138,7 @@ raiz-cli scan Firefox                      show its leftovers, remove nothing
 raiz-cli uninstall Firefox --dry-run       what it would do
 raiz-cli uninstall 7-Zip --silent --yes    uninstall without asking
 raiz-cli orphans                           leftovers from programs that are gone
-raiz-cli clean                             temporary files
+raiz-cli clean                             temporary files; with --caches, caches too
 raiz-cli startup                           what starts with Windows
 raiz-cli quarantine list                   what is kept just in case
 raiz-cli history                           everything it removed
