@@ -114,7 +114,7 @@ fn brief(list: &[Stone], deep: usize) -> Vec<Stone> {
 /// Las carpetas de una cosa y lo que ocupa cada una.
 fn places(s: &Stone) -> Vec<(String, u64)> {
     let all = if s.path.is_empty() { s.inside.as_slice() } else { std::slice::from_ref(s) };
-    all.iter().filter(|x| !x.path.is_empty()).map(|x| (winpath::norm(&x.path), x.bytes)).collect()
+    all.iter().map(|x| (winpath::norm(&x.path), x.bytes)).collect()
 }
 
 /// Apunta en cada cosa lo que ocupa más que antes, si llega a `enough`.
@@ -208,6 +208,26 @@ mod tests {
         g
     }
 
+    /// Medio giga; en los discos grandes, una milésima.
+    #[test]
+    fn desde_cuanto_se_cuenta() {
+        assert_eq!((enough(100 * GB), enough(4000 * GB)), (500 << 20, 4 * GB));
+    }
+
+    /// Mientras se mide se enseña lo último, sin lo que solo dice un reloj adelantado y sin más detalle del que
+    /// se compara.
+    #[test]
+    fn mientras_se_mide_lo_ultimo() {
+        let p = p();
+        let at = |ago: i64, gb| remember(&p, &mut ground(vec![(Layer::Other, vec![thing(What::Folder, r"C:\x", gb, vec![thing(What::Folder, r"C:\x\y", gb, vec![folder(r"C:\x\y\z", gb)])])])]), Utc::now() - Duration::days(ago));
+        at(5, 10);
+        at(2, 20);
+        at(-3, 30);
+        let (when, g) = last(&p, &ground(Vec::new()).drive).unwrap();
+        let x = &g.strata[0].stones[0];
+        assert_eq!(((Utc::now() - when).num_days(), x.bytes, x.inside[0].bytes, x.inside[0].inside.len()), (2, 20 * GB, 20 * GB, 0));
+    }
+
     /// Con qué día se compara cada vez.
     #[test]
     fn se_compara_con_hace_una_semana() {
@@ -233,8 +253,8 @@ mod tests {
         let g = after(
             vec![
                 (Layer::Yours, vec![place(Place::Videos, "Videos", 60), place(Place::Downloads, "Downloads", 20)]),
-                (Layer::Programs, vec![program("reg:Uno 1.2", "Uno 1.2", r"C:\Program Files\Uno 1.2", 3), program("reg:Dos", "Dos", r"C:\Program Files\Dos", 5)]),
-                (Layer::Data, vec![program("reg:Uno 1.2", "Uno 1.2", r"C:\Users\Ana\AppData\Local\Uno", 1)]),
+                (Layer::Programs, vec![program("reg:Uno 1.2", "Uno 1.2", r"C:\Program Files\Uno 1.2", 3), program("reg:Dos", "Dos", r"C:\Program Files\Dos", 5), program("reg:Cuatro", "Cuatro", r"C:\Cuatro", 10), program("reg:Cinco 1", "Cinco", r"C:\Cinco", 10)]),
+                (Layer::Data, vec![program("reg:Uno 1.2", "Uno 1.2", r"C:\Users\Ana\AppData\Local\Uno", 1), program("reg:Cuatro", "Cuatro", r"C:\ProgramData\Cuatro", 5), program("reg:Cinco 1", "Cinco", r"C:\ProgramData\Cinco", 5)]),
                 (Layer::Windows, vec![thing(What::Windows(Part::System), r"C:\Windows", 40, Vec::new())]),
             ],
             vec![
@@ -243,15 +263,16 @@ mod tests {
                 // «Uno» se ha actualizado: otro id, otro nombre y otra carpeta. «Tres» es nuevo.
                 (Layer::Programs, vec![program("reg:Uno 1.3", "Uno 1.3", r"C:\Program Files\Uno 1.3", 4), program("reg:Dos", "Dos", r"C:\Program Files\Dos", 5)]),
                 (Layer::Games, vec![program("reg:Tres", "Tres", r"C:\Juegos\Tres", 24)]),
-                (Layer::Data, vec![program("reg:Uno 1.3", "Uno 1.3", r"C:\Users\Ana\AppData\Local\Uno", 8)]),
+                // De «Cuatro» y de «Cinco», que también es otra versión, solo queda lo que guardan.
+                (Layer::Data, vec![program("reg:Uno 1.3", "Uno 1.3", r"C:\Users\Ana\AppData\Local\Uno", 8), program("reg:Cuatro", "Cuatro", r"C:\ProgramData\Cuatro", 8), program("reg:Cinco 2", "Cinco", r"C:\ProgramData\Cinco", 9)]),
                 (Layer::Windows, vec![thing(What::Windows(Part::System), r"C:\Windows", 45, Vec::new()), thing(What::Windows(Part::Hibernation), r"C:\hiberfil.sys", 12, Vec::new())]),
             ],
         );
         let by = |l: Layer| grown(&g.strata.iter().find(|s| s.layer == l).unwrap().stones);
         assert_eq!((by(Layer::Yours), by(Layer::Programs), by(Layer::Games)), (vec![("Cine", 9)], vec![("Uno 1.3", 1)], vec![("Tres", 24)]));
-        assert_eq!((by(Layer::Data), by(Layer::Windows)), (vec![("Uno 1.3", 7)], vec![("Windows", 5), ("hiberfil.sys", 12)]));
-        // 129 GB ocupados entonces.
-        assert_eq!(g.past.unwrap().free, 371 * GB);
+        assert_eq!((by(Layer::Data), by(Layer::Windows)), (vec![("Uno 1.3", 7), ("Cuatro", 3), ("Cinco", 4)], vec![("Windows", 5), ("hiberfil.sys", 12)]));
+        // 159 GB ocupados entonces.
+        assert_eq!(g.past.unwrap().free, 341 * GB);
     }
 
     /// Ante la duda, no ha crecido.
@@ -259,13 +280,14 @@ mod tests {
     fn lo_que_solo_cambia_de_nombre_o_de_dueno_no_ha_crecido() {
         let two = |what: What, name: &str| Stone { name: name.into(), path: String::new(), ..thing(what, "", 7, vec![folder(r"C:\Users\Ana\AppData\Roaming\Voz", 4), folder(r"C:\ProgramData\Voz", 3)]) };
         let before = vec![(Layer::Data, vec![two(What::Program("reg:Voz".into()), "Voz"), folder(r"C:\ProgramData\Solo", 6)]), (Layer::Other, vec![folder(r"C:\Fotos", 40), folder(r"C:\Vieja", 9)])];
-        // «Voz» ya no está y ha dejado sus dos carpetas; «Solo» ahora se sabe de quién es; «Fotos» se llama de otra manera.
+        // «Voz» ya no está y ha dejado sus dos carpetas; «Solo» ahora se sabe de quién es; «Fotos» se llama de otra
+        // manera, y eso solo vale por una de las dos que ocupan lo mismo.
         let now = vec![
             (Layer::Data, vec![folder(r"C:\Users\Ana\AppData\Roaming\Voz", 4), folder(r"c:\programdata\voz", 5), program("reg:Solo", "Solo", r"C:\ProgramData\Solo", 6)]),
-            (Layer::Other, vec![folder(r"C:\Fotos viejas", 40), folder(r"C:\Nueva", 20)]),
+            (Layer::Other, vec![folder(r"C:\Fotos viejas", 40), folder(r"C:\Nueva", 20), folder(r"C:\Igual", 40)]),
         ];
         let g = after(before.clone(), now);
-        assert_eq!((grown(&g.strata[0].stones), grown(&g.strata[1].stones)), (vec![("voz", 2)], vec![("Nueva", 20)]));
+        assert_eq!((grown(&g.strata[0].stones), grown(&g.strata[1].stones)), (vec![("voz", 2)], vec![("Nueva", 20), ("Igual", 40)]));
         // Y al revés: dos carpetas que ahora son de un programa.
         let g = after(vec![(Layer::Data, vec![folder(r"C:\Users\Ana\AppData\Roaming\Voz", 4), folder(r"C:\ProgramData\Voz", 3)])], before);
         assert_eq!((grown(&g.strata[0].stones), grown(&g.strata[1].stones)), (vec![("Solo", 6)], vec![("Fotos", 40), ("Vieja", 9)]));
@@ -292,19 +314,20 @@ mod tests {
     /// Solo se compara lo que se puede comparar.
     #[test]
     fn otro_disco_otra_cuenta_u_otro_reloj() {
-        let sys = |serial: Option<u32>| NullSystem { serials: serial.map(|s| ("C:".to_string(), s)).into_iter().collect(), ..Default::default() };
+        let sys = |serial: Option<u32>| NullSystem { serials: serial.into_iter().flat_map(|s| ["C:", "D:"].map(|d| (d.to_string(), s))).collect(), ..Default::default() };
         let with = |p: &Platform, serial, home: &str| {
             let mut p = Platform { sys: std::sync::Arc::new(sys(serial)), ..p.clone() };
             p.dirs.user_profile = home.into();
             p
         };
         let base = p();
-        let look = |p: &Platform, n: i64, total: u64| {
-            let mut g = ground(vec![(Layer::Other, vec![folder(r"C:\x", 10)])]);
-            g.drive.total = total * GB;
+        let look_at = |p: &Platform, root: &str, n: i64, total: u64| {
+            let mut g = ground(vec![(Layer::Other, vec![folder(&format!("{root}x"), 10)])]);
+            (g.drive.root, g.drive.total) = (root.into(), total * GB);
             remember(p, &mut g, day(n));
             g.past.map(|x| (x.when - day(0)).num_days())
         };
+        let look = |p: &Platform, n, total| look_at(p, r"C:\", n, total);
         let (ana, luis) = (r"C:\Users\Ana", r"C:\Users\Luis");
         let a = with(&base, Some(7), ana);
         assert_eq!((look(&a, 0, 500), look(&a, 2, 500)), (None, Some(0)));
@@ -313,12 +336,22 @@ mod tests {
         assert_eq!((look(&with(&base, Some(8), ana), 3, 500), look(&with(&base, Some(7), luis), 3, 500)), (None, None));
         // Lo de los demás sigue ahí.
         assert_eq!((look(&with(&base, Some(8), ana), 5, 500), look(&with(&base, Some(7), luis), 5, 500), look(&a, 5, 900)), (Some(3), Some(3), Some(0)));
+        // El mismo con otra letra: sus carpetas se llaman de otra manera.
+        assert_eq!((look_at(&a, r"D:\", 5, 900), look_at(&a, r"D:\", 6, 900)), (None, Some(5)));
         // Sin número de serie, el que mide lo mismo.
         let none = with(&base, None, ana);
         assert_eq!((look(&none, 5, 500), look(&none, 7, 500), look(&none, 7, 501)), (None, Some(5), None));
         // Un reloj que iba un año adelantado.
         look(&a, 370, 900);
         assert_eq!((look(&a, 14, 900), look(&a, 15, 900)), (Some(5), Some(5)));
+        assert!(read(&a).unwrap().1.iter().all(|d| d.when <= day(15)));
+        // Lo de hace más de un año ya no dice nada.
+        let later = |n| {
+            let p = with(&super::tests::p(), Some(7), ana);
+            look(&p, 0, 500);
+            look(&p, n, 500)
+        };
+        assert_eq!((later(399), later(400)), (Some(0), None));
     }
 
     #[test]
@@ -338,7 +371,9 @@ mod tests {
         let mut g = ground(Vec::new());
         remember(&shut, &mut g, day(3));
         assert!(g.past.is_none() && shut.fs.read_file(path, 1 << 20).is_none(), "se escribió encima");
-        for bad in [&b"{"[..], b"[]", br#"{"rules":0,"days":[]}"#, b""] {
+        // Medido con otras reglas, tampoco se compara.
+        let other = serde_json::to_vec(&Memory { rules: RULES + 1, days: read(&p).unwrap().1 }).unwrap();
+        for bad in [&b"{"[..], b"[]", br#"{"rules":0,"days":[]}"#, b"", &other] {
             p.fs.write_file(path, bad).unwrap();
             assert!(!look(3) && look(5), "{}", String::from_utf8_lossy(bad));
         }

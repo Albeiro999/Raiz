@@ -215,6 +215,7 @@ fn los_que_tienen_varios_nombres() {
     }
     name(r"D:\copia.iso", r"D:\Fotos\copia.iso");
     name(r"D:\zeta.iso", r"D:\Fotos\zeta.iso");
+    name(r"D:\Fotos\otra", r"D:\Fotos\otra vez");
     for _ in 0..20 {
         let c = pc.ground(0);
         assert_eq!((layer(&c, Layer::Other), layer(&c, Layer::Data)), (vec![("Proyectos", 8)], vec![]));
@@ -225,7 +226,8 @@ fn los_que_tienen_varios_nombres() {
         assert_eq!((git.bytes, git.stones[0].bytes), (70 * MB + 2000, 70 * MB + 2000));
         let d = pc.ground(1);
         assert_eq!(layer(&d, Layer::Other), [("copia.iso", 5), ("Fotos", 4)]);
-        assert_eq!(d.strata.iter().find(|s| s.layer == Layer::Other).unwrap().bytes, 9 * GB);
+        let other = d.strata.iter().find(|s| s.layer == Layer::Other).unwrap();
+        assert_eq!((other.bytes, other.stones[1].inside.iter().map(|s| s.name.as_str()).collect::<Vec<_>>()), (9 * GB, vec!["zeta.iso", "otra"]));
     }
     assert_eq!(pc.fs.dir_size(r"C:\Program Files\Git"), 70 * MB + 2000);
     // Una copia sí ocupa otra vez.
