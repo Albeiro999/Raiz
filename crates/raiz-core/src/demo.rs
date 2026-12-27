@@ -1579,6 +1579,10 @@ impl System for DemoSystem {
             .collect()
     }
 
+    fn volume_serial(&self, drive: &str) -> Option<u32> {
+        ["C:", "D:"].iter().position(|d| d.eq_ignore_ascii_case(drive)).map(|n| n as u32 + 1)
+    }
+
     fn restore_points_size(&self, drive: &str) -> Option<u64> {
         winpath::eq(drive, &self.dirs.system_drive).then_some(files::RESTORE_POINTS)
     }

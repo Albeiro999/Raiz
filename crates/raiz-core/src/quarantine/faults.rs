@@ -523,12 +523,15 @@ fn check_restores(w: &World, before: &Snapshot, what: &str, bad: &mut Vec<String
     }
 }
 
+/// Cómo falla: solo una operación o un corte de luz, y en ese caso qué discos vuelven atrás.
+const WAYS: [(bool, [bool; 2]); 4] = [(false, [false, false]), (true, [false, false]), (true, [true, false]), (true, [false, true])];
+
 /// Ejecuta `run` fallando en cada operación N, de las dos maneras y con y sin poder mover. En los cortes,
 /// además, con cada disco vuelto atrás o no.
 fn every_n(prepare: impl Fn(&World), run: impl Fn(&World), check: impl Fn(&World, &Snapshot, &str, &mut Vec<String>)) {
     let mut bad = Vec::new();
     for no_rename in [false, true] {
-        for (cut, back) in [(false, [false, false]), (true, [false, false]), (true, [true, false]), (true, [false, true])] {
+        for (cut, back) in WAYS {
             for n in 1.. {
                 let w = world(no_rename);
                 let before = snapshot(&w);
@@ -809,22 +812,38 @@ fn devolver_con_el_disco_lleno_no_deja_un_fallo_para_siempre() {
     }
 }
 
-/// Unas partidas en la carpeta de Foo y otra en su clave. Da la carpeta y las dos cosas.
+/// Lo que se instaló en el disco de los juegos.
+const GAME: &str = r"D:\Juegos\Acme\Foo";
+
+/// Unas partidas en la carpeta de Foo, otras en la del otro disco y otra en su clave. Da la carpeta y las tres cosas.
 fn games(w: &World) -> (String, Vec<Leftover>) {
     let foo = winpath::join(&w.p.dirs.app_data, "Foo");
     play(w, &foo, "doscientas horas");
-    let mut items: Vec<Leftover> = w.items.iter().filter(|i| i.location() == foo || i.location() == r"HKCU\Software\Foo").cloned().collect();
+    let mut items: Vec<Leftover> = w.items.iter().filter(|i| [&foo, GAME, r"HKCU\Software\Foo"].contains(&&*i.location())).cloned().collect();
     items.iter_mut().for_each(|i| i.personal = Some(Personal::SavedGames));
-    assert_eq!(items.len(), 2);
+    assert_eq!(items.len(), 3);
     (foo, items)
 }
 
-/// Se juega y se guarda: archivo nuevo con el nombre de siempre.
+/// Se juega y se guarda: archivos nuevos con el nombre de siempre.
 fn play(w: &World, foo: &str, state: &str) {
-    let save = format!(r"{foo}\saves\uno.sav");
-    let _ = w.fs.remove_file(&save);
-    w.fs.add_file_bytes(&save, state.as_bytes().to_vec(), SystemTime::UNIX_EPOCH);
+    for save in [format!(r"{foo}\saves\uno.sav"), format!(r"{GAME}\saves\uno.sav")] {
+        let _ = w.fs.remove_file(&save);
+        w.fs.add_file_bytes(&save, state.as_bytes().to_vec(), SystemTime::UNIX_EPOCH);
+    }
     w.reg.put(Hive::CurrentUser, r"Software\Foo\Juego", RegValue::sz("SaveGame0_h1867918426", state));
+}
+
+/// Se lo lleva todo.
+fn wipe(fs: &MemFs, reg: &MemRegistry, foo: &str) {
+    let _ = fs.remove_dir_all(foo);
+    let _ = fs.remove_dir_all(GAME);
+    let _ = reg.delete_key_tree(Hive::CurrentUser, r"Software\Foo");
+}
+
+/// En ningún disco queda nada de ninguna red. Una carpeta vacía, si justo entonces se fue la luz, no ocupa.
+fn no_nets(w: &World) -> bool {
+    w.fs.list_dir(r"C:\ProgramData\Raiz\red").is_empty() && w.fs.dir_size(r"D:\$Raiz") <= 1
 }
 
 /// Dos redes de lo mismo, y entre una y otra se ha seguido jugando: vuelve la última partida aunque al
@@ -842,16 +861,15 @@ fn de_dos_redes_vuelve_la_ultima() {
                 w.fs.rename(&net.dir, &format!(r"C:\ProgramData\Raiz\red\20260101-10101{i}-000-7")).unwrap();
             }
             let before = snapshot(&w);
-            w.fs.remove_dir_all(&foo).unwrap();
-            w.reg.delete_key_tree(Hive::CurrentUser, r"Software\Foo").unwrap();
+            wipe(&w.fs, &w.reg, &foo);
             arm(&w, n, cut);
             crate::rescue::recover(&w.p);
             let hit = w.f.count.load(Ordering::SeqCst) >= n;
             reboot(&w);
-            assert!(crate::rescue::recover(&w.p).is_empty(), "queda una red: operación {n}, sin mover: {no_rename}, corte: {cut}");
+            assert!(crate::rescue::recover(&w.p).is_empty() && no_nets(&w), "queda una red: operación {n}, sin mover: {no_rename}, corte: {cut}");
             // De lo que no es del usuario no se responde: si falla él solo, no se insiste.
             let mut wrong = diff(&before, &snapshot(&w));
-            wrong.retain(|d| d.contains("uno.sav") || d.contains("juego") || d.starts_with("sobra"));
+            wrong.retain(|d| d.contains("uno.sav") || d.contains(r"software\foo\juego") || d.starts_with("sobra"));
             assert_eq!(wrong, Vec::<String>::new(), "operación {n}, sin mover: {no_rename}, corte: {cut}");
             if !hit {
                 break;
@@ -882,13 +900,11 @@ fn de_dos_redes_recientes_vuelve_la_ultima() {
                 w.fs.remove_file(&format!(r"{foo}\saves\uno.sav")).unwrap();
                 let (fs, reg) = (w.fs.clone(), w.reg.clone());
                 *w.f.meanwhile.lock().unwrap() = Some(Box::new(move || {
-                    let _ = fs.remove_dir_all(&foo);
-                    let _ = reg.delete_key_tree(Hive::CurrentUser, r"Software\Foo");
+                    wipe(&fs, &reg, &foo);
                 }));
             } else {
                 w.f.more.store(30, Ordering::SeqCst);
-                w.fs.remove_dir_all(&foo).unwrap();
-                w.reg.delete_key_tree(Hive::CurrentUser, r"Software\Foo").unwrap();
+                wipe(&w.fs, &w.reg, &foo);
             }
             arm(&w, n, false);
             let late = Engine::new(w.p.clone()).recover().expect("son de hace un momento");
@@ -906,9 +922,9 @@ fn de_dos_redes_recientes_vuelve_la_ultima() {
             }
             let mut wrong = diff(&before, &snapshot(&w));
             // Con tantos fallos seguidos, hasta el trozo de una copia a medias se resiste.
-            wrong.retain(|d| d.contains(".sav") || d.contains("juego") || (d.starts_with("sobra") && !d.ends_with(COPYING)));
+            wrong.retain(|d| d.contains(".sav") || d.contains(r"software\foo\juego") || (d.starts_with("sobra") && !d.ends_with(COPYING)));
             assert_eq!(wrong, Vec::<String>::new(), "operación {n}, borrando: {thief}");
-            assert!(w.fs.list_dir(r"C:\ProgramData\Raiz\red").is_empty(), "queda una red: operación {n}, borrando: {thief}");
+            assert!(no_nets(&w), "queda una red: operación {n}, borrando: {thief}");
             if done {
                 assert!(n > 3, "{n}");
                 break;
@@ -917,38 +933,45 @@ fn de_dos_redes_recientes_vuelve_la_ultima() {
     }
 }
 
-/// La red de `rescue`: falle lo que falle y se vaya la luz cuando se vaya, lo del usuario acaba en su sitio.
+/// La red de `rescue`: falle lo que falle y se vaya la luz cuando se vaya, lo del usuario acaba en su sitio
+/// y de la red no queda nada en ningún disco.
 #[test]
 fn la_red_aguanta_cualquier_corte() {
-    let mut tried = 0;
-    for (no_rename, cut) in [(false, false), (false, true), (true, false), (true, true)] {
-        for n in 1.. {
-            let w = world(no_rename);
-            let (foo, items) = games(&w);
-            let before = snapshot(&w);
-            arm(&w, n, cut);
-            // Sin red no se abre el desinstalador. Con ella, se lo lleva todo: antes de que se deje de
-            // esperar y después.
-            if let Ok(net) = crate::rescue::cast(&w.p, "", &items, &[], false) {
-                let net = net.expect("hay partidas");
-                for last in [false, true] {
-                    let _ = w.fs.remove_dir_all(&foo);
-                    let _ = w.reg.delete_key_tree(Hive::CurrentUser, r"Software\Foo");
-                    net.pull(&w.p, last, &[]);
+    let (mut tried, mut bad) = (0, Vec::new());
+    for no_rename in [false, true] {
+        for (cut, back) in WAYS {
+            for n in 1.. {
+                let w = world(no_rename);
+                let (foo, items) = games(&w);
+                let before = snapshot(&w);
+                *w.f.back.lock().unwrap() = back;
+                arm(&w, n, cut);
+                // Sin red no se abre el desinstalador. Con ella, se lo lleva todo: antes de que se deje de
+                // esperar y después.
+                if let Ok(net) = crate::rescue::cast(&w.p, "", &items, &[], false) {
+                    let net = net.expect("hay partidas");
+                    for last in [false, true] {
+                        wipe(&w.fs, &w.reg, &foo);
+                        net.pull(&w.p, last, &[]);
+                    }
                 }
+                let hit = w.f.count.load(Ordering::SeqCst) >= n;
+                reboot(&w);
+                for net in crate::rescue::recover(&w.p) {
+                    net.pull(&w.p, true, &[]);
+                }
+                let what = format!("N={n} corte={cut} atrás={back:?} sin mover={no_rename}");
+                let d = diff(&before, &snapshot(&w));
+                if !d.is_empty() || !no_nets(&w) {
+                    bad.push(format!("{what}: {d:?} · {:?} {:?}", w.fs.list_dir(r"C:\ProgramData\Raiz\red"), w.fs.list_dir(r"D:\$Raiz")));
+                }
+                if !hit {
+                    break;
+                }
+                tried += 1;
             }
-            let hit = w.f.count.load(Ordering::SeqCst) >= n;
-            reboot(&w);
-            for net in crate::rescue::recover(&w.p) {
-                net.pull(&w.p, true, &[]);
-            }
-            assert_eq!(diff(&before, &snapshot(&w)), Vec::<String>::new(), "operación {n}, sin mover: {no_rename}, corte: {cut}");
-            assert!(w.fs.list_dir(r"C:\ProgramData\Raiz\red").is_empty(), "queda una red: operación {n}, corte: {cut}");
-            if !hit {
-                break;
-            }
-            tried += 1;
         }
     }
-    assert!(tried > 60, "{tried}");
+    none(&bad);
+    assert!(tried > 200, "{tried}");
 }

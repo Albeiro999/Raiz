@@ -3,8 +3,8 @@
 //! Sin ventanas, hay desinstaladores que se llevan también las notas, las partidas o los ajustes: el
 //! de Notepad++ borra hasta las notas sin guardar. Con las aplicaciones de la Store lo hace el propio
 //! Windows, que borra su carpeta entera. Antes de empezar, cada archivo de esas carpetas
-//! recibe un segundo nombre en la de Raíz (un enlace duro: ni se copia ni ocupa) y se apunta lo que
-//! hay en el registro. Al acabar, si falta algo del usuario vuelve a su sitio y la red se quita.
+//! recibe un segundo nombre en la de Raíz de su disco (un enlace duro: ni se copia ni ocupa) y se apunta
+//! lo que hay en el registro. Al acabar, si falta algo del usuario vuelve a su sitio y la red se quita.
 //!
 //! Si se deja de esperar con él trabajando, lo que falte vuelve en el momento y la red sigue puesta
 //! hasta que acabe. Queda anotada en el disco antes de empezar: si se va la luz a la mitad, lo que
@@ -27,7 +27,7 @@ const FOLDER: &str = "red";
 const SHEET: &str = "red.json";
 /// Con más archivos solo se guarda lo que es del usuario, sin lo que lo acompaña.
 const MAX_FILES: usize = 20_000;
-/// En otra unidad no hay enlaces: se copia, hasta aquí.
+/// Donde no hay enlaces (exFAT, la red) se copia al disco de Windows, hasta aquí.
 const MAX_COPY: u64 = 2 << 30;
 /// Windows tarda un momento en soltar una carpeta recién borrada.
 const PAUSE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 300 });
@@ -48,6 +48,9 @@ struct Sheet {
     /// aplicación de la Store que se vuelva a instalar no puede abrir lo que le devolvió Raíz.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     rules: BTreeMap<String, String>,
+    /// La parte de la red que está en cada uno de los demás discos.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    homes: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -66,6 +69,9 @@ struct File {
     /// Es una copia: al volver toma los permisos de su sitio.
     #[serde(default)]
     copied: bool,
+    /// Está en su propio disco, que no es el de Windows.
+    #[serde(default)]
+    there: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -163,15 +169,42 @@ impl Net {
         &self.sheet.program
     }
 
+    /// Prepara la red en los demás discos en los que hay algo suyo.
+    fn spread(&mut self, p: &Platform, found: &[(Target, Vec<(FsEntry, bool)>)]) -> io::Result<()> {
+        let own = quarantine::drive(&self.dir);
+        let used: HashSet<String> = found.iter().flat_map(|(_, files)| files).map(|(e, _)| quarantine::drive(&e.path)).filter(|d| *d != own).collect();
+        if used.is_empty() {
+            return Ok(());
+        }
+        let name = winpath::file_name(&self.dir);
+        self.sheet.homes = quarantine::other_drives(p).iter().filter(|d| used.contains(*d)).map(|d| quarantine::home_dir(d, &name)).collect();
+        // Primero se apunta dónde: si se va la luz, no se queda nada perdido en otro disco.
+        self.note(p)?;
+        self.sheet.homes.retain(|h| quarantine::make_home(p, h).is_ok());
+        Ok(())
+    }
+
+    fn home(&self, path: &str) -> Option<&String> {
+        let d = quarantine::drive(path);
+        self.sheet.homes.iter().find(|h| quarantine::drive(h) == d)
+    }
+
+    /// Dónde está en la red.
+    fn place(&self, f: &File) -> String {
+        winpath::join(self.home(&f.path).filter(|_| f.there).unwrap_or(&self.dir), &f.stored)
+    }
+
     fn fill(&mut self, p: &Platform, found: Vec<(Target, Vec<(FsEntry, bool)>)>) -> io::Result<()> {
+        self.spread(p, &found)?;
         let (mut count, mut room, mut seen) = (0usize, MAX_COPY, HashSet::new());
         for (target, files) in found {
             let mut folder = Folder { target, files: Vec::new() };
             for (e, yours) in files {
                 count += 1;
                 let stored = count.to_string();
+                let there = self.home(&e.path).is_some_and(|h| p.fs.link_file(&e.path, &winpath::join(h, &stored)).is_ok());
                 let to = winpath::join(&self.dir, &stored);
-                let copied = p.fs.link_file(&e.path, &to).is_err();
+                let copied = !there && p.fs.link_file(&e.path, &to).is_err();
                 if copied {
                     let copy = if e.size > room { Err(io::ErrorKind::FileTooLarge.into()) } else { p.fs.copy_file(&e.path, &to) };
                     match copy {
@@ -189,7 +222,7 @@ impl Net {
                     }
                     dir = winpath::parent(&d);
                 }
-                folder.files.push(File { stored, path: e.path, yours, copied });
+                folder.files.push(File { stored, path: e.path, yours, copied, there });
             }
             self.sheet.folders.push(folder);
         }
@@ -197,9 +230,11 @@ impl Net {
         self.note(p)
     }
 
+    /// Espera a que quede a salvo: lo que venga después puede ser en otro disco, que lleva su cuenta aparte.
     fn note(&self, p: &Platform) -> io::Result<()> {
         let data = serde_json::to_vec(&self.sheet).map_err(io::Error::other)?;
-        p.fs.write_atomic(&winpath::join(&self.dir, SHEET), &data)
+        p.fs.write_atomic(&winpath::join(&self.dir, SHEET), &data)?;
+        quarantine::settle(p, &self.dir)
     }
 
     /// Devuelve a su sitio lo que falte. Con `last` el desinstalador ya ha acabado y la red se quita.
@@ -215,7 +250,13 @@ impl Net {
         let mut back = Vec::new();
         let mut all = true;
         for folder in &self.sheet.folders {
-            let mut gone: Vec<&File> = folder.files.iter().filter(|f| p.fs.missing(&f.path)).collect();
+            let (mut gone, mut unsure) = folder.look(p);
+            while unsure && pauses > 0 {
+                pauses -= 1;
+                std::thread::sleep(PAUSE);
+                (gone, unsure) = folder.look(p);
+            }
+            all &= !unsure;
             if !gone.iter().any(|f| f.yours) {
                 continue;
             }
@@ -247,17 +288,22 @@ impl Net {
                 back.push(k.target.clone());
             }
         }
-        // Si algo no ha podido volver, se intenta otra vez al abrir Raíz.
-        if all && last {
+        // Si algo no ha podido volver, se intenta otra vez al abrir Raíz. Lo que ha vuelto en otro disco tiene
+        // que estar a salvo allí antes de tirar el apunte.
+        let done = all && last && (back.is_empty() || self.sheet.homes.iter().all(|h| quarantine::settle(p, h).is_ok()));
+        if done {
             self.remove(p);
         }
-        (back, all && last)
+        (back, done)
     }
 
     fn put_back(&self, p: &Platform, f: &File, last: bool) -> bool {
-        let from = winpath::join(&self.dir, &f.stored);
+        let from = self.place(f);
         if !p.fs.exists(&from) {
-            return true;
+            return p.fs.missing(&from);
+        }
+        if f.there && self.home(&f.path).is_some_and(|h| quarantine::check_home(p, h).is_err()) {
+            return false;
         }
         let Some(parent) = winpath::parent(&f.path) else { return false };
         if self.make_dir(p, &parent).is_err() {
@@ -297,7 +343,7 @@ impl Net {
         self.sheet.keys.retain(|k| !held(k));
         let mut gone = Vec::new();
         for folder in &mut self.sheet.folders {
-            gone.extend(folder.files.extract_if(.., |f| taken(f)).map(|f| f.stored));
+            gone.extend(folder.files.extract_if(.., |f| taken(f)));
         }
         self.sheet.folders.retain(|d| d.files.iter().any(|f| f.yours));
         if self.sheet.folders.is_empty() && self.sheet.keys.is_empty() {
@@ -307,16 +353,37 @@ impl Net {
         if !gone.is_empty() || self.sheet.keys.len() != keys {
             let _ = self.note(p);
         }
-        for stored in gone {
-            let _ = p.fs.remove_file(&winpath::join(&self.dir, &stored));
+        for f in gone {
+            let _ = p.fs.remove_file(&self.place(&f));
         }
         false
     }
 
-    /// Quita la red sin devolver nada. El apunte, lo primero: sin él ya no se devuelve.
+    /// Quita la red sin devolver nada. El apunte, lo primero: sin él ya no se devuelve. Si hay parte en otro
+    /// disco, el apunte sigue hasta que se quite, y dice solo dónde está.
     pub(crate) fn remove(&self, p: &Platform) {
+        if !self.sheet.homes.is_empty() {
+            let rest = Net { dir: self.dir.clone(), sheet: Sheet { homes: self.sheet.homes.clone(), ..Default::default() } };
+            let _ = rest.note(p);
+            let mut all = true;
+            for home in &self.sheet.homes {
+                all &= p.fs.missing(home) || quarantine::empty_home(p, home).is_ok();
+                quarantine::tidy(p, home);
+            }
+            if !all {
+                return;
+            }
+        }
         let _ = p.fs.remove_file(&winpath::join(&self.dir, SHEET));
         let _ = p.fs.remove_dir_all(&self.dir);
+    }
+}
+
+impl Folder {
+    /// Los archivos que faltan, y si de alguno no se sabe: Windows lo está borrando o su disco no está puesto.
+    fn look(&self, p: &Platform) -> (Vec<&File>, bool) {
+        let (gone, unsure): (Vec<&File>, Vec<&File>) = self.files.iter().filter(|f| !p.fs.exists(&f.path)).partition(|f| p.fs.missing(&f.path));
+        (gone, !unsure.is_empty())
     }
 }
 
@@ -433,11 +500,12 @@ mod tests {
     }
 
     impl Pc {
-        /// Raíz en este equipo, con lo que hace el desinstalador.
+        /// Raíz en este equipo, que tiene dos discos, con lo que hace el desinstalador.
         fn raiz(&self, job: impl Fn(&MemFs, &MemRegistry) + Send + Sync + 'static) -> Engine {
             let dirs = KnownDirs::standard("Ana");
             let (fs, reg) = (self.fs.clone(), self.reg.clone());
-            let sys = Arc::new(NullSystem { job: Job(Some(Arc::new(move || job(&fs, &reg)))), ..Default::default() });
+            let drives = [r"C:\", r"D:\"].map(|root| Drive { root: root.into(), ..Default::default() }).to_vec();
+            let sys = Arc::new(NullSystem { job: Job(Some(Arc::new(move || job(&fs, &reg)))), drives, ..Default::default() });
             *self.sys.lock().unwrap() = sys.clone();
             Engine::new(Platform { reg: self.reg.clone(), fs: self.fs.clone(), sys, env: Arc::new(dirs.env_map()), dirs, demo: false })
         }
@@ -490,6 +558,56 @@ mod tests {
         let it = r.items.iter().find(|i| i.location() == DATA).unwrap();
         assert_eq!((it.personal, it.selected, &it.evidence[0]), (Some(Personal::Documents), false, &Evidence::PutBack));
         assert_eq!(nets(&e), 0, "la red se quita");
+    }
+
+    /// En el disco de los juegos la red se pone en él: ni se copia al de Windows ni importa lo que ocupe.
+    #[test]
+    fn cada_disco_tiene_su_red() {
+        const BIG: &str = r"D:\Notepad++\backup\new 2@2026-12-26_101010";
+        const BOX: &str = r"D:\$Raiz";
+        let pc = pc();
+        pc.reg.set_value(Hive::LocalMachine, KEY, &RegValue::sz("InstallLocation", r"D:\Notepad++")).unwrap();
+        pc.fs.add_file(r"D:\Notepad++\notepad++.exe", 1, SystemTime::now());
+        pc.fs.add_file(BIG, 9 << 30, SystemTime::now());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let look = seen.clone();
+        let e = pc.raiz(move |fs, _| {
+            let store = |dir: &str| fs.list_dir(dir).iter().flat_map(|net| fs.list_dir(&net.path)).map(|f| (f.name, f.size > 1 << 30)).collect::<Vec<_>>();
+            look.lock().unwrap().extend([store(r"C:\ProgramData\Raiz\red"), store(BOX)]);
+            fs.remove_dir_all(r"D:\Notepad++").unwrap();
+            fs.remove_dir_all(DATA).unwrap();
+        });
+        quit(&e, true);
+        assert_eq!(pc.fs.stat(BIG).map(|f| f.size), Some(9 << 30));
+        assert!(pc.text(NOTE).is_some() && !pc.fs.exists(r"D:\Notepad++\notepad++.exe"));
+        let seen = seen.lock().unwrap();
+        assert!(seen[0].iter().all(|(_, big)| !big) && seen[1].iter().map(|(_, big)| *big).collect::<Vec<_>>() == [true], "{seen:?}");
+        assert!(nets(&e) == 0 && !pc.fs.exists(BOX) && *pc.fs.hidden.lock().unwrap() == [BOX]);
+    }
+
+    /// Se desenchufa ese disco con el desinstalador a medias, y se vuelve a enchufar otro día.
+    #[test]
+    fn la_red_espera_a_que_vuelva_su_disco() {
+        const SAVE: &str = r"D:\Notepad++\backup\otra@2026-12-26_101010";
+        let pc = pc();
+        pc.reg.set_value(Hive::LocalMachine, KEY, &RegValue::sz("InstallLocation", r"D:\Notepad++")).unwrap();
+        pc.fs.add_file(r"D:\Notepad++\notepad++.exe", 1, SystemTime::now());
+        pc.fs.add_file_bytes(SAVE, b"otra lista".to_vec(), SystemTime::now());
+        let e = pc.raiz(|_, _| {});
+        leave(&pc, &e);
+        pc.fs.remove_dir_all(r"D:\Notepad++").unwrap();
+        pc.fs.remove_dir_all(DATA).unwrap();
+        pc.ages();
+        let letter = |from, to| pc.fs.change_letter(from, to);
+        letter("D:", "X:");
+        *pc.fs.unknown.lock().unwrap() = vec![r"D:\".into()];
+        for _ in 0..2 {
+            assert!(recover(&e.p).len() == 1 && pc.text(NOTE).is_some(), "lo de los demás discos no espera");
+        }
+        letter("X:", "D:");
+        pc.fs.unknown.lock().unwrap().clear();
+        assert!(recover(&e.p).is_empty());
+        assert_eq!((pc.text(SAVE).as_deref(), nets(&e), pc.fs.exists(r"D:\$Raiz")), (Some("otra lista"), 0, false));
     }
 
     /// Con sus ventanas, el desinstalador pregunta: manda lo que se le conteste.
@@ -799,13 +917,13 @@ mod tests {
         assert_eq!((it.personal, it.size), (Some(Personal::Documents), 0), "aquí no ocupa");
     }
 
-    /// Si no se pueden poner a salvo, el desinstalador ni se abre.
+    /// Si no se pueden poner a salvo (en un disco de red no hay enlaces), el desinstalador ni se abre.
     #[test]
     fn sin_red_no_se_empieza() {
         let pc = pc();
         let mut e = pc.raiz(|_, _| panic!("se ha abierto"));
-        e.p.dirs.app_data = r"D:\Datos".into();
-        pc.fs.add_file(r"D:\Datos\Notepad++\backup\new 2@2026-12-26_111111", MAX_COPY + 1, SystemTime::now());
+        e.p.dirs.app_data = r"Z:\Datos".into();
+        pc.fs.add_file(r"Z:\Datos\Notepad++\backup\new 2@2026-12-26_111111", MAX_COPY + 1, SystemTime::now());
         let prog = e.programs().into_iter().find(|p| p.name.starts_with("Notepad++")).unwrap();
         let why = e.run_uninstaller(&prog, true, false, &AtomicBool::new(false)).unwrap_err();
         assert_eq!(why.downcast_ref::<Unsafe>().map(|u| (u.kind, u.store)), Some((Personal::Documents, false)));
@@ -895,8 +1013,8 @@ mod tests {
         let pc = pc();
         let prog = store_app(&pc);
         let mut e = pc.raiz(|_, _| panic!("se ha quitado"));
-        e.p.dirs.local_app_data = r"D:\Local".into();
-        pc.fs.add_file(r"D:\Local\Packages\Notas_8wekyb3d8bbwe\LocalState\ext4.vhdx", MAX_COPY + 1, SystemTime::now());
+        e.p.dirs.local_app_data = r"Z:\Local".into();
+        pc.fs.add_file(r"Z:\Local\Packages\Notas_8wekyb3d8bbwe\LocalState\ext4.vhdx", MAX_COPY + 1, SystemTime::now());
         let why = e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).unwrap_err();
         assert_eq!(why.downcast_ref::<Unsafe>().map(|u| (u.kind, u.store)), Some((Personal::Documents, true)));
         assert!(crate::text::reason(crate::text::Lang::En, &why.to_string()).starts_with("Windows would delete"));

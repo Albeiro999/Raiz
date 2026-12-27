@@ -207,6 +207,34 @@ begin
     Log('No se pudo borrar del todo: ' + Dir);
 end;
 
+function GetDriveType(Root: String): Cardinal; external 'GetDriveTypeW@kernel32.dll stdcall';
+
+// Lo que Raíz quitó de otro disco se guarda en él, en una carpeta oculta con el nombre de su entrada. Solo se
+// borra lo de este equipo: un disco puede haber estado antes en otro.
+procedure DeleteOnOtherDisks(const Kept: String);
+var
+  Entry: TFindRec;
+  Disk: Integer;
+  Root: String;
+begin
+  for Disk := Ord('A') to Ord('Z') do
+  begin
+    Root := Chr(Disk) + ':\$Raiz';
+    // 3: disco fijo. A un lector vacío no se le pregunta nada.
+    if (GetDriveType(Chr(Disk) + ':\') <> 3) or not DirExists(Root) or not FindFirst(Kept + '\*', Entry) then
+      Continue;
+    try
+      repeat
+        if (Entry.Name <> '.') and (Entry.Name <> '..') then
+          DeleteData(Root + '\' + Entry.Name);
+      until not FindNext(Entry);
+    finally
+      FindClose(Entry);
+    end;
+    RemoveDir(Root);
+  end;
+end;
+
 // Solo los archivos que escribe Raíz: en esas carpetas manda cada usuario, y esto corre como administrador.
 procedure DeleteSettings(const Roaming, Local: String);
 begin
@@ -264,5 +292,9 @@ begin
   if Keep and not UninstallSilent then
     Keep := SuppressibleMsgBox(CustomMessage('KeptQuestion'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES;
   if not Keep then
+  begin
+    DeleteOnOtherDisks(Store + '\quarantine');
+    DeleteOnOtherDisks(Store + '\red');
     DeleteData(Store);
+  end;
 end;

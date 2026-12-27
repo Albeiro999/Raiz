@@ -313,6 +313,20 @@ fn un_acceso_a_otra_cosa_no_es_suyo_por_la_carpeta_de_trabajo() {
 }
 
 /// Coincidir solo con la primera palabra no es prueba, tampoco dentro de la carpeta del fabricante.
+/// Si se abría con Windows desde la carpeta Inicio, se va su acceso directo y la carpeta se queda.
+#[test]
+fn la_carpeta_inicio_no_es_de_nadie() {
+    let menu = r"C:\Users\Ana\AppData\Roaming\Microsoft\Windows\Start Menu\Programs";
+    let pc = Pc::new();
+    pc.programa("Juego", &[("DisplayName", "Juego"), ("InstallLocation", r"C:\Program Files\Juego")]).archivos(&[r"C:\Program Files\Juego\juego.exe"]);
+    for dir in ["Startup", "Juego"] {
+        pc.fs.add_file_bytes(&format!(r"{menu}\{dir}\Juego.lnk"), lnk::build(r"C:\Program Files\Juego\juego.exe", None, None, None), SystemTime::UNIX_EPOCH);
+    }
+    let r = pc.informe("Juego");
+    let there = |t: &str| r.items.iter().any(|i| i.location() == format!(r"{menu}\{t}"));
+    assert_eq!([r"Startup\Juego.lnk", "Startup", r"Juego\Juego.lnk", "Juego"].map(there), [true, false, true, true]);
+}
+
 #[test]
 fn la_primera_palabra_no_basta_para_marcar() {
     let pc = Pc::new();

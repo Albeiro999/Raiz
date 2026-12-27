@@ -391,7 +391,7 @@ fn stored_path(dir: &str, rel: &str) -> Result<String, String> {
 const DISK_STORE: &str = "$Raiz";
 
 /// `D:`, o nada si la ruta no es de una unidad.
-fn drive(path: &str) -> String {
+pub(crate) fn drive(path: &str) -> String {
     winpath::clean(path).get(..2).filter(|d| d.ends_with(':')).unwrap_or_default().to_uppercase()
 }
 
@@ -403,12 +403,12 @@ fn path_of(t: &Target) -> Option<&str> {
 }
 
 /// La carpeta de una entrada en otro disco: `D:\$Raiz\<id>`.
-fn home_dir(drive: &str, id: &str) -> String {
+pub(crate) fn home_dir(drive: &str, id: &str) -> String {
     format!(r"{drive}\{DISK_STORE}\{id}")
 }
 
 /// Los discos fijos, menos el de la cuarentena. Preguntar despierta a los que duermen: solo si hace falta.
-fn other_drives(p: &Platform) -> Vec<String> {
+pub(crate) fn other_drives(p: &Platform) -> Vec<String> {
     let own = drive(&p.dirs.quarantine);
     p.sys.drives().iter().map(|d| drive(&d.root)).filter(|d| *d != own).collect()
 }
@@ -419,7 +419,7 @@ fn is_own(p: &Platform, dir: &str) -> bool {
 }
 
 /// Lo que haya en la carpeta de una entrada solo se cree si la hizo Raíz. Que no esté no es un fallo.
-fn check_home(p: &Platform, home: &str) -> Result<(), String> {
+pub(crate) fn check_home(p: &Platform, home: &str) -> Result<(), String> {
     if p.fs.missing(home) || (is_own(p, home) && winpath::parent(home).is_some_and(|root| is_own(p, &root))) {
         return Ok(());
     }
@@ -428,7 +428,7 @@ fn check_home(p: &Platform, home: &str) -> Result<(), String> {
 
 /// Prepara la carpeta de una entrada en otro disco, solo para los administradores. Donde no se puede
 /// (exFAT no guarda de quién es cada cosa) falla y no deja nada.
-fn make_home(p: &Platform, home: &str) -> io::Result<()> {
+pub(crate) fn make_home(p: &Platform, home: &str) -> io::Result<()> {
     let make = |dir: &str| {
         p.fs.create_private_dir(dir)?;
         if is_own(p, dir) {
@@ -447,14 +447,14 @@ fn make_home(p: &Platform, home: &str) -> io::Result<()> {
 }
 
 /// Quita las carpetas de Raíz de un disco si se han quedado vacías.
-fn tidy(p: &Platform, home: &str) {
+pub(crate) fn tidy(p: &Platform, home: &str) {
     let _ = p.fs.remove_dir(home);
     let _ = winpath::parent(home).map(|root| p.fs.remove_dir(&root));
 }
 
 /// Espera a que el disco de `dir` tenga a salvo lo último que se le ha hecho. Cada disco lleva su
 /// cuenta: tras un corte de luz, uno puede volver unos segundos atrás y el otro no.
-fn settle(p: &Platform, dir: &str) -> io::Result<()> {
+pub(crate) fn settle(p: &Platform, dir: &str) -> io::Result<()> {
     let mark = winpath::join(dir, COPYING);
     p.fs.write_atomic(&mark, b".")?;
     let _ = p.fs.remove_file(&mark);
@@ -473,7 +473,7 @@ fn homes(p: &Platform, id: &str, m: Option<&Manifest>) -> Vec<String> {
 
 /// Vacía la carpeta de una entrada en otro disco. Falla si queda algo, aunque se vaya a borrar al
 /// reiniciar: ese disco puede no estar puesto entonces.
-fn empty_home(p: &Platform, home: &str) -> io::Result<()> {
+pub(crate) fn empty_home(p: &Platform, home: &str) -> io::Result<()> {
     let bin = Remover::new(p, home);
     for e in p.fs.try_list_dir(home)? {
         let _ = bin.tree(&e.path);

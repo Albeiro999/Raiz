@@ -225,7 +225,20 @@ $outside = Join-Path $temp "ajeno"
 New-Item -ItemType Directory -Force $outside, $quarantine | Out-Null
 Set-Content (Join-Path $outside "no-tocar.txt") "ajeno"
 New-Item -ItemType Junction -Path (Join-Path $store "enlace") -Target $outside | Out-Null
+# Lo que se guarda en otro disco también se va. Lo que no es de este equipo, no.
+$other = Get-Volume | Where-Object { $_.DriveType -eq "Fixed" -and $_.DriveLetter -and "$($_.DriveLetter):" -ne $env:SystemDrive } | Select-Object -First 1
+$box = if ($other) { "$($other.DriveLetter):\`$Raiz" }
+if ($box) {
+  New-Item -ItemType Directory -Force (Join-Path $quarantine "20260101-101112-aaaa"), "$box\20260101-101112-aaaa\3\Juego", "$box\20260101-101112-bbbb\1" | Out-Null
+  Set-Content "$box\20260101-101112-aaaa\3\Juego\datos.bin" "x"
+  (Get-Item $box -Force).Attributes = "Directory, Hidden, System"
+} else { Write-Host "      sin otro disco fijo: no se prueba" }
 Uninstall "desinstalar-del-todo"
+if ($box) {
+  Check (-not (Test-Path "$box\20260101-101112-aaaa")) "no queda lo guardado en $box"
+  Check (Test-Path "$box\20260101-101112-bbbb") "lo que guardó en ese disco otro equipo sigue"
+  Remove-Item $box -Recurse -Force
+}
 Check (-not (Test-Path $store)) "no queda $store"
 Check (Test-Path (Join-Path $outside "no-tocar.txt")) "lo que había tras un enlace sigue"
 Check-Gone $parentsBefore

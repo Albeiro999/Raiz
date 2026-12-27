@@ -552,6 +552,8 @@ fn carpetas_de_juegos_sin_dueno() {
     // Las piezas del juego no son partidas; una partida, sí.
     assert_eq!((i.size, i.personal), (1000, None));
     assert_eq!(found(&|pc| { pc.file(&format!(r"{old}\saves\uno.dat"), 40); })[0].personal, Some(Personal::SavedGames));
+    // Al quitar un juego cambia la fecha de la carpeta: eso no es haberlo usado.
+    assert_eq!(found(&|pc| { pc.fs.add_dir(&format!(r"{old}\datos"), days_ago(0)); }).len(), 1);
 
     type Change = Box<dyn Fn(&mut Pc)>;
     let cases: Vec<(&str, Change)> = vec![
@@ -561,6 +563,7 @@ fn carpetas_de_juegos_sin_dueno() {
         ("hay algo abierto", Box::new(|pc| pc.sys.running.push(r"D:\SteamLibrary\steamapps\common\Antiguo\juego.exe".into()))),
         ("se ha jugado hace poco", Box::new(|pc| used(pc, r"D:\SteamLibrary\steamapps\common\Antiguo\juego.exe", 29))),
         ("se ha escrito hace poco", Box::new(|pc| { pc.file(r"D:\SteamLibrary\steamapps\common\Antiguo\datos\mapas\nuevo.bin", 29); })),
+        ("se ha cambiado uno de los de siempre", Box::new(|pc| pc.fs.write_file(r"D:\SteamLibrary\steamapps\common\Antiguo\datos\nivel.bin", b"x").unwrap())),
         ("vive un programa dentro", Box::new(|pc| {
             install(pc, "Servidor", "Alguien");
             pc.sz(HKLM, &format!(r"{UNINSTALL}\Servidor"), "InstallLocation", r"D:\SteamLibrary\steamapps\common\Antiguo\server");

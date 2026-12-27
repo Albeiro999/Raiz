@@ -23,7 +23,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::Globalization::{CP_OEMCP, GetUserDefaultLocaleName, MultiByteToWideChar};
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT, FindClose, FindFirstFileW, GetShortPathNameW, GetVolumeInformationW,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FindClose, FindFirstFileW,
+    GetShortPathNameW, GetVolumeInformationW, SetFileAttributesW,
     MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW, WIN32_FIND_DATAW,
     CreateFileW, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_FLAG_BACKUP_SEMANTICS, FILE_FULL_DIR_INFO, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE,
     FILE_SHARE_READ, FILE_SHARE_WRITE, FileFullDirectoryInfo, FileIdBothDirectoryInfo, GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetDriveTypeW,
@@ -371,6 +372,12 @@ impl FileSystem for WinFs {
 
     fn create_private_dir(&self, path: &str) -> io::Result<()> {
         guard::create_private_dir(path)
+    }
+
+    fn hide(&self, path: &str) {
+        let w = to_wide(guard::exact(path));
+        // SAFETY: `w` termina en NUL.
+        unsafe { SetFileAttributesW(w.as_ptr(), FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) };
     }
 
     fn permissions(&self, path: &str) -> Option<String> {
@@ -1955,6 +1962,15 @@ mod tests {
         assert_eq!(WinFs.dir_size(&dir), 0);
         assert_eq!(WinFs.dir_size(&link), 0);
         assert!(WinFs.stat(&link).unwrap().is_link);
+    }
+
+    #[test]
+    fn oculta_una_carpeta() {
+        use std::os::windows::fs::MetadataExt;
+        let (_t, root) = temp();
+        WinFs.hide(&root);
+        assert_eq!(std::fs::metadata(&root).unwrap().file_attributes() & 0x16, FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_DIRECTORY);
+        assert!(WinFs.stat(&root).unwrap().is_dir);
     }
 
     #[test]

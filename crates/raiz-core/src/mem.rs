@@ -781,6 +781,9 @@ mod tests {
         let t = SystemTime::UNIX_EPOCH;
         fs.add_file(r"C:\A\B\c.txt", 10, t).add_file(r"C:\A\d.txt", 5, t);
         assert_eq!(fs.dir_size(r"C:\A"), 15);
+        // Lo que hay detrás de un enlace no se cuenta.
+        fs.add_link(r"C:\A\B\fuera", t).add_file(r"C:\A\B\fuera\x.txt", 99, t);
+        assert_eq!(fs.dir_size(r"C:\A"), 15);
         let names: Vec<_> = fs.list_dir(r"C:\A").into_iter().map(|e| e.name).collect();
         assert_eq!(names, vec!["B", "d.txt"]);
         fs.create_dir_all(r"C:\Q").unwrap();
