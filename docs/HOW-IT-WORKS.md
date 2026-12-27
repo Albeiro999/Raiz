@@ -94,7 +94,7 @@ Three things can't be undone: temporary files from **Clean-up**, the files Epic 
 
 What is yours isn't listed: neither documents, nor saved games, nor the folders that have them. Nor are the programs that need a look before they are removed: those with another one inside their folder, those without an uninstaller that works and those that keep something of yours in their own folder. Point at one in the drawing and it tells you why.
 
-The drawing and the figures show how the disk will look before anything is touched. What is inside something else, such as a program's cache, counts only once. What will be kept just in case doesn't count as gained, because it still takes up space until it is emptied: it is shown separately.
+The drawing and the figures show how the disk will look before anything is touched. What is inside something else, such as a program's cache, counts only once. What will be kept just in case doesn't count as gained, because it still takes up space until it is emptied: it is shown separately. The result can differ a little, because what an uninstaller leaves in its folder can only be seen once it has finished.
 
 Before starting, it asks you, listing everything it is going to do. First it cleans, and then it removes the programs one after another, just as when you pick them in the list. Of what was kept, it empties only what it told you: what gets kept along the way stays. And if you meanwhile open a program you hadn't opened for months, that one isn't touched.
 

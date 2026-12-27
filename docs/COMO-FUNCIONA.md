@@ -92,7 +92,7 @@ Hay tres cosas que no se pueden deshacer: los archivos temporales de **Limpieza*
 
 Lo tuyo no sale: ni documentos, ni partidas, ni las carpetas donde las hay. Tampoco los programas que hay que mirar antes de quitarlos: los que tienen otro dentro de su carpeta, los que no traen un desinstalador que funcione y los que guardan algo tuyo en su propia carpeta. Señala uno en el dibujo y te dice por qué.
 
-El dibujo y las cifras enseñan cómo quedará el disco antes de tocar nada. Lo que está dentro de otra cosa, como la caché de un programa, cuenta una sola vez. Lo que se va a guardar por si acaso no cuenta como ganado, porque sigue ocupando hasta que se vacía: se dice aparte.
+El dibujo y las cifras enseñan cómo quedará el disco antes de tocar nada. Lo que está dentro de otra cosa, como la caché de un programa, cuenta una sola vez. Lo que se va a guardar por si acaso no cuenta como ganado, porque sigue ocupando hasta que se vacía: se dice aparte. Al final puede variar un poco, porque lo que un desinstalador se deja en su carpeta solo se ve cuando acaba.
 
 Antes de empezar te pregunta, con todo lo que va a hacer. Primero limpia y después quita los programas, uno detrás de otro, igual que cuando los eliges en la lista. De lo guardado vacía solo lo que te dijo: lo que se guarde por el camino se queda. Y si entretanto abres un programa que llevabas meses sin abrir, ese no se toca.
 
