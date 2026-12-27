@@ -14,6 +14,7 @@ La 1.0 responde a «qué tengo, qué me sobra y qué dejé a medias». Pero quie
 | Juegos de Epic | Salen en la lista y se quitan sin abrir su lanzador |
 | La red para la Store | Antes de quitar una app de la Store, sus notas o partidas quedan a salvo |
 | Más limpieza | Sombreadores de Steam, copias de actualizaciones, cachés de más programas, instaladores olvidados y carpetas de juegos sin dueño |
+| Cada disco guarda lo suyo | Quitar un juego de 80 GB de `D:` ya no necesita 80 GB libres en `C:` |
 | Brotes nuevos | Qué programas han aparecido desde la última vez que abriste Raíz |
 
 No entra: vigilar instalaciones (1.2), borrar archivos personales desde Raíz, tocar piezas de Windows (se explica qué son y se abre la pantalla de Windows que toca), HoYoPlay, itch, Amazon y otros lanzadores sin una prueba clara de qué archivos son suyos.
@@ -117,15 +118,24 @@ Nuevas sobras (recuperables, **nunca marcadas de serie**):
 - **Mods de Steam sin su juego**: `workshop\content\<id>` de un juego que no está en ninguna biblioteca.
 - **Instaladores en Descargas**: por su contenido (MSI, Inno Setup, NSIS, WiX), no por su nombre, y con más de 30 días y sin abrir en ese tiempo. Si el programa que instalan ya está, se dice. No son «tuyos» (se vuelven a descargar), pero están en tu carpeta: los eliges tú.
 
-### Cada disco guarda lo suyo
+## 6. Cada disco guarda lo suyo
 
-Lo de otro disco se guardaba copiándolo a `C:`: para un juego de 80 GB en `D:` hacían falta 80 GB libres en `C:`. Ahora se queda en su disco (`D:\$Raiz`, solo para administradores) y guardarlo es cambiarle el nombre: es inmediato y no ocupa más. Si un disco no lo permite, se copia a `C:` como antes, si cabe.
+Lo de otro disco se guardaba copiándolo a `C:`: para un juego de 80 GB en `D:` hacían falta 80 GB libres en `C:`, y un buen rato. Ahora se queda en su disco y guardarlo es cambiarle el nombre: es inmediato y no ocupa más.
 
-## 6. Brotes nuevos
+- Va a `X:\$Raiz\<código>\<n>\<nombre>`, oculta y solo para Windows y los administradores. Se hace cuando hace falta y se quita al vaciarse. El manifiesto sigue en `C:` y apunta el número de serie del disco.
+- Si en ese disco no hay permisos (exFAT) o no deja mover, se copia a `C:` como antes, si cabe y aún queda 1 GB libre. Si no, no se quita, y se dice cuánto falta.
+- El disco se reconoce por lo que guarda y por su número de serie, no por su letra: lo devuelto vuelve a ese disco.
+- Sin él no se puede devolver, no caduca y no se da por vaciado. Si se manda borrar, se borra lo que haya en `C:` y deja de salir; lo suyo se borra al abrir Raíz con ese disco puesto.
+- Cada disco escribe a su ritmo. Antes de apuntar en uno que algo ya está en el otro, el otro lo tiene a salvo (`settle`). Así, se vaya la luz cuando se vaya, no queda nada guardado que ninguna entrada nombre.
+- La red de los desinstaladores hace lo mismo: el segundo nombre de cada archivo está en su propio disco, y da igual lo que ocupe.
+- La 1.0 no entiende las entradas que tienen algo en otro disco, y lo dice sin tocarlas. Las demás, sí.
+- El desinstalador de Raíz también vacía esas carpetas, y solo lo que nombra alguna entrada suya.
+
+## 7. Brotes nuevos
 
 Raíz apunta qué programas había la última vez. Los que aparecen después brotan en el jardín, pequeños, con «Nuevo desde el 20 de diciembre». No juzga: a veces un instalador trae a otros consigo y así se ven. La primera vez no hay brotes. No cuenta una actualización ni una app que cambia de versión.
 
-## 7. Pruebas
+## 8. Pruebas
 
 Además de lo de siempre (motor en Linux con el Windows simulado, Windows estricto, revisores que intentan romperlo):
 
@@ -133,3 +143,4 @@ Además de lo de siempre (motor en Linux con el Windows simulado, Windows estric
 - `e2e/store.ps1`: dos apps empaquetadas y firmadas, con notas dentro: se quitan, las notas siguen con los permisos de la app, y al volver a instalarla las ve y escribe en ellas.
 - `e2e/disco.ps1`: el terreno de la máquina de GitHub: suma lo que Windows dice, cada cosa sembrada sale en su capa, se mide cuánto tarda y, con una medida de hace diez días, se dice justo lo que ha crecido.
 - `e2e/steam.ps1`: dos bibliotecas falsas con un juego, una carpeta sin dueño y sombreadores.
+- `e2e/otrodisco.ps1`: un juego de 3 GB en `D:` que se guarda sin gastar `C:` y vuelve con sus permisos; una partida que se lleva su desinstalador y vuelve siendo el mismo archivo; y dos discos de mentira, uno que cambia de letra y se desenchufa y otro en exFAT.

@@ -14,7 +14,11 @@ Raíz quita un programa y lo que dejó repartido por el equipo. Para no llevarse
 
 Si el desinstalador ya no existe o no funciona, **Quitar sin su desinstalador** hace los mismos pasos menos el segundo.
 
-Las **apps de la Store** las quita Windows, pero se guarda una copia de las que trae de fábrica, por si creas otra cuenta, y también la de cualquier app que tuviera una cuenta ya borrada. Si nadie más la usa, Raíz borra esa copia. Las cuentas que crees después no traerán la app: se instala gratis desde la Store. Si la usa otra cuenta del equipo, sus archivos se quedan, y te lo dice.
+Las **apps de la Store** las quita Windows, y con ellas todo lo que guardaban. Por eso Raíz pone antes a salvo lo que sea tuyo (notas, grabaciones, partidas) y después lo devuelve a su sitio: si vuelves a instalar la app, lo encuentra. Si no lo puede poner a salvo, no la quita, y te lo dice.
+
+Windows se guarda además una copia de las que trae de fábrica, por si creas otra cuenta, y también la de cualquier app que tuviera una cuenta ya borrada. Si nadie más la usa, Raíz borra esa copia. Las cuentas que crees después no traerán la app: se instala gratis desde la Store. Si la usa otra cuenta del equipo, sus archivos se quedan, y te lo dice.
+
+Los **juegos de Epic** no salen en la lista de Windows. Raíz los encuentra en los apuntes de su lanzador y los quita sin abrirlo: borra los archivos que puso Epic, que están en una lista dentro de la carpeta del juego, y nada más. Tus mods y tus partidas se quedan y los revisas después. Si esa lista no se puede leer, Raíz no adivina: te ofrece quitar la carpeta entera, y entonces la guarda por si acaso. Los de Steam, Ubisoft o EA se los pide a su lanzador.
 
 ## Dónde busca
 
@@ -55,7 +59,7 @@ Las reglas se comprueban al buscar y otra vez justo antes de quitar.
 
 ## Cómo se deshace
 
-Lo quitado va a `C:\ProgramData\Raiz\quarantine\<código>`:
+Lo quitado del disco de Windows va a `C:\ProgramData\Raiz\quarantine\<código>`:
 
 ```text
 manifest.json   qué se quitó, de dónde y en qué estado está
@@ -64,11 +68,14 @@ reg\            claves del registro y servicios
 tasks\          tareas programadas
 ```
 
-Esa carpeta solo la pueden abrir Windows y los administradores del equipo.
+Lo de otro disco se queda en ese disco, en `D:\$Raiz\<código>`: guardar un juego de 80 GB es inmediato y no llena `C:`. Si un disco no lo permite, como los que están en exFAT, se copia al de Windows. Y si ahí no cabe, no se quita, y te dice cuánto sitio falta.
+
+Esas carpetas solo las pueden abrir Windows y los administradores del equipo.
 
 - Cada paso se anota **antes** de darlo. Si se va la luz a mitad de camino, lo que falta se puede devolver igual.
 - Al devolver nunca se pisa nada más nuevo. Si reinstalaste el programa y ya tiene otros ajustes, los de ahora se quedan y los antiguos siguen guardados.
 - A los 7 días, o los que elijas, Raíz avisa y lo borra la siguiente vez que la abras, con un día de margen. Lo que guardó otra cuenta del equipo espera a que Raíz se abra desde ella.
+- Si el disco donde está guardado algo no está puesto, espera: ni se pierde ni caduca. Da igual que vuelva con otra letra. Si lo mandas borrar sin él, se borra la próxima vez que abras Raíz con ese disco puesto.
 - El espacio se libera cuando se borra lo guardado. Mientras tanto Raíz lo cuenta aparte.
 
 El punto de restauración es otra red, y es de Windows: devuelve todo el sistema a como estaba. Windows hace uno al día como mucho, y a veces dice que lo ha hecho y no es verdad: Raíz lo comprueba y te lo cuenta.
@@ -77,13 +84,19 @@ Hay dos cosas que no se pueden deshacer: los archivos temporales de **Limpieza**
 
 ## Las demás páginas
 
-**Sobras de programas que ya no están.** Accesos directos, entradas de arranque, tareas, servicios y entradas de la lista de programas que apuntan a algo que ya no existe. También las carpetas de programas que Windows recuerda haber abierto y que ya no están; esas nunca se marcan solas.
+**Disco.** Lo ocupado y lo libre los dice Windows. Lo demás lo mide Raíz carpeta a carpeta y lo reparte en capas: tus cosas, programas, juegos, lo que guardan los programas, papelera y temporales, y otras carpetas. Lo que falta hasta llegar a lo ocupado es de Windows: sus archivos, la hibernación, la memoria de reserva, los puntos de restauración… Por eso la suma cuadra siempre. De cada cosa cuenta lo que ocupa de verdad: lo que solo está en la nube no ocupa, y un archivo con varios nombres cuenta una vez. Esta página solo mira. Para quitar algo te lleva al programa, a la carpeta o a la pantalla de Windows que toca.
 
-**Archivos temporales.** Una lista cerrada de sitios. En las carpetas temporales solo entra lo que lleva 7 días sin cambios, no está en uso y no lo nombra nada que tenga que ejecutarse. Si aparece un documento, va aparte y sin marcar.
+**Qué ha crecido.** Al acabar de medir, Raíz apunta cómo está el disco, y las veces siguientes lo compara con lo de hace una semana. Cuenta lo que ha engordado medio giga o más. Ante la duda se calla: algo que solo ha cambiado de nombre, de sitio o de dueño no ha crecido. Esos apuntes no salen de tu equipo.
+
+**Sobras de programas que ya no están.** Accesos directos, entradas de arranque, tareas, servicios y entradas de la lista de programas que apuntan a algo que ya no existe. También las carpetas de programas que Windows recuerda haber abierto y que ya no están, los juegos que Steam o Epic ya no tienen apuntados, los mods de un juego que quitaste y los instaladores que siguen en Descargas. Nada de eso se marca solo, y un juego o un instalador que se haya usado en el último mes ni se enseña.
+
+**Archivos temporales.** Una lista cerrada de sitios. En las carpetas temporales solo entra lo que lleva 7 días sin cambios, no está en uso y no lo nombra nada que tenga que ejecutarse. Si aparece un documento, va aparte y sin marcar. También las cachés de los navegadores y de otros programas y los sombreadores de los juegos: se vuelven a hacer solos, y tampoco se marcan. Lo de un programa que está abierto no se toca.
 
 **Arranque.** Usa los mismos interruptores que Windows: lo que apagues aquí sale apagado también en el Administrador de tareas (o en el Programador de tareas, si es una tarea) y se puede volver a encender. El programa que ya esté abierto sigue abierto hasta que lo cierres. Los servicios solo se enseñan.
 
-**Lo que ocupa.** Raíz mide la carpeta del programa. Si no sabe dónde está, usa lo que declaró su instalador.
+**Lo que ocupa.** Raíz mide la carpeta del programa y lo que guarda fuera de ella, que a veces es más, y te enseña las dos cifras. De lo de fuera solo suma lo que es suyo sin duda. Si no sabe dónde está el programa, usa lo que declaró su instalador.
+
+**Programas nuevos.** Raíz apunta qué programas había la última vez que la abriste, y los que aparecen después salen como brotes. Una actualización no cuenta. No quiere decir que sean malos, solo que no estaban.
 
 **Último uso.** Sale de lo que Windows apunta cuando abres un programa. Si Windows no lo sabe, Raíz pone «Sin datos» y no lo cuenta como olvidado.
 
@@ -99,7 +112,8 @@ Se conecta a Internet para una sola cosa: preguntar a GitHub si hay una versión
 |---|---|
 | `%APPDATA%\Raiz` | Tus ajustes |
 | `%LOCALAPPDATA%\Raiz` | El archivo de registro, para saber qué pasó si algo falla |
-| `C:\ProgramData\Raiz` | Lo guardado por si acaso y el historial |
+| `C:\ProgramData\Raiz` | Lo guardado por si acaso, el historial, y cómo estaban tus programas y tus discos la última vez |
+| `D:\$Raiz`, y lo mismo en otros discos | Lo guardado por si acaso que era de ese disco. Está oculta, y solo existe mientras guarda algo |
 
 Su desinstalador se lo lleva todo. Si aún hay algo guardado por si acaso, te pregunta antes.
 
@@ -109,10 +123,10 @@ No quita por su cuenta controladores ni componentes de Windows, no «limpia el r
 
 Tampoco manda en lo que hace el desinstalador de cada programa. Algunos, como el de Notepad++, borran también los ajustes y tus notas si se les pide que no pregunten. Contra eso Raíz pone una red: antes de abrirlo en silencio guarda lo tuyo, sin copiarlo ni ocupar más sitio, y si el desinstalador lo borra lo devuelve a donde estaba, aunque dejes de esperar o se vaya la luz a la mitad. Si no lo puede guardar, no lo abre. Con sus ventanas es distinto: ahí te pregunta él, y vale lo que le contestes.
 
-Y avisa. Si en la carpeta del programa hay partidas, notas o documentos tuyos, o los guarda una app de la Store (Windows borra sus datos al quitarla), te lo dice antes y te abre la carpeta para que los copies. Cuando quitas varios a la vez, ese lo deja para que lo hagas aparte.
+Y avisa. Si en la carpeta del programa hay partidas, notas o documentos tuyos, te lo dice antes y te abre la carpeta para que los copies. Cuando quitas varios a la vez, ese lo deja para que lo hagas aparte.
 
 ## Cómo se prueba
 
 El motor trabaja contra una descripción de Windows (registro, archivos y servicios) que en las pruebas se sustituye por un Windows simulado. Así se comprueban casos difíciles: programas que comparten carpeta, cortes de luz en cada paso, discos llenos o archivos abiertos por otro programa.
 
-Además, con cada cambio GitHub abre Raíz en un Windows de verdad, instala programas conocidos, los quita y comprueba qué queda y que lo devuelto está igual. Las reglas completas están en el [diseño de la 1.0](dev/diseno-1.0.md).
+Además, con cada cambio GitHub abre Raíz en un Windows de verdad, instala programas conocidos, los quita y comprueba qué queda y que lo devuelto está igual. Ahí también quita apps de la Store con notas dentro, mide discos enteros y desenchufa un disco con cosas guardadas. Los juegos de Steam y de Epic de esas pruebas son inventados. Las reglas completas están en el diseño de la [1.0](dev/diseno-1.0.md) y de la [1.1](dev/diseno-1.1.md).

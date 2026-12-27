@@ -43,10 +43,21 @@ Tick the ones you want and Raíz removes them one after another. If one gets stu
 <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/en/programs-dark.webp"><img src="docs/img/en/programs-light.webp" alt="List of programs with their size and when they were last used"></picture></td>
 </tr>
 <tr>
+<td colspan="2" valign="top">
+
+**See what is filling your disk**<br>
+The whole disk, drawn as a slice of earth: the sky is your free space, and each layer is as thick as the space it takes. The stones are your folders, your programs and your games. Click one to dig into it. And next time, Raíz tells you what has grown.
+
+</td>
+</tr>
+<tr>
+<td colspan="2"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/en/disk-dark.webp"><img src="docs/img/en/disk-light.webp" alt="The disk drawn as a slice of earth, with what has grown the most"></picture></td>
+</tr>
+<tr>
 <td valign="top">
 
 **Clean up after the others**<br>
-It finds leftovers from programs that are gone, even if you didn't remove them with Raíz, and temporary files nobody needs any more.
+It finds leftovers from programs that are gone, even if you didn't remove them with Raíz, games that Steam or Epic forgot on the disk, and temporary files nobody needs any more.
 
 </td>
 <td valign="top">
@@ -66,15 +77,17 @@ And also:
 
 - **Right-click → “Uninstall with Raíz”** on any program or shortcut. You can also drag it onto the window (even the icon of a Steam game or a Store app), or point at a program that is open.
 - **Programs that are hard to uninstall.** If their uninstaller no longer works, Raíz removes them without it.
-- **Steam, Epic or Ubisoft games.** It asks their launcher and waits until it is done.
-- **Microsoft Store apps**, including the ones that come with Windows. When you remove them, Windows keeps a copy on the disk (the Photos one can be over 600 MB). If nobody else uses the app on that computer, Raíz deletes it too.
+- **Steam, Epic or Ubisoft games.** Epic's aren't in Windows' own list: Raíz finds them and removes them without opening their launcher. For the others it asks their launcher and waits until it is done.
+- **Microsoft Store apps**, including the ones that come with Windows. When you remove one, Windows deletes what you kept in it: Raíz saves your notes and your saved games first. And if nobody else uses it on that computer, it also deletes the copy Windows keeps on the disk (the Photos one can be over 600 MB).
+- **What each one really takes.** A program can say it takes 500 MB and keep another 2 GB in a different folder. Raíz adds them up.
+- **What turns up unannounced.** Programs that weren't there last time show up as sprouts. Sometimes an installer brings others along, and this is how you see them.
 - **History** of everything you removed and the space you got back.
 - In English and Spanish, with light and dark themes, larger text, and keyboard or screen reader support.
 
 ## Why you can trust it
 
 - **Proof, not resemblance.** Everything it finds says why it belongs to that program. Only what is proven gets ticked on its own.
-- **You can undo it.** What it removes is kept for 7 days (or as many as you choose) and one button puts it back, even if the power went out halfway. Temporary files are deleted for good, and it warns you first.
+- **You can undo it.** What it removes is kept for 7 days (or as many as you choose) and one button puts it back, even if the power went out halfway. Each drive keeps its own: removing a huge game from `D:` doesn't fill up `C:`. Temporary files are deleted for good, and it warns you first.
 - **What is yours stays.** Saved games, notes, bookmarks, passwords and documents are shown separately and never ticked on their own. If they were about to go with the program, it warns you first. And if its uninstaller deletes them without asking, Raíz puts them back.
 - **Not Windows, not other programs.** What another program uses stays, and it tells you which one.
 - **No ads, no accounts, no spying.** Raíz only goes online to ask GitHub whether there is a new version, and you can turn that off.
@@ -155,7 +168,7 @@ cargo run -p raiz-gui -- --demo
 | `crates/raiz-gui` | The interface (`raiz.exe`) |
 | `crates/raiz-cli` | The command line (`raiz-cli.exe`) |
 | `installer` | The installer (Inno Setup) |
-| `docs` | [How it works inside](docs/HOW-IT-WORKS.md) and the [1.0 design](docs/dev/diseno-1.0.md) (in Spanish) |
+| `docs` | [How it works inside](docs/HOW-IT-WORKS.md) and the design of [1.0](docs/dev/diseno-1.0.md) and [1.1](docs/dev/diseno-1.1.md) (in Spanish) |
 
 The code and its comments are in Spanish.
 

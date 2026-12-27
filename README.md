@@ -43,10 +43,21 @@ Marca los que quieras y Raíz los va quitando uno detrás de otro. Si uno se ata
 <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/es/programs-dark.webp"><img src="docs/img/es/programs-light.webp" alt="Lista de programas con lo que ocupan y cuándo se usaron"></picture></td>
 </tr>
 <tr>
+<td colspan="2" valign="top">
+
+**Ves en qué se te va el disco**<br>
+El disco entero, dibujado como un corte de tierra: el cielo es lo que tienes libre y cada capa es tan gruesa como lo que ocupa. Las piedras son tus carpetas, tus programas y tus juegos. Pulsa una y se excava. Y la próxima vez, Raíz te dice qué ha crecido.
+
+</td>
+</tr>
+<tr>
+<td colspan="2"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/es/disk-dark.webp"><img src="docs/img/es/disk-light.webp" alt="El disco dibujado como un corte de tierra, con lo que más ha crecido"></picture></td>
+</tr>
+<tr>
 <td valign="top">
 
 **Limpia lo que dejaron otros**<br>
-Encuentra las sobras de programas que ya no están, aunque no los quitaras con Raíz, y los archivos temporales que ya no sirven.
+Encuentra las sobras de programas que ya no están, aunque no los quitaras con Raíz, los juegos que Steam o Epic olvidaron en el disco y los archivos temporales que ya no sirven.
 
 </td>
 <td valign="top">
@@ -66,15 +77,17 @@ Y además:
 
 - **Clic derecho → «Desinstalar con Raíz»** sobre cualquier programa o acceso directo. También puedes arrastrarlo a la ventana (vale hasta el icono de un juego de Steam o de una app de la Store) o señalar un programa que esté abierto.
 - **Programas que se desinstalan mal.** Si su desinstalador ya no funciona, Raíz los quita sin él.
-- **Juegos de Steam, Epic o Ubisoft.** Se lo pide a su lanzador y espera a que termine.
-- **Apps de la Microsoft Store**, también las que trae Windows. Al quitarlas, Windows se guarda una copia en el disco (la de Fotos puede pasar de 600 MB). Si nadie más usa la app en ese equipo, Raíz la borra también.
+- **Juegos de Steam, Epic o Ubisoft.** Los de Epic no salen en la lista de Windows: Raíz los encuentra y los quita sin abrir su lanzador. Los demás se los pide al suyo y espera a que termine.
+- **Apps de la Microsoft Store**, también las que trae Windows. Al quitar una, Windows borra lo que guardaste en ella: Raíz pone antes a salvo tus notas y tus partidas. Y si nadie más la usa en ese equipo, borra también la copia que Windows se queda en el disco (la de Fotos puede pasar de 600 MB).
+- **Lo que ocupa cada uno de verdad.** Un programa puede decir que ocupa 500 MB y guardar 2 GB más en otra carpeta. Raíz los suma.
+- **Lo que aparece sin avisar.** Los programas que no estaban la última vez salen como brotes. A veces un instalador trae a otros consigo, y así los ves.
 - **Historial** con todo lo que quitaste y el espacio que ganaste.
 - En español y en inglés, con tema claro y oscuro, letra más grande y teclado o lector de pantalla.
 
 ## Por qué puedes fiarte
 
 - **Pruebas, no parecidos.** Cada cosa que encuentra trae escrito por qué es de ese programa. Solo se marca sola la que está demostrada.
-- **Se puede deshacer.** Lo que quita se guarda 7 días (o los que elijas) y lo devuelves con un botón, aunque se vaya la luz a mitad de camino. Los archivos temporales sí se borran para siempre, y te avisa antes.
+- **Se puede deshacer.** Lo que quita se guarda 7 días (o los que elijas) y lo devuelves con un botón, aunque se vaya la luz a mitad de camino. Cada disco guarda lo suyo: quitar un juego enorme de `D:` no te llena `C:`. Los archivos temporales sí se borran para siempre, y te avisa antes.
 - **Lo tuyo no se toca.** Partidas guardadas, notas, marcadores, contraseñas y documentos se enseñan aparte y nunca se marcan solos. Si se fueran a ir con el programa, te avisa antes. Y si su desinstalador las borra sin preguntar, Raíz las devuelve a su sitio.
 - **Ni Windows ni otros programas.** Lo que usa otro programa se queda, y te dice cuál es.
 - **Sin anuncios, sin cuentas y sin espiarte.** Raíz solo se conecta para preguntar a GitHub si hay una versión nueva, y lo puedes apagar.
@@ -155,7 +168,7 @@ cargo run -p raiz-gui -- --demo
 | `crates/raiz-gui` | La interfaz (`raiz.exe`) |
 | `crates/raiz-cli` | La línea de comandos (`raiz-cli.exe`) |
 | `installer` | El instalador (Inno Setup) |
-| `docs` | [Cómo funciona por dentro](docs/COMO-FUNCIONA.md) y el [diseño de la 1.0](docs/dev/diseno-1.0.md) |
+| `docs` | [Cómo funciona por dentro](docs/COMO-FUNCIONA.md) y el diseño de la [1.0](docs/dev/diseno-1.0.md) y de la [1.1](docs/dev/diseno-1.1.md) |
 
 ## Licencia
 

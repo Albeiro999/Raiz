@@ -16,7 +16,11 @@ Raíz removes a program and whatever it scattered around your PC. To avoid takin
 
 If the uninstaller is missing or broken, **Remove without its uninstaller** does the same minus step two.
 
-**Store apps** are removed by Windows, but it keeps a copy of the ones it came with, in case you create another account, and of any app that a deleted account had. If nobody else uses the app, Raíz deletes that copy. Accounts you create later won't have it: it can be installed for free from the Store. If another account on the computer uses the app, its files stay, and Raíz tells you so.
+**Store apps** are removed by Windows, along with everything they kept. That is why Raíz first saves what is yours (notes, recordings, saved games) and then puts it back where it was: if you install the app again, it finds it. If it can't save it, it doesn't remove the app, and tells you so.
+
+Windows also keeps a copy of the apps it came with, in case you create another account, and of any app that a deleted account had. If nobody else uses the app, Raíz deletes that copy. Accounts you create later won't have it: it can be installed for free from the Store. If another account on the computer uses the app, its files stay, and Raíz tells you so.
+
+**Epic games** aren't in Windows' list. Raíz finds them in the notes their launcher keeps, and removes them without opening it: it deletes the files Epic put there, which are on a list inside the game's folder, and nothing else. Your mods and saved games stay, and you review them afterwards. If that list can't be read, Raíz doesn't guess: it offers to remove the whole folder, and then keeps it just in case. For Steam, Ubisoft or EA games it asks their launcher.
 
 ## Where it looks
 
@@ -57,7 +61,7 @@ The rules are checked while searching and again right before removing.
 
 ## How undo works
 
-Whatever is removed goes to `C:\ProgramData\Raiz\quarantine\<code>`:
+Whatever is removed from the Windows drive goes to `C:\ProgramData\Raiz\quarantine\<code>`:
 
 ```text
 manifest.json   what was removed, from where, and its state
@@ -66,11 +70,14 @@ reg\            registry keys and services
 tasks\          scheduled tasks
 ```
 
-Only Windows and the PC's administrators can open that folder.
+What was on another drive stays on that drive, in `D:\$Raiz\<code>`: keeping an 80 GB game is instant and doesn't fill up `C:`. If a drive doesn't allow it, such as those formatted as exFAT, it is copied to the Windows drive. And if it doesn't fit there, it isn't removed, and Raíz tells you how much space it needs.
+
+Only Windows and the PC's administrators can open those folders.
 
 - Every step is written down **before** it is taken. If the power goes out halfway, what is missing can still be put back.
 - Putting things back never overwrites anything newer. If you reinstalled the program and it has new settings, those stay, and the old ones remain kept.
 - After 7 days, or as many as you choose, Raíz tells you and deletes it the next time you open it, with a day's grace. What another account on the PC kept waits until Raíz is opened from that account.
+- If the drive something is kept on isn't connected, it waits: it is neither lost nor deleted for being old. It doesn't matter if the drive comes back with another letter. If you delete it without the drive, it goes the next time you open Raíz with that drive connected.
 - Space is freed when what was kept is deleted. Until then Raíz counts it separately.
 
 The restore point is another safety net, and it belongs to Windows: it takes the whole system back to how it was. Windows makes one a day at most, and sometimes says it made one when it didn't: Raíz checks, and tells you.
@@ -79,13 +86,19 @@ Two things can't be undone: temporary files from **Clean-up**, and anything you 
 
 ## The other pages
 
-**Leftovers from programs that are gone.** Shortcuts, startup entries, tasks, services and entries in the list of programs that point to something that no longer exists. Also folders of programs Windows remembers opening and that are gone; those are never ticked on their own.
+**Disk.** Used and free space are what Windows says. Raíz measures the rest folder by folder and sorts it into layers: your things, programs, games, what programs keep, recycle bin and temporary files, and other folders. What is missing to reach the used space belongs to Windows: its files, hibernation, virtual memory, restore points… That is why it always adds up. Everything counts for what it really takes: what is only in the cloud takes nothing, and a file with several names counts once. This page only looks. To remove something it takes you to the program, to the folder or to the right page in Windows.
 
-**Temporary files.** A closed list of places. In temporary folders, only what hasn't changed in 7 days, isn't in use and isn't named by anything that still has to run. If a document turns up, it is set apart and left unticked.
+**What has grown.** When it finishes measuring, Raíz notes down how the disk is, and from then on compares it with how it was a week earlier. It lists what has grown by half a gigabyte or more. When in doubt it says nothing: something that only changed its name, place or owner hasn't grown. Those notes never leave your PC.
+
+**Leftovers from programs that are gone.** Shortcuts, startup entries, tasks, services and entries in the list of programs that point to something that no longer exists. Also folders of programs Windows remembers opening and that are gone, games that Steam or Epic no longer have on record, mods of a game you removed, and installers still sitting in Downloads. None of those is ticked on its own, and a game or an installer used in the last month isn't even shown.
+
+**Temporary files.** A closed list of places. In temporary folders, only what hasn't changed in 7 days, isn't in use and isn't named by anything that still has to run. If a document turns up, it is set apart and left unticked. Also the caches of browsers and other programs, and the shaders of games: they are made again on their own, and aren't ticked either. What belongs to a program that is open isn't touched.
 
 **Startup.** It uses the same switches as Windows: what you turn off here also shows as off in Task Manager (or in Task Scheduler, if it is a task), and you can turn it back on. A program that is already open stays open until you close it. Services are only shown.
 
-**Size.** Raíz measures the program's folder. If it doesn't know where that is, it uses what its installer declared.
+**Size.** Raíz measures the program's folder and what it keeps outside it, which is sometimes more, and shows you both. Of what is outside, it only adds what is certainly the program's. If it doesn't know where the program is, it uses what its installer declared.
+
+**New programs.** Raíz notes which programs were there the last time you opened it, and those that turn up later show as sprouts. An update doesn't count. It doesn't mean they are bad, only that they weren't there.
 
 **Last used.** It comes from what Windows notes when you open a program. If Windows doesn't know, Raíz says “No data” and doesn't count it as forgotten.
 
@@ -101,7 +114,8 @@ It goes online for one thing only: asking GitHub whether there is a new version,
 |---|---|
 | `%APPDATA%\Raiz` | Your settings |
 | `%LOCALAPPDATA%\Raiz` | The log file, to find out what happened if something fails |
-| `C:\ProgramData\Raiz` | What is kept just in case, and the history |
+| `C:\ProgramData\Raiz` | What is kept just in case, the history, and how your programs and drives were the last time |
+| `D:\$Raiz`, and the same on other drives | What is kept just in case that was on that drive. It is hidden, and only exists while it keeps something |
 
 Its uninstaller takes it all away. If something is still kept just in case, it asks first.
 
@@ -111,10 +125,10 @@ On its own it doesn't remove drivers or Windows components, it doesn't “clean 
 
 It also has no say in what each program's own uninstaller does. Some, like Notepad++'s, delete the settings and your notes too when told not to ask. Raíz puts a net under that: before opening it silently it saves what is yours, without copying it or taking up more space, and if the uninstaller deletes it, Raíz puts it back where it was, even if you stop waiting or the power goes out halfway. If it can't save it, it doesn't open it. With its own windows it is different: there it asks you, and your answer is what counts.
 
-And it warns you. If the program's folder has saved games, notes or documents of yours, or a Store app keeps them (Windows deletes its data along with it), Raíz tells you first and opens the folder so you can copy them. When you remove several at once, it leaves that one for you to do separately.
+And it warns you. If the program's folder has saved games, notes or documents of yours, Raíz tells you first and opens the folder so you can copy them. When you remove several at once, it leaves that one for you to do separately.
 
 ## How it is tested
 
 The engine works against a description of Windows (registry, files and services) that is swapped for a simulated Windows in tests. That covers the hard cases: programs sharing a folder, power cuts at every step, full disks, or files held open by another program.
 
-On top of that, with every change GitHub opens Raíz on a real Windows, installs well-known programs, removes them, and checks what is left and that whatever is put back is identical. The full rules are in the [1.0 design document](dev/diseno-1.0.md) (in Spanish).
+On top of that, with every change GitHub opens Raíz on a real Windows, installs well-known programs, removes them, and checks what is left and that whatever is put back is identical. There it also removes Store apps with notes inside, measures whole drives and unplugs a drive that is keeping things. The Steam and Epic games in those tests are made up. The full rules are in the design documents of [1.0](dev/diseno-1.0.md) and [1.1](dev/diseno-1.1.md) (in Spanish).
