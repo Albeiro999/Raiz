@@ -88,7 +88,7 @@ pub(crate) fn remember(p: &Platform, g: &mut Ground, now: DateTime<Utc>) {
     let Some((path, days)) = read(p) else { return };
     // Lo que no llega a una octava parte de lo que se cuenta no da un crecimiento ni por mucho error.
     let least = enough(g.drive.total) / 8;
-    let today = Day::new(p, Ground { strata: g.strata.iter().map(|s| super::Stratum { stones: brief(&s.stones, DEEP, least), ..*s }).collect(), ..g.clone() }, now);
+    let today = Day::new(p, Ground { strata: g.strata.iter().map(|s| super::Stratum { stones: brief(&s.stones, DEEP, least), ..*s }).collect(), elsewhere: g.elsewhere.iter().filter(|e| e.1 >= least).cloned().collect(), ..g.clone() }, now);
     // De un reloj que iba adelantado, o de hace más de un año, no se dice nada.
     let (mut mine, mut days): (Vec<Day>, Vec<Day>) = days.into_iter().filter(|d| d.when <= now && d.when > now - Duration::days(400)).partition(|d| d.is_like(&today));
     // De lo que tiene más de una semana solo hace falta lo último.
@@ -143,19 +143,26 @@ fn brief(list: &[Stone], deep: usize, least: u64) -> Vec<Stone> {
         },
         grown: 0,
         twins: s.twins,
+        held: s.held,
     };
     list.iter().filter(|s| s.bytes >= least).take(MOST).map(one).collect()
 }
 
-/// Lo que ocupa algo y lo que de ello tiene otro nombre fuera.
-type Size = (i64, i64);
+/// Lo que ocupa algo; de ello, lo que tiene otro nombre fuera; y lo que tiene aquí un nombre y cuenta fuera.
+type Size = (i64, i64, i64);
 
 fn size(s: &Stone) -> Size {
-    (s.bytes as i64, s.twins as i64)
+    (s.bytes as i64, s.held as i64, s.twins.saturating_sub(s.held) as i64)
+}
+
+/// Por lo que se reconoce una carpeta que ha cambiado de sitio: lo que contaba o, si todo contaba fuera, lo que
+/// se veía en ella.
+fn weight(s: Size) -> i64 {
+    if s.0 > 0 { s.0 } else { s.2 }
 }
 
 fn add(a: Size, b: Size) -> Size {
-    (a.0 + b.0, a.1 + b.1)
+    (a.0 + b.0, a.1 + b.1, a.2 + b.2)
 }
 
 /// Las carpetas de una cosa. Lo que queda de Windows y los puntos de restauración no tienen sitio.
@@ -200,9 +207,9 @@ impl Before {
     fn whole(&self, path: &str) -> Option<Size> {
         let mine = match self.sites.get(path) {
             Some(s) => s.0,
-            // Si no está, era pequeño o no existía; salvo que de ahí no se guardara.
-            None if above(path).find_map(|up| self.sites.get(up)).map_or(self.cut, |s| s.1) => return None,
-            None => (0, 0),
+            // Si no está, era pequeño o no existía; salvo que de ahí no se guardara, o que haya una lista recortada.
+            None if self.cut || above(path).find_map(|up| self.sites.get(up)).is_some_and(|s| s.1) => return None,
+            None => (0, 0, 0),
         };
         Some(under(&self.own, path).fold(mine, |sum, (_, s)| add(sum, *s)))
     }
@@ -219,7 +226,7 @@ impl Before {
                 continue;
             }
             if let Some(s) = self.whole(inner) {
-                sum = (sum.0 - s.0, sum.1 - s.1);
+                sum = (sum.0 - s.0, sum.1 - s.1, sum.2 - s.2);
             }
         }
         Some(sum)
@@ -227,13 +234,13 @@ impl Before {
 
     fn take(&mut self, path: &str) -> Option<Size> {
         let size = self.sites.get(path)?.0;
-        self.gone.remove(&(size.0, path.to_string()))
+        self.gone.remove(&(weight(size), path.to_string()))
     }
 
     /// Algo grande que sale de la nada es uno que ya no está y ocupaba lo mismo: ha cambiado de nombre o de
     /// sitio. Da si lo era.
     fn renamed(&mut self, s: &Stone, before: &mut Size) -> bool {
-        if before.0 != 0 || s.bytes < self.enough {
+        if before.0 != 0 || before.2 != 0 || s.bytes < self.enough {
             return false;
         }
         let (bytes, slack) = (s.bytes as i64, s.bytes as i64 / 100);
@@ -256,10 +263,11 @@ impl Before {
     }
 }
 
-/// Lo crecido es lo menor entre contar y no contar los otros nombres: así no «crece» quien recibe uno.
+/// Lo crecido es lo menor entre lo que cuenta, lo que es solo suyo y todo lo que se ve en ella: así no «crece»
+/// quien recibe un nombre, ni quien pasa a contar lo que ya tenía.
 fn grow(s: &mut Stone, before: Size, enough: u64) {
     let now = size(s);
-    let more = now.0 - before.0.max(0) - (now.1 - before.1).abs();
+    let more = now.0 - before.0.max(0) - (now.1 - before.1).max(before.2 - now.2).max(0);
     s.grown = u64::try_from(more).ok().filter(|n| *n >= enough).unwrap_or(0);
 }
 
@@ -307,6 +315,14 @@ fn compare(g: &mut Ground, old: &Ground, enough: u64) {
         }
     }
 
+    // Lo que contaba en otra carpeta: ahí no había nada propio, pero tampoco es nuevo.
+    for (path, twins) in &old.elsewhere {
+        let path = winpath::norm(path);
+        if b.whole(&path).is_some() {
+            b.sites.entry(path).or_insert(((0, 0, *twins as i64), false));
+        }
+    }
+
     let (mut there, mut ids) = (HashSet::new(), HashSet::new());
     for s in g.strata.iter().flat_map(|s| &s.stones) {
         ids.insert(s.what.clone());
@@ -316,7 +332,7 @@ fn compare(g: &mut Ground, old: &Ground, enough: u64) {
             every(&x.inside, &mut there);
         }
     }
-    b.gone = b.sites.iter().filter(|(path, s)| !there.contains(*path) && s.0.0 > 0).map(|(path, s)| ((s.0.0, path.clone()), s.0)).collect();
+    b.gone = b.sites.iter().filter(|(path, s)| !there.contains(*path) && weight(s.0) > 0).map(|(path, s)| ((weight(s.0), path.clone()), s.0)).collect();
 
     let mut found: Vec<(Option<Size>, bool)> = Vec::new();
     for stratum in &g.strata {
@@ -328,10 +344,10 @@ fn compare(g: &mut Ground, old: &Ground, enough: u64) {
                 known.get(&(stratum.layer, was)).filter(|_| !ids.contains(was))
             });
             found.push(match s.what {
-                What::Windows(Part::System) => (rest.then(|| same.map_or((0, 0), |o| o.0)), false),
-                What::Windows(Part::RestorePoints) => (points.then(|| same.map_or((0, 0), |o| o.0)), false),
+                What::Windows(Part::System) => (rest.then(|| same.map_or((0, 0, 0), |o| o.0)), false),
+                What::Windows(Part::RestorePoints) => (points.then(|| same.map_or((0, 0, 0), |o| o.0)), false),
                 _ => {
-                    let mut before = mine.iter().try_fold((0, 0), |sum, path| Some(add(sum, b.at(path)?)));
+                    let mut before = mine.iter().try_fold((0, 0, 0), |sum, path| Some(add(sum, b.at(path)?)));
                     let mut moved = false;
                     if let Some(before) = &mut before {
                         // Lo que se ha mudado. Lo que iba dentro de donde está ahora ya está contado.
@@ -379,7 +395,7 @@ mod tests {
     }
 
     fn thing(what: What, path: &str, gb: u64, inside: Vec<Stone>) -> Stone {
-        Stone { name: winpath::file_name(path), path: path.into(), bytes: gb * GB, what, inside, grown: 0, twins: 0 }
+        Stone { name: winpath::file_name(path), path: path.into(), bytes: gb * GB, what, inside, grown: 0, twins: 0, held: 0 }
     }
 
     fn folder(path: &str, gb: u64) -> Stone {
@@ -947,5 +963,71 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Archivos con varios nombres: el primero de cada lista lo crea y los demás son otros nombres suyos.
+    fn linked(files: &[(u64, &[&str])]) -> Pc {
+        let pc = Pc::new();
+        for (bytes, names) in files {
+            for (i, name) in names.iter().enumerate() {
+                pc.fs.create_dir_all(&winpath::parent(name).unwrap()).unwrap();
+                if i == 0 {
+                    pc.fs.add_file(name, *bytes, std::time::SystemTime::now());
+                } else {
+                    pc.fs.link_file(names[0], name).unwrap();
+                }
+            }
+        }
+        pc
+    }
+
+    /// El archivo cuenta en la primera carpeta por orden alfabético. Al borrar ese nombre pasa a otra, que ya
+    /// lo tenía: no ha crecido, aunque no contara nada en ella, ni aunque queden varios.
+    #[test]
+    fn al_borrar_el_nombre_que_contaba_nada_crece() {
+        let (a, b, c) = (r"C:\a\p\x.bin", r"C:\b\p\x.bin", r"C:\c\p\x.bin");
+        let own = (2 * GB, &[r"C:\b\propio.bin"][..]);
+        for (old, new) in [(&[a, b][..], &[b][..]), (&[a, b, c], &[b, c]), (&[a, b, c], &[c])] {
+            for extra in [None, Some(own)] {
+                let day = |names: &[&str]| linked(&[Some((6 * GB, names)), extra].into_iter().flatten().collect::<Vec<_>>());
+                assert_eq!(said(&later(&day(old), &day(new))), [], "{old:?} {new:?} {extra:?}");
+            }
+        }
+        // Con tan poco suyo que no se recordaría por sí misma.
+        let day = |names: &[&str]| linked(&[(6 * GB, names), (60 << 20, &[r"C:\b\poco.bin"])]);
+        assert_eq!(said(&later(&day(&[a, b]), &day(&[b]))), []);
+        // Lo mismo si la carpeta del nombre borrado sigue ahí, también cuando la otra cambia a la vez de nombre.
+        let kept = (2 * GB, &[r"C:\a\p\propio.bin"][..]);
+        for now in [b, r"C:\bb\p\x.bin"] {
+            assert_eq!(said(&later(&linked(&[(6 * GB, &[a, b]), kept]), &linked(&[(6 * GB, &[now]), kept]))), [], "{now}");
+        }
+    }
+
+    /// Una cosa que va aparte no está dentro de la carpeta que la tiene: un nombre en cada una son dos sitios.
+    #[test]
+    fn dos_nombres_entre_una_carpeta_y_lo_que_va_aparte_en_ella() {
+        let (apart, rest) = (r"C:\d\uno\x.bin", r"C:\d\z\x.bin");
+        let day = |names: &[&str]| {
+            let pc = linked(&[(6 * GB, names), (GB, &[r"C:\d\uno\uno.exe"]), (GB, &[r"C:\d\z\propio.bin"])]);
+            pc.program("Uno", r"C:\d\uno", "x.exe");
+            pc
+        };
+        assert_eq!(said(&later(&day(&[apart, rest]), &day(&[rest]))), []);
+        // Y en la carpeta que sí tiene todos sus nombres no hay nada repartido.
+        let g = linked(&[(6 * GB, &[r"C:\d\a\x.bin", r"C:\d\b\x.bin"])]).ground(0);
+        let d = &g.strata[0].stones[0];
+        assert_eq!((d.name.as_str(), d.twins, d.inside.iter().map(|s| (s.twins / GB, s.held / GB)).collect::<Vec<_>>()), ("d", 0, vec![(6, 6)]));
+        assert_eq!(g.elsewhere.iter().map(|e| (e.0.as_str(), e.1 / GB)).collect::<Vec<_>>(), [(r"C:\d\b", 6), (r"C:\d\b\x.bin", 6)]);
+    }
+
+    /// Con una lista recortada, lo que no está en ella puede estar en cualquier sitio: tampoco es nuevo dentro
+    /// de una carpeta recordada.
+    #[test]
+    fn con_una_lista_recortada_lo_que_no_esta_no_se_sabe() {
+        let games = || (Layer::Games, (0..MOST).map(|i| folder(&format!(r"C:\g{i}"), 1)).collect::<Vec<_>>());
+        let rest = || (Layer::Other, vec![holds(r"C:\j", vec![folder(r"C:\j\resto", 2)])]);
+        let mut new = ground(vec![games(), (Layer::Programs, vec![program("reg:Cola", "Cola", r"C:\j\cola", 3)]), rest()]);
+        compare(&mut new, &ground(vec![games(), rest()]), GB / 2);
+        assert_eq!(said(&new), []);
     }
 }

@@ -122,6 +122,9 @@ pub struct Stone {
     /// Lo que de `bytes` tiene además otro nombre fuera de aquí: con quién cuenta puede cambiar de un día a otro.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub twins: u64,
+    /// Lo de `twins` que está contado en `bytes`: lo demás cuenta en otra carpeta.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub held: u64,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -151,6 +154,10 @@ pub struct Ground {
     /// Cuáles son: de lo que solo falló un día de los dos no se dice que haya crecido.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub closed: Vec<String>,
+    /// Lo que no sale como cosa porque cuenta en otra carpeta, con otro nombre: su ruta y lo que ocupa. Sin ello,
+    /// el día que pase a contar aquí parecería nuevo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elsewhere: Vec<(String, u64)>,
     /// Windows no ha dicho lo que ocupan los puntos de restauración: van dentro de lo que queda.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_points: bool,
@@ -382,10 +389,13 @@ struct State {
     loose: HashMap<Layer, u64>,
     /// Las carpetas que no se han dejado leer.
     closed: Vec<String>,
-    /// Lo de cada carpeta que tiene además otro nombre fuera de ella. Casi ninguna tiene.
-    twins: HashMap<u32, u64>,
+    /// Lo de cada carpeta que tiene además otro nombre fuera de ella, y lo que de eso cuenta en ella. Casi
+    /// ninguna tiene.
+    twins: HashMap<u32, (u64, u64)>,
     /// Los archivos con nombres en más de una carpeta.
     spread: HashSet<(u64, u64)>,
+    /// Ver [`Ground::elsewhere`].
+    elsewhere: Vec<(String, u64)>,
 }
 
 struct Walk<'a> {
@@ -488,8 +498,8 @@ impl State {
         }
         let mut home = HashMap::new();
         for (file, nodes) in names {
-            self.share(file, &nodes);
             let Some(best) = nodes.iter().copied().min_by_key(|n| self.path(*n).to_lowercase()) else { continue };
+            self.share(file, best, &nodes);
             let old = &mut self.nodes[nodes[0] as usize];
             old.bytes -= file.1;
             self.roots[old.root as usize].bytes -= file.1;
@@ -497,26 +507,33 @@ impl State {
             home.insert(file, Some(best));
         }
         // De los grandes, que se enseñan uno a uno, también queda uno.
-        self.files.retain(|(node, _, bytes, id)| home.get_mut(&(*id, *bytes)).is_none_or(|h| h.take_if(|n| n == node).is_some()));
+        let (stay, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.files).into_iter().partition(|(node, _, bytes, id)| home.get_mut(&(*id, *bytes)).is_none_or(|h| h.take_if(|n| n == node).is_some()));
+        self.files = stay;
+        self.elsewhere = gone.into_iter().map(|(node, name, bytes, _)| (winpath::join(&self.path(node), &name), bytes)).collect();
     }
 
     /// Apunta, una vez en cada carpeta, que el archivo está además fuera de ella: en las que van desde cada
-    /// nombre hasta la más honda que los tiene a todos, sin esa.
-    fn share(&mut self, file: (u64, u64), nodes: &[u32]) {
+    /// nombre hasta la más honda que los tiene a todos, sin esa. Una cosa que va aparte no está dentro de
+    /// ninguna otra. `best`: la carpeta en la que cuenta.
+    fn share(&mut self, file: (u64, u64), best: u32, nodes: &[u32]) {
         if nodes.iter().all(|n| *n == nodes[0]) {
             return;
         }
         self.spread.insert(file);
-        let paths: Vec<String> = nodes.iter().map(|n| winpath::norm(&self.path(*n))).collect();
-        let mut common = paths[0].as_str();
-        while !paths.iter().all(|p| winpath::within_norm(p, common)) {
-            common = &common[..common.rfind('\\').unwrap_or(0)];
+        let up = |n: u32| std::iter::successors(Some(n), |n| Some(self.nodes[*n as usize].parent).filter(|p| *p != NONE));
+        let mut common: HashSet<u32> = up(best).collect();
+        for n in nodes {
+            let mine: HashSet<u32> = up(*n).collect();
+            common.retain(|c| mine.contains(c));
         }
+        // Primero la que cuenta: así lo de sus carpetas queda apuntado como contado en ellas.
         let mut seen = HashSet::new();
-        for mut node in nodes.iter().copied() {
-            while node != NONE && !winpath::within_norm(common, &winpath::norm(&self.path(node))) && seen.insert(node) {
-                *self.twins.entry(node).or_default() += file.1;
-                node = self.nodes[node as usize].parent;
+        for (node, held) in std::iter::once((best, file.1)).chain(nodes.iter().map(|n| (*n, 0))) {
+            for node in up(node).take_while(|n| !common.contains(n)) {
+                if seen.insert(node) {
+                    let twins = self.twins.entry(node).or_default();
+                    *twins = (twins.0 + file.1, twins.1 + held);
+                }
             }
         }
     }
@@ -528,7 +545,7 @@ impl State {
         for (node, name, bytes, id) in std::mem::take(&mut self.files) {
             let twins = if self.spread.contains(&(id, bytes)) { bytes } else { 0 };
             let path = winpath::join(&self.path(node), &name);
-            inside.entry(node).or_default().push(Stone { name, path, bytes, what: What::File, inside: Vec::new(), grown: 0, twins });
+            inside.entry(node).or_default().push(Stone { name, path, bytes, what: What::File, inside: Vec::new(), grown: 0, twins, held: twins });
         }
         // Las de dentro van después que la suya: del final al principio, cada una llega ya sumada.
         for i in (0..self.nodes.len() as u32).rev() {
@@ -539,10 +556,15 @@ impl State {
             self.nodes[parent as usize].bytes += bytes;
             if bytes >= min {
                 let (name, path) = (self.nodes[i as usize].name.to_string(), self.path(i));
-                let stone = Stone { name, path, bytes, what: What::Folder, inside: sorted(inside.remove(&i).unwrap_or_default()), grown: 0, twins: self.twins.get(&i).copied().unwrap_or(0) };
+                let (twins, held) = self.twins.get(&i).copied().unwrap_or_default();
+                let stone = Stone { name, path, bytes, what: What::Folder, inside: sorted(inside.remove(&i).unwrap_or_default()), grown: 0, twins, held };
                 inside.entry(parent).or_default().push(stone);
             }
         }
+        // Las que no llegan a ser una cosa porque lo suyo cuenta en otra.
+        let hidden: Vec<_> = self.twins.iter().filter(|(i, _)| self.nodes[**i as usize].bytes < min).map(|(i, twins)| (self.path(*i), twins.0)).collect();
+        self.elsewhere.extend(hidden);
+        self.elsewhere.sort();
         // De las que quedan, las que son una cosa por sí mismas.
         let nodes = &self.nodes;
         inside.into_iter().filter(|(i, _)| nodes[*i as usize].parent == NONE).map(|(i, list)| (nodes[i as usize].root, sorted(list))).collect()
@@ -663,7 +685,7 @@ impl Ground {
 
     /// Un disco del que todavía no se ha mirado nada.
     pub fn unknown(drive: &Drive) -> Self {
-        Self { drive: drive.clone(), windows: false, strata: Vec::new(), pending: drive.total.saturating_sub(drive.free), unseen: 0, closed: Vec::new(), no_points: false, past: None }
+        Self { drive: drive.clone(), windows: false, strata: Vec::new(), pending: drive.total.saturating_sub(drive.free), unseen: 0, closed: Vec::new(), elsewhere: Vec::new(), no_points: false, past: None }
     }
 
     /// Lo que se lleva medido, por capas. Al acabar, con lo que hay dentro de cada cosa y lo que ocupan
@@ -678,7 +700,8 @@ impl Ground {
         for (i, root) in st.roots.iter().enumerate() {
             let layer = &mut strata[at(root.layer)];
             layer.bytes += root.bytes;
-            let stone = Stone { name: root.name.clone(), path: root.path.clone(), bytes: root.bytes, what: root.what.clone(), inside: inside.remove(&(i as u32)).unwrap_or_default(), grown: 0, twins: st.twins.get(&root.node).copied().unwrap_or(0) };
+            let (twins, held) = st.twins.get(&root.node).copied().unwrap_or_default();
+            let stone = Stone { name: root.name.clone(), path: root.path.clone(), bytes: root.bytes, what: root.what.clone(), inside: inside.remove(&(i as u32)).unwrap_or_default(), grown: 0, twins, held };
             match known.get(&(root.layer, &root.what)) {
                 Some(same) if !root.what.is_loose() => layer.stones[*same].join(stone),
                 _ => {
@@ -695,7 +718,7 @@ impl Ground {
             rest.bytes += left;
             let points = points.unwrap_or(0).min(left);
             for (part, bytes, path) in [(Part::RestorePoints, points, ""), (Part::System, left - points, home)] {
-                rest.stones.push(Stone { name: winpath::file_name(path), path: path.into(), bytes, what: What::Windows(part), inside: Vec::new(), grown: 0, twins: 0 });
+                rest.stones.push(Stone { name: winpath::file_name(path), path: path.into(), bytes, what: What::Windows(part), inside: Vec::new(), grown: 0, twins: 0, held: 0 });
             }
             left = 0;
         }
@@ -706,7 +729,7 @@ impl Ground {
         strata.retain(|s| s.bytes > 0);
         let mut closed = st.closed.clone();
         closed.sort();
-        Self { drive: drive.clone(), windows: !home.is_empty(), strata, pending: left, unseen: closed.len(), closed, no_points: done && no_points, past: None }
+        Self { drive: drive.clone(), windows: !home.is_empty(), strata, pending: left, unseen: closed.len(), closed, elsewhere: st.elsewhere.clone(), no_points: done && no_points, past: None }
     }
 }
 
@@ -721,6 +744,7 @@ impl Stone {
         }
         self.bytes += other.bytes;
         self.twins += other.twins;
+        self.held += other.held;
         self.inside.push(folder(&other));
         self.inside = sorted(std::mem::take(&mut self.inside));
     }
