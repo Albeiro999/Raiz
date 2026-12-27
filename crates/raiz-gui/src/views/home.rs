@@ -452,6 +452,7 @@ impl RaizApp {
         if resp.on_hover_text(lang.pick("Ver en qué se va tu disco", "See what fills your disk")).clicked() {
             *go = Some(Go::Page(Page::Disk));
         }
+        new_link(ui, go);
         // Debajo, o detrás de la barra si ahí cabe.
         let room = kit::btn(lang.pick("Hacer sitio", "Make room")).icon(icons::SHOVEL).primary().small().tall(26.0);
         let at = if below { pos2(bar.right() + 18.0, y - 3.0) } else { pos2(x0, y + 42.0) };
@@ -463,7 +464,6 @@ impl RaizApp {
                 *go = Some(Go::Room);
             }
         }
-        new_link(ui, go);
         let used = 1.0 - d.free as f32 / d.total as f32;
         kit::bar(&painter, bar, used, p.border, if used > 0.9 { p.danger } else { p.accent });
         let (count, bytes) = self.kept();

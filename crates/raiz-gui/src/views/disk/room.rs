@@ -71,6 +71,13 @@ pub(super) struct Won {
     stuck: usize,
 }
 
+/// Lo que se coge para arrastrar la hierba.
+struct Grip {
+    pill: Rect,
+    text: Arc<Galley>,
+    resp: Response,
+}
+
 /// Lo que falta por saber para poder proponer algo. `on`: se está mirando.
 pub(super) struct Wait {
     text: String,
@@ -482,22 +489,73 @@ impl RaizApp {
                 }
             }
         }
+        let line = shown.scene.band(Slice::Free).map_or(canvas.top(), |b| b.bottom);
+        let aim = room.goal.map_or(line, |goal| level(canvas, goal, g.drive.total)).clamp(canvas.top() + 15.0, canvas.bottom() - 15.0);
+        // Antes que la lista, para que el tabulador siga lo que se ve.
+        let grip = ready.then(|| self.room_grip(ui, canvas, aim, room, g, act));
         lit = self.room_column(ui, column, room, g, wait, lit, act).or(lit);
         if let Some(o) = lit.filter(|_| shown.t >= 1.0).and_then(|i| room.offers.as_ref()?.get(i)) {
             let mut m = Mesh::default();
             shown.scene.pieces.iter().filter(|q| stone_of(q).is_some_and(|s| o.is_of(s))).for_each(|q| strata::stone_lit(&mut m, q, &p, kit::feather(ui)));
             ground.add(Shape::mesh(m));
         }
-        let line = shown.scene.band(Slice::Free).map_or(canvas.top(), |b| b.bottom);
         // Hasta dónde se quiere que baje la hierba, por debajo de los nombres.
-        let aim = room.goal.map_or(line, |goal| level(canvas, goal, g.drive.total)).clamp(canvas.top() + 15.0, canvas.bottom() - 15.0);
         if ready && room.goal.is_some() && (aim - line).abs() > 3.0 {
             // La tierra es oscura en los dos temas.
             let c = if aim > line { Palette::dark().warn } else { p.accent };
             ground.extend(Shape::dashed_line(&[pos2(canvas.left() + 28.0, aim), pos2(canvas.right(), aim)], Stroke::new(1.5, c), 6.0, 5.0));
         }
         self.stone_signs(ui, ground, shown, &stone_of, 1.0);
-        self.room_sky(ui, ground, canvas, column.left(), line, aim, room, g, ready, act);
+        self.room_sky(ui, ground, canvas, column.left(), line, room, g);
+        let Some(grip) = grip else { return };
+        let on = ui.ctx().animate_bool_with_time(grip.resp.id, grip.resp.hovered() || grip.resp.dragged() || grip.resp.has_focus(), ui.style().animation_time);
+        ground.rect(grip.pill, 14, p.accent.lerp_to_gamma(p.accent_hover, on), Stroke::new(1.5, p.bg.gamma_multiply(0.5)), egui::StrokeKind::Outside);
+        for (icon, dy) in [(icons::CARET_UP, -5.0), (icons::CARET_DOWN, 5.0)] {
+            ground.text(pos2(grip.pill.left() + 18.0, aim + dy), Align2::CENTER_CENTER, icon, theme::icon(11.0), p.on_accent);
+        }
+        ground.galley(pos2(grip.pill.left() + 30.0, aim - grip.text.size().y / 2.0), grip.text, p.on_accent);
+        if grip.resp.has_focus() {
+            ground.rect_stroke(grip.pill.expand(3.0), 17, Stroke::new(2.0, p.info), egui::StrokeKind::Outside);
+        }
+    }
+
+    /// Por dónde se coge la hierba, con el ratón, el teclado o un lector de pantalla. Se pinta después, encima de todo.
+    fn room_grip(&self, ui: &Ui, canvas: Rect, aim: f32, st: &RoomState, g: &Ground, act: &mut Option<super::Act>) -> Grip {
+        const STEP: u64 = 5 * GB;
+        let (p, lang) = (Palette::of(ui), self.lang);
+        let (now, total) = (g.drive.free, g.drive.total);
+        let text = st.goal.map_or_else(|| lang.pick("Arrastra", "Drag").to_string(), |goal| gigs(lang, goal));
+        let text = kit::galley(ui.painter(), text, theme::strong(13.5), p.on_accent);
+        let w = text.size().x + 42.0;
+        let pill = Rect::from_center_size(pos2(canvas.right() - 20.0 - w / 2.0, aim), vec2(w, 28.0));
+        let resp = ui.interact(pill.expand2(vec2(8.0, 4.0)), ui.scope_id().with("hierba"), Sense::drag());
+        let value = st.goal.or(st.after.as_ref().map(|a| a.drive.free)).unwrap_or(now);
+        resp.widget_info(|| WidgetInfo::slider(true, value as f64 / GB as f64, lang.fill("Cuánto quieres tener libre: {}", "How much free space you want: {}", &[&fmt_size(lang, value)])));
+        ui.ctx().accesskit_node_builder(resp.id, |n| {
+            n.add_action(Action::Increment);
+            n.add_action(Action::Decrement);
+        });
+        let mut goal = resp.interact_pointer_pos().filter(|_| resp.dragged()).map(|at| wished(canvas, at.y, total));
+        if resp.has_focus() {
+            ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { vertical_arrows: true, horizontal_arrows: true, ..Default::default() }));
+        }
+        // Más sitio es la hierba más abajo.
+        let presses = |keys: [Key; 2], action: Action| {
+            let pressed = if resp.has_focus() { ui.input_mut(|i| keys.map(|k| i.count_and_consume_key(Modifiers::NONE, k)).iter().sum::<usize>()) } else { 0 };
+            (pressed + ui.input(|i| i.num_accesskit_action_requests(resp.id, action))) as u64
+        };
+        let (more, less) = (presses([Key::ArrowDown, Key::ArrowRight], Action::Increment), presses([Key::ArrowUp, Key::ArrowLeft], Action::Decrement));
+        // Al múltiplo de cinco que toca: de 61,4 se pasa a 65, no a 66,4.
+        match more.cmp(&less) {
+            std::cmp::Ordering::Greater => goal = Some((value / STEP).saturating_add(more - less) * STEP),
+            std::cmp::Ordering::Less => goal = Some(value.div_ceil(STEP).saturating_sub(less - more) * STEP),
+            std::cmp::Ordering::Equal => {}
+        }
+        if let Some(goal) = goal {
+            // Ni menos de lo que hay ni más de lo que cabe.
+            *act = Some(super::Act::Room(Act::Goal(Some(goal.clamp(now, total)))));
+        }
+        Grip { pill, text, resp: resp.on_hover_cursor(CursorIcon::ResizeVertical) }
     }
 
     /// La columna: qué se puede quitar y, abajo, cómo quedará. `lit`: lo señalado en el corte. Da la fila señalada.
@@ -656,9 +714,9 @@ impl RaizApp {
         out
     }
 
-    /// Lo que se ve en el cielo y la hierba, que se arrastra. `line`: por dónde va ahora; `aim`: hasta dónde se quiere.
+    /// Lo que se ve en el cielo: cuánto quedará libre y cuánto se gana. `line`: por dónde va la hierba.
     #[allow(clippy::too_many_arguments)]
-    fn room_sky(&self, ui: &Ui, ground: &Painter, canvas: Rect, beside: f32, line: f32, aim: f32, st: &RoomState, g: &Ground, ready: bool, act: &mut Option<super::Act>) {
+    fn room_sky(&self, ui: &Ui, ground: &Painter, canvas: Rect, beside: f32, line: f32, st: &RoomState, g: &Ground) {
         let (p, lang) = (Palette::of(ui), self.lang);
         let (now, total) = (g.drive.free, g.drive.total);
         let after = st.after.as_ref().unwrap_or(g);
@@ -686,50 +744,6 @@ impl RaizApp {
             }
             ground.galley_with_override_text_color(at, title, color);
         }
-        if !ready {
-            return;
-        }
-
-        // ---- Por dónde se coge
-        let text = st.goal.map_or_else(|| lang.pick("Arrastra", "Drag").to_string(), |goal| gigs(lang, goal));
-        let t = kit::galley(ground, text, theme::strong(13.5), p.on_accent);
-        let w = t.size().x + 42.0;
-        let pill = Rect::from_center_size(pos2(canvas.right() - 20.0 - w / 2.0, aim), vec2(w, 28.0));
-        let resp = ui.interact(pill.expand2(vec2(8.0, 4.0)), ui.scope_id().with("hierba"), Sense::drag());
-        let value = st.goal.unwrap_or(free);
-        resp.widget_info(|| WidgetInfo::slider(true, value as f64 / GB as f64, lang.fill("Cuánto quieres tener libre: {}", "How much free space you want: {}", &[&fmt_size(lang, value)])));
-        ui.ctx().accesskit_node_builder(resp.id, |n| {
-            n.add_action(Action::Increment);
-            n.add_action(Action::Decrement);
-        });
-        let mut goal = resp.interact_pointer_pos().filter(|_| resp.dragged()).map(|at| wished(canvas, at.y, total));
-        if resp.has_focus() {
-            ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { vertical_arrows: true, horizontal_arrows: true, ..Default::default() }));
-        }
-        // Más sitio es la hierba más abajo.
-        let presses = |keys: [Key; 2], action: Action| {
-            let pressed = if resp.has_focus() { ui.input_mut(|i| keys.map(|k| i.count_and_consume_key(Modifiers::NONE, k)).iter().sum::<usize>()) } else { 0 };
-            (pressed + ui.input(|i| i.num_accesskit_action_requests(resp.id, action))) as u64
-        };
-        let (more, less) = (presses([Key::ArrowDown, Key::ArrowRight], Action::Increment), presses([Key::ArrowUp, Key::ArrowLeft], Action::Decrement));
-        if more != less {
-            const STEP: u64 = 5 * GB;
-            goal = Some((value / STEP * STEP).saturating_add(more * STEP).saturating_sub(less * STEP));
-        }
-        if let Some(goal) = goal {
-            // Ni menos de lo que hay ni más de lo que cabe.
-            *act = Some(super::Act::Room(Act::Goal(Some(goal.clamp(now, total)))));
-        }
-        let on = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() || resp.dragged() || resp.has_focus(), ui.style().animation_time);
-        ground.rect(pill, 14, p.accent.lerp_to_gamma(p.accent_hover, on), Stroke::new(1.5, p.bg.gamma_multiply(0.5)), egui::StrokeKind::Outside);
-        for (icon, dy) in [(icons::CARET_UP, -5.0), (icons::CARET_DOWN, 5.0)] {
-            ground.text(pos2(pill.left() + 18.0, pill.center().y + dy), Align2::CENTER_CENTER, icon, theme::icon(11.0), p.on_accent);
-        }
-        ground.galley(pos2(pill.left() + 30.0, pill.center().y - t.size().y / 2.0), t, p.on_accent);
-        if resp.has_focus() {
-            ground.rect_stroke(pill.expand(3.0), 17, Stroke::new(2.0, p.info), egui::StrokeKind::Outside);
-        }
-        resp.on_hover_cursor(CursorIcon::ResizeVertical);
     }
 
     /// Lo que se ha ganado la última vez, en cuanto se sabe.

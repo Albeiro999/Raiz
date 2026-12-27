@@ -115,6 +115,12 @@ impl Ui {
         self.settle();
     }
 
+    /// Hacer sitio en un disco ya medido.
+    fn open_room(&mut self) {
+        self.click("Hacer sitio");
+        self.wait_for("Archivos temporales, ");
+    }
+
     /// Pulsa con el ratón, tarda en soltar y mientras tanto le tiembla la mano.
     fn slow_click(&mut self, start: &str) {
         let b = self.find(start)[0].bounds().expect("se ve");
@@ -172,6 +178,9 @@ impl Ui {
 /// Todas las pantallas, con las del asistente.
 fn every_screen() -> Vec<(&'static str, Ui)> {
     let mut v: Vec<(&str, Ui)> = Page::ALL.iter().zip(["Inicio", "Programas", "Disco", "Limpieza", "Arranque", "Historial vacío", "Ajustes"]).map(|(p, n)| (n, Ui::new(*p))).collect();
+    let mut ui = Ui::new(Page::Disk);
+    ui.open_room();
+    v.push(("Hacer sitio", ui));
     for (shot, ready) in [("history", "Devolver "), ("wizard-prepare", "1. "), ("wizard", "Quitar "), ("wizard-look", "Cerrar"), ("wizard-done", "Listo")] {
         let mut ui = Ui::open(Page::Home, Some(shot));
         ui.wait_for(ready);
@@ -206,6 +215,10 @@ fn el_tabulador_sigue_lo_que_se_ve() {
         for w in order.windows(2) {
             let ((a, an), (b, bn)) = (&w[0], &w[1]);
             let same_row = (a.top() - b.top()).abs() < 22.0;
+            // La hierba se coge en el dibujo y la lista es otra columna, con su botón siempre a la vista debajo.
+            if screen == "Hacer sitio" && (an.starts_with("Cuánto quieres tener libre") || bn == "Hacer sitio") {
+                continue;
+            }
             // La casilla de un grupo está a la izquierda de su cabecera.
             assert!(if same_row { b.left() > a.left() } else { b.top() > a.top() }, "{screen}: de «{an}» {a:?} se salta a «{bn}» {b:?}");
         }
@@ -556,6 +569,87 @@ fn el_disco_se_recorre_con_el_teclado() {
     ui.click("Disco: D:");
     ui.wait_for("El propio disco, ");
     assert!(ui.find("Windows, ").is_empty() && ui.find("Lo que guardan los programas, ").is_empty(), "{}", ui.dump());
+}
+
+/// Hacer sitio de principio a fin, sin ratón: se dice cuánto, se ve qué se va, se pregunta y se hace.
+#[test]
+fn se_hace_sitio_sin_raton() {
+    let mut ui = Ui::new(Page::Home);
+    ui.open_room();
+    assert_eq!(ui.app.page, Page::Disk);
+    let on = |ui: &Ui, names: [&str; 5]| names.map(|n| match ui.find(&format!("{n}, "))[..] {
+        [n] => n.role() == Role::CheckBox && n.toggled() == Some(Toggled::True),
+        _ => panic!("{n}: {}", ui.dump()),
+    });
+    let list = ["Archivos temporales", "Cachés", "Hollow Grove", "Papelera", "Marea de Cobre"];
+    // De entrada, lo que no se usa y nada más.
+    assert_eq!(on(&ui, list), [true, true, true, false, false]);
+    assert_eq!(ui.find("73,8 GB libres. 12,4 GB más que ahora.").len(), 1, "{}", ui.dump());
+
+    // La hierba se mueve con las flechas y con lo que pida un lector de pantalla: de cinco en cinco, y Raíz marca lo justo.
+    ui.tab_to("Cuánto quieres tener libre: ");
+    assert_eq!(ui.focused().map(|n| n.role()), Some(Role::Slider));
+    ui.key(Key::ArrowUp, Modifiers::NONE);
+    ui.key(Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(ui.focused_name(), "Cuánto quieres tener libre: 65,0 GB");
+    assert_eq!(on(&ui, list), [true, false, false, false, false]);
+    let grass = ui.focus;
+    ui.run(vec![Event::AccessKitActionRequest(ActionRequest { action: Action::Increment, target_tree: TreeId::ROOT, target_node: grass, data: None })]);
+    ui.settle();
+    assert_eq!(ui.focused_name(), "Cuánto quieres tener libre: 70,0 GB");
+    assert_eq!(on(&ui, list), [true, false, true, false, false], "con el juego, las cachés ya no hacen falta");
+    for _ in 0..5 {
+        ui.key(Key::ArrowUp, Modifiers::NONE);
+    }
+    assert_eq!((ui.focused_name(), on(&ui, list)), ("Cuánto quieres tener libre: 61,4 GB", [false; 5]), "nunca menos de lo que hay");
+
+    // Lo que no llega se dice, y lo que falta lo elige quien la usa.
+    ui.click("100 GB libres");
+    assert_eq!(ui.find("73,1 GB libres. Faltan 26,9 GB para tener 100 GB. Elige tú algo más.").len(), 1, "{}", ui.dump());
+    ui.click("Marea de Cobre, ");
+    assert_eq!(on(&ui, list), [true, true, true, false, true]);
+    assert_eq!(ui.find("141 GB libres. 79,4 GB más que ahora.").len(), 1, "{}", ui.dump());
+    ui.click("Marea de Cobre, ");
+
+    // Se pregunta, y Escape lo deja todo como estaba.
+    ui.click("Hacer sitio");
+    assert_eq!(ui.focused_name(), "Cancelar");
+    let asked = ui.nodes.iter().find(|(_, n)| n.role() == Role::AlertDialog).map(|(_, n)| (Ui::name(n).to_string(), n.description().unwrap_or_default().to_string())).expect("no pregunta");
+    assert!(asked.0 == "¿Hacer sitio en C:?" && asked.1.starts_with("Desinstala Hollow Grove. ") && asked.1.contains("Borra 5,7 GB de archivos temporales y cachés."), "{asked:?}");
+    ui.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(on(&ui, list), [true, true, true, false, false]);
+    ui.click("Hacer sitio");
+    ui.key(Key::Tab, Modifiers::NONE);
+    assert_eq!(ui.focused_name(), "Hacer sitio");
+    ui.key(Key::Enter, Modifiers::NONE);
+    ui.wait_for("Ver cómo queda el disco");
+    assert_eq!(ui.find("1 programa ya no está").len(), 1, "{}", ui.dump());
+    ui.click("Ver cómo queda el disco");
+    ui.wait_for("Has hecho sitio: tenías 61,4 GB libres y ahora 73,1 GB.");
+    // Hecho, ya no hay nada de eso que ofrecer.
+    ui.wait_for("Hacer sitio");
+    ui.click("Hacer sitio");
+    ui.wait_for("Marea de Cobre, ");
+    assert!(["Archivos temporales, ", "Cachés, ", "Hollow Grove, "].iter().all(|n| ui.find(n).is_empty()), "{}", ui.dump());
+    ui.key(Key::Escape, Modifiers::NONE);
+    assert_eq!(ui.find("¿En qué se va tu disco?").len(), 1);
+}
+
+/// Haciendo sitio, cada disco tiene lo suyo, y en el que no hay nada que quitar se dice.
+#[test]
+fn cada_disco_ofrece_lo_suyo() {
+    let mut ui = Ui::new(Page::Disk);
+    ui.open_room();
+    ui.click("Marea de Cobre, ");
+    ui.click("Disco: D:");
+    ui.wait_for("Vastlands of Oru, ");
+    assert!(ui.find("Archivos temporales, ").is_empty() && ui.find("Marea de Cobre, ").is_empty(), "{}", ui.dump());
+    let of = |ui: &Ui, n: &str| ui.find(n).first().and_then(|n| n.toggled());
+    assert_eq!((of(&ui, "Vastlands of Oru, "), of(&ui, "Cumbres de Ferralón, ")), (Some(Toggled::True), Some(Toggled::False)));
+    // Lo que se marcó en el otro no viene con uno.
+    ui.click("Disco: C:");
+    ui.wait_for("Marea de Cobre, ");
+    assert_eq!(of(&ui, "Marea de Cobre, "), Some(Toggled::False));
 }
 
 /// Lo que ha crecido está arriba y lleva a verlo. Fuera de la portada del disco también se dice cuánto.
