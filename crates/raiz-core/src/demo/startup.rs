@@ -50,6 +50,15 @@ pub(super) fn add(c: &Ctx) {
 
 /// Lo que dicen de sí mismos los ejecutables de la demo.
 pub(super) fn file_info(path: &str) -> Option<FileInfo> {
+    // Los instaladores dicen qué programa instalan.
+    let setup = match winpath::file_name(path).to_lowercase().as_str() {
+        "vlc-3.0.20-win64.exe" => Some("VLC media player"),
+        "audacity-win-3.4.2-64bit.exe" => Some("Audacity"),
+        _ => None,
+    };
+    if let Some(product) = setup {
+        return Some(FileInfo { product: Some(product.into()), ..Default::default() });
+    }
     let (description, company) = match winpath::file_name(path).to_lowercase().as_str() {
         "spotify.exe" => ("Spotify", "Spotify AB"),
         "update.exe" if path.to_lowercase().contains(r"\discord\") => ("Discord", "Discord Inc."),

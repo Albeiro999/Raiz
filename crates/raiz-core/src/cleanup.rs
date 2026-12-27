@@ -1781,12 +1781,14 @@ mod tests {
         let p = crate::demo::demo_platform();
         let gs = find(&p, &|_| {});
         let kinds: Vec<_> = gs.iter().map(|g| g.kind).collect();
-        // Lo nuevo tiene sus propias pruebas; la demo se completa aparte.
-        for k in KINDS.into_iter().filter(|k| !matches!(k, JunkKind::SteamShaders | JunkKind::SteamDownloads | JunkKind::DeliveryCache)) {
+        // En la demo Steam no ha dejado descargas a medias.
+        for k in KINDS.into_iter().filter(|k| *k != JunkKind::SteamDownloads) {
             assert!(kinds.contains(&k), "{k:?}");
         }
         let total: u64 = gs.iter().map(|g| g.bytes).sum();
-        assert!((2 << 30..6 << 30).contains(&total), "{total}");
+        // Con las cachés de Discord (2 GB), los sombreadores de dos juegos (3 GB) y las copias para otros
+        // equipos (1,4 GB), unos 12,5 GB.
+        assert!((12 << 30..13 << 30).contains(&total), "{total}");
         let all: Vec<&str> = gs.iter().flat_map(|g| g.items.iter().map(|i| i.path.as_str())).collect();
         assert!(all.iter().all(|p| !p.contains("descarga-de-hoy") && !p.contains("build-cache")));
         let docs = gs.iter().find(|g| g.kind == JunkKind::TempDocuments).unwrap();
@@ -1802,6 +1804,7 @@ mod tests {
         assert_eq!(out.skipped, 0);
         assert!(p.fs.exists(r"C:\Users\Ana\AppData\Roaming\discord\Cache\Cache_Data\data_3"));
         assert!(out.freed > 2 << 30);
+        assert_eq!(p.sys.delivery_cache(), Some(0));
         assert!(p.sys.recycle_bin().is_some_and(|b| b.bytes == 0));
         assert!(p.fs.exists(r"C:\Users\Ana\AppData\Local\Temp\descarga-de-hoy.tmp") && p.fs.exists(r"C:\Users\Ana\Documents\Facturas 2024.xlsx"));
         assert!(p.fs.exists(r"C:\Users\Ana\AppData\Local\Google\Chrome\User Data\Default\Bookmarks"));

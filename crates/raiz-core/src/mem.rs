@@ -247,6 +247,15 @@ impl MemFs {
         self
     }
 
+    /// Solo el principio de un archivo grande: ocupa `size` y al leerlo da `head`.
+    pub fn add_file_head(&self, path: &str, head: Vec<u8>, size: u64, created: SystemTime) -> &Self {
+        self.add_file_bytes(path, head, created);
+        if let Some(n) = self.nodes.lock().unwrap().get_mut(&winpath::norm(path)) {
+            n.size = size;
+        }
+        self
+    }
+
     /// Un archivo de OneDrive que aquí solo es el nombre: con OneDrive cerrado no se puede ni leer.
     pub fn add_remote(&self, path: &str, size: u64, created: SystemTime) -> &Self {
         self.add_file(path, size, created);
