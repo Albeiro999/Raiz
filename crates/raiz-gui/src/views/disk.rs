@@ -771,7 +771,7 @@ impl RaizApp {
     fn layer_hint(&self, s: &Stratum) -> String {
         let lang = self.lang;
         match s.layer {
-            Layer::Kept => lang.fill("Se borra solo a los {} días", "Deleted by itself after {} days", &[&self.settings.quarantine_days]),
+            Layer::Kept => lang.fill("Se borra a los {} días, menos lo tuyo", "Deleted after {} days, except what is yours", &[&self.settings.quarantine_days]),
             _ => s.stones.iter().take(4).map(|x| stone_label(lang, x)).collect::<Vec<_>>().join(", "),
         }
     }
@@ -1109,12 +1109,12 @@ fn glyph(what: &What) -> &'static str {
 
 fn about_layer(lang: Lang, g: &Ground, l: Layer, days: u32) -> String {
     match l {
-        Layer::Yours => lang.pick("Tus documentos, fotos y descargas. Raíz nunca los toca: lo que te sobre, bórralo tú desde el Explorador.", "Your documents, photos and downloads. Raíz never touches them: delete what you no longer need from Explorer.").into(),
+        Layer::Yours => lang.pick("Tus documentos, fotos y descargas. Raíz nunca marca nada de aquí por su cuenta: lo que te sobre, bórralo tú desde el Explorador.", "Your documents, photos and downloads. Raíz never ticks anything here on its own: delete what you no longer need from Explorer.").into(),
         Layer::Programs => lang.pick("Los programas que tienes instalados.", "The programs you have installed.").into(),
-        Layer::Games => lang.pick("Suelen ser lo que más ocupa. Los que ya no juegas se pueden volver a descargar cuando quieras.", "They usually take up the most. You can download the ones you no longer play again whenever you like.").into(),
-        Layer::Data => lang.pick("Lo que los programas van dejando fuera de su carpeta, casi siempre en carpetas escondidas. Se va al quitar el programa con Raíz.", "What programs leave outside their own folder, almost always in hidden folders. It goes when you remove the program with Raíz.").into(),
+        Layer::Games => lang.pick("Suelen ser lo que más ocupa. Si quitas alguno y luego lo echas de menos, siempre se puede volver a descargar.", "They usually take up the most. If you remove one and miss it later, you can always download it again.").into(),
+        Layer::Data => lang.pick("Lo que los programas van dejando fuera de su carpeta, casi siempre en carpetas escondidas. Al quitar el programa con Raíz se va también, menos lo que sea tuyo.", "What programs leave outside their own folder, almost always in hidden folders. When you remove the program with Raíz it goes too, except what is yours.").into(),
         Layer::Trash => lang.pick("Lo que ya tiraste y los archivos de paso. Se quita en Limpieza.", "What you already threw away and temporary files. You can remove it in Clean-up.").into(),
-        Layer::Kept => lang.fill("Lo que ha quitado Raíz y aún se puede devolver. Se borra solo a los {} días.", "What Raíz has removed and can still be put back. It is deleted by itself after {} days.", &[&days]),
+        Layer::Kept => lang.fill("Lo que ha quitado Raíz y aún se puede devolver. Se borra a los {} días, al abrir Raíz. Lo tuyo se queda hasta que tú lo borres.", "What Raíz has removed and can still be put back. It is deleted after {} days, when you open Raíz. What is yours stays until you delete it.", &[&days]),
         Layer::Other => lang.pick("Lo que hay en el disco y no es de Windows, ni de un programa, ni está en tus carpetas de siempre.", "What is on the drive and belongs neither to Windows, nor to a program, nor to your usual folders.").into(),
         Layer::Windows => {
             let mut t = if g.windows {
@@ -1123,7 +1123,8 @@ fn about_layer(lang: Lang, g: &Ground, l: Layer, days: u32) -> String {
                 lang.pick("Lo que gasta el propio disco para saber qué tiene y dónde.", "What the drive itself uses to know what it holds and where.").to_string()
             };
             if g.unseen > 0 {
-                t += &lang.fill(" Aquí cuentan también {} que no se dejan leer.", " This also includes {} that cannot be read.", &[&lang.count(g.unseen, ("carpeta", "carpetas"), ("folder", "folders"))]);
+                t.push(' ');
+                t += &lang.count(g.unseen, ("carpeta que no se deja leer también cuenta aquí.", "carpetas que no se dejan leer también cuentan aquí."), ("folder that cannot be read counts here too.", "folders that cannot be read count here too."));
             }
             t
         }
@@ -1133,15 +1134,15 @@ fn about_layer(lang: Lang, g: &Ground, l: Layer, days: u32) -> String {
 /// Qué es una cosa, si no se explica sola.
 fn about(lang: Lang, layer: Layer, s: &Stone) -> String {
     let (es, en) = match (&s.what, layer) {
-        (What::Program(_), Layer::Data) => ("Lo que guarda este programa fuera de su carpeta. Se va al desinstalarlo con Raíz.", "What this program stores outside its folder. It goes when you uninstall it with Raíz."),
+        (What::Program(_), Layer::Data) => ("Lo que guarda este programa fuera de su carpeta. Al desinstalarlo con Raíz se va también, menos lo que sea tuyo.", "What this program stores outside its folder. When you uninstall it with Raíz it goes too, except what is yours."),
         (What::Package, _) => ("Es de una app de la Store que no sale en tu lista: de Windows o de otra cuenta.", "It belongs to a Store app that is not in your list: part of Windows or from another account."),
         (What::Account, _) => ("Las cosas de otra persona que usa este equipo.", "The things of another person who uses this computer."),
         (What::Shared, _) => ("Las usan varios programas a la vez: quitarlas rompería alguno.", "Several programs use them at once: removing them would break some."),
         (What::Bin, _) => ("Lo que ya tiraste. Sigue ocupando hasta que se vacía.", "What you already threw away. It takes up space until it is emptied."),
         (What::Temp, _) => ("Archivos de paso de Windows y de los programas.", "Temporary files from Windows and your programs."),
         (What::Windows(Part::Hibernation), _) => (
-            "Aquí guarda Windows lo que tienes abierto al hibernar y para encender más rápido. Si te hace falta el sitio, se puede apagar: abre el Terminal como administrador, pega la orden y pulsa Intro. En un portátil es mejor dejarlo.",
-            "Windows keeps what you have open here when it hibernates, and to start faster. If you need the space you can turn it off: open Terminal as administrator, paste the command and press Enter. On a laptop it is better left on.",
+            "Aquí guarda Windows lo que tienes abierto al hibernar y para encender más rápido. Si te hace falta el sitio, se puede apagar: abre «Símbolo del sistema» como administrador, pega la orden y pulsa Intro. En un portátil es mejor dejarlo.",
+            "Windows keeps what you have open here when it hibernates, and to start faster. If you need the space you can turn it off: open “Command Prompt” as administrator, paste the command and press Enter. On a laptop it is better left on.",
         ),
         (What::Windows(Part::PageFile), _) => ("La usa Windows cuando la memoria se queda corta. Es mejor no tocarla.", "Windows uses it when memory runs short. It is better left alone."),
         (What::Windows(Part::OldWindows), _) => (
@@ -1153,7 +1154,7 @@ fn about(lang: Lang, layer: Layer, s: &Stone) -> String {
         (What::Windows(Part::Installers), _) => ("Windows los necesita para reparar, actualizar o quitar programas. No conviene borrarlos a mano.", "Windows needs them to repair, update or remove programs. Do not delete them by hand."),
         (What::Windows(Part::System), _) if s.path.is_empty() => ("Con ellos sabe qué archivos tiene y dónde están.", "They tell it which files it holds and where they are."),
         (What::Windows(Part::System), _) => ("El propio Windows y lo que no se deja leer.", "Windows itself and what cannot be read."),
-        (What::Folder | What::File, Layer::Data) => ("No se sabe de qué programa es. Si es de uno que ya no está, saldrá en Limpieza.", "It is not known which program it belongs to. If that program is gone, it will show up in Clean-up."),
+        (What::Folder | What::File, Layer::Data) => ("No se sabe de qué programa es. Si Raíz encuentra pruebas de que es de uno que ya no está, saldrá en Limpieza.", "It is not known which program it belongs to. If Raíz finds proof that it is from one that is gone, it will show up in Clean-up."),
         _ => return String::new(),
     };
     lang.pick(es, en).into()

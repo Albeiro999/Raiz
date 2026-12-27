@@ -18,7 +18,7 @@ Las **apps de la Store** las quita Windows, y con ellas todo lo que guardaban. P
 
 Windows se guarda además una copia de las que trae de fábrica, por si creas otra cuenta, y también la de cualquier app que tuviera una cuenta ya borrada. Si nadie más la usa, Raíz borra esa copia. Las cuentas que crees después no traerán la app: se instala gratis desde la Store. Si la usa otra cuenta del equipo, sus archivos se quedan, y te lo dice.
 
-Los **juegos de Epic** no salen en la lista de Windows. Raíz los encuentra en los apuntes de su lanzador y los quita sin abrirlo: borra los archivos que puso Epic, que están en una lista dentro de la carpeta del juego, y nada más. Tus mods y tus partidas se quedan y los revisas después. Si esa lista no se puede leer, Raíz no adivina: te ofrece quitar la carpeta entera, y entonces la guarda por si acaso. Los de Steam, Ubisoft o EA se los pide a su lanzador.
+Muchos **juegos de Epic** no salen en la lista de Windows. Raíz los encuentra en los apuntes de su lanzador y los quita sin abrirlo: borra los archivos que puso Epic, que están en una lista dentro de la carpeta del juego, y nada más. Esos no los guarda: para volver a jugar hay que bajarlos otra vez. Tus mods y tus partidas se quedan y los revisas después. Si esa lista no se puede leer, Raíz no adivina: te ofrece quitar la carpeta entera, y entonces la guarda por si acaso. Los que sí salen en la lista de Windows, y los de Steam, Ubisoft o EA, se los pide a su lanzador.
 
 ## Dónde busca
 
@@ -80,15 +80,15 @@ Esas carpetas solo las pueden abrir Windows y los administradores del equipo.
 
 El punto de restauración es otra red, y es de Windows: devuelve todo el sistema a como estaba. Windows hace uno al día como mucho, y a veces dice que lo ha hecho y no es verdad: Raíz lo comprueba y te lo cuenta.
 
-Hay dos cosas que no se pueden deshacer: los archivos temporales de **Limpieza** y todo lo que quites con el borrado definitivo de **Ajustes**. En los dos casos se avisa antes.
+Hay tres cosas que no se pueden deshacer: los archivos temporales de **Limpieza**, los archivos que puso Epic en un juego suyo, que se vuelven a descargar, y todo lo que quites con el borrado definitivo de **Ajustes**. Siempre se avisa antes.
 
 ## Las demás páginas
 
 **Disco.** Lo ocupado y lo libre los dice Windows. Lo demás lo mide Raíz carpeta a carpeta y lo reparte en capas: tus cosas, programas, juegos, lo que guardan los programas, papelera y temporales, y otras carpetas. Lo que falta hasta llegar a lo ocupado es de Windows: sus archivos, la hibernación, la memoria de reserva, los puntos de restauración… Por eso la suma cuadra siempre. De cada cosa cuenta lo que ocupa de verdad: lo que solo está en la nube no ocupa, y un archivo con varios nombres cuenta una vez. Esta página solo mira. Para quitar algo te lleva al programa, a la carpeta o a la pantalla de Windows que toca.
 
-**Qué ha crecido.** Al acabar de medir, Raíz apunta cómo está el disco, y las veces siguientes lo compara con lo de hace una semana. Cuenta lo que ha engordado medio giga o más. Ante la duda se calla: algo que solo ha cambiado de nombre, de sitio o de dueño no ha crecido. Esos apuntes no salen de tu equipo.
+**Qué ha crecido.** Al acabar de medir, Raíz apunta cómo está el disco, y las veces siguientes lo compara con lo de hace una semana. Cuenta lo que ha engordado medio giga o más (en un disco de 2 TB, dos gigas o más). Ante la duda se calla: algo que solo ha cambiado de nombre, de sitio o de dueño no ha crecido. Esos apuntes no salen de tu equipo.
 
-**Sobras de programas que ya no están.** Accesos directos, entradas de arranque, tareas, servicios y entradas de la lista de programas que apuntan a algo que ya no existe. También las carpetas de programas que Windows recuerda haber abierto y que ya no están, los juegos que Steam o Epic ya no tienen apuntados, los mods de un juego que quitaste y los instaladores que siguen en Descargas. Nada de eso se marca solo, y un juego o un instalador que se haya usado en el último mes ni se enseña.
+**Sobras de programas que ya no están.** Accesos directos, entradas de arranque, tareas, servicios y entradas de la lista de programas que apuntan a algo que ya no existe. También las carpetas de programas que Windows recuerda haber abierto y que ya no están, los juegos que Steam o Epic ya no tienen apuntados, los mods de un juego que quitaste y los instaladores que siguen en Descargas. Lo que apunta a algo que ya no existe sale marcado. Las carpetas, los juegos, los mods y los instaladores, nunca; y un juego o un instalador que se haya usado en el último mes ni se enseña. Si aparece una biblioteca de Steam entera, puede ser la de otro Windows que tengas en ese disco: míralo antes de marcarla.
 
 **Archivos temporales.** Una lista cerrada de sitios. En las carpetas temporales solo entra lo que lleva 7 días sin cambios, no está en uso y no lo nombra nada que tenga que ejecutarse. Si aparece un documento, va aparte y sin marcar. También las cachés de los navegadores y de otros programas y los sombreadores de los juegos: se vuelven a hacer solos, y tampoco se marcan. Lo de un programa que está abierto no se toca.
 
@@ -115,7 +115,7 @@ Se conecta a Internet para una sola cosa: preguntar a GitHub si hay una versión
 | `C:\ProgramData\Raiz` | Lo guardado por si acaso, el historial, y cómo estaban tus programas y tus discos la última vez |
 | `D:\$Raiz`, y lo mismo en otros discos | Lo guardado por si acaso que era de ese disco. Está oculta, y solo existe mientras guarda algo |
 
-Su desinstalador se lo lleva todo. Si aún hay algo guardado por si acaso, te pregunta antes.
+Su desinstalador se lo lleva todo. Si aún hay algo guardado por si acaso, te pregunta antes. Conecta primero los discos en los que guardó algo: a uno que no está puesto no puede llegar, y ahí se quedaría.
 
 ## Lo que no hace
 

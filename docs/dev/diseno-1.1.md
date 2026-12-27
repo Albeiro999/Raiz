@@ -109,7 +109,7 @@ Nuevos grupos de temporales (para siempre, se vuelven a crear solos):
 | Descargas a medias de Steam | `steamapps\downloading`, `temp`, `workshop\downloads`, `workshop\temp`; solo con Steam cerrado y sin nada pendiente en ningún manifiesto | sin marcar |
 | Copias de actualizaciones para otros equipos | Optimización de distribución, con la orden de Windows (`Delete-DeliveryOptimizationCache`) | marcado |
 | Instaladores de controladores | se añade `ProgramData\NVIDIA Corporation\Downloader`, sin `config` ni `status.json` | como hoy |
-| Cachés de más programas | Epic, NuGet, Yarn, Cargo, Gradle, Go, Adobe (Media Cache) | sin marcar |
+| Cachés de más programas | Epic, NuGet, Cargo, Gradle, Adobe (Media Cache) | sin marcar |
 
 Nuevas sobras (recuperables, **nunca marcadas de serie**):
 

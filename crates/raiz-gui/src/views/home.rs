@@ -15,7 +15,7 @@ use raiz_core::model::Program;
 
 use crate::app::{IDLE_DAYS, Inventory, Page, RaizApp, plant_seed};
 use crate::garden::{Ground, Plant, Plot, Roots, Vigor, disc, sky};
-use crate::i18n::{Lang, fmt_ago, fmt_size, since_day};
+use crate::i18n::{Lang, fmt_ago, fmt_size, not_there, since_day};
 use crate::theme::{self, Palette, Soil};
 use crate::views::programs::Filter;
 use crate::{icons, kit, worker};
@@ -123,10 +123,6 @@ fn choose<'a>(all: Vec<&'a Program>, news: &HashMap<String, DateTime<Utc>>, n: u
         }
         apart = rest.len();
     }
-}
-
-fn new_tip(lang: Lang, when: DateTime<Utc>, now: DateTime<Utc>) -> String {
-    lang.fill("Nuevo: no estaba {}, la última vez que abriste Raíz.", "New: it was not there {}, the last time you opened Raíz.", &[&since_day(lang, when, now, true)])
 }
 
 /// El nombre sin la versión ni lo que va entre paréntesis al final: en una frase sobra.
@@ -353,7 +349,7 @@ impl RaizApp {
             ui.label(RichText::new(text).font(theme::body(13.5)).color(p.dim));
         }
         if let Some(since) = self.inv.news.get(&prog.id) {
-            ui.label(RichText::new(new_tip(self.lang, *since, Utc::now())).font(theme::body(13.5)).color(p.text));
+            ui.label(RichText::new(format!("{} {}", self.lang.pick("Nuevo.", "New."), not_there(self.lang, *since, Utc::now()))).font(theme::body(13.5)).color(p.text));
         }
         if prog.is_broken {
             ui.label(RichText::new(self.lang.pick("Su desinstalador ya no existe.", "Its uninstaller is gone.")).font(theme::body(13.5)).color(p.warn));
@@ -693,16 +689,10 @@ mod tests {
         // De hace casi un año va con el año, y sigue siendo una frase.
         let old = "2025-12-20T12:00:00Z".parse().unwrap();
         let later = "2026-12-27T12:00:00Z".parse().unwrap();
-        assert_eq!(new_tip(Lang::Es, old, later), "Nuevo: no estaba el 20/12/2025, la última vez que abriste Raíz.");
-        assert_eq!(new_tip(Lang::En, old, later), "New: it was not there on 20 Dec 2025, the last time you opened Raíz.");
         assert_eq!(news_line(Lang::Es, &["A"], 3, old, later), "1 programa nuevo desde el 20/12/2025: A.");
         for (long, short) in [("WinRAR 7.01 (64-bit)", "WinRAR"), ("Free PDF Converter 3.2", "Free PDF Converter"), ("Mozilla Firefox (x64 es-ES)", "Mozilla Firefox"), ("Portal 2", "Portal 2"), ("2048", "2048"), ("(x64)", "(x64)")] {
             assert_eq!(short_name(long), short);
         }
-        let when = "2026-12-20T12:00:00Z".parse().unwrap();
-        let later = "2026-12-27T12:00:00Z".parse().unwrap();
-        assert_eq!(new_tip(Lang::Es, when, later), "Nuevo: no estaba el 20 de diciembre, la última vez que abriste Raíz.");
-        assert_eq!(new_tip(Lang::En, when, later), "New: it was not there on December 20, the last time you opened Raíz.");
     }
 
     #[test]

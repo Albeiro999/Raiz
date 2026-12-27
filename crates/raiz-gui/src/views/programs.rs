@@ -603,7 +603,7 @@ impl RaizApp {
         let lang = self.lang;
         let mut parts = vec![q.name.clone()];
         parts.extend(self.inv.size(q).map(|b| match self.split(q) {
-            Some((own, out)) => lang.fill("ocupa {}: {} el programa y {} lo que guarda", "takes up {}: {} the program and {} what it keeps", &[&fmt_size(lang, b), &fmt_size(lang, own), &fmt_size(lang, out)]),
+            Some((own, out)) => lang.fill("ocupa {}: {} el programa y {} lo que guarda", "takes up {}: {} the program and {} what it stores", &[&fmt_size(lang, b), &fmt_size(lang, own), &fmt_size(lang, out)]),
             None => fmt_size(lang, b),
         }));
         parts.push(self.last_use(q).0);
@@ -802,7 +802,7 @@ impl RaizApp {
                     ui.add_space(6.0);
                 }
                 if let Some(when) = self.inv.news.get(&q.id) {
-                    kit::notice(ui, icons::PLANT, p.info, &not_there(lang, *when));
+                    kit::notice(ui, icons::PLANT, p.info, &not_there(lang, *when, chrono::Utc::now()));
                     ui.add_space(6.0);
                 }
                 if self.inv.idle(q) {
@@ -889,7 +889,7 @@ impl RaizApp {
             let (r, _) = ui.allocate_exact_size(vec2(w, 10.0), Sense::hover());
             let color = if self.inv.idle(q) { p.warn } else { p.accent };
             kit::split_bar(ui.painter(), Rect::from_center_size(r.center(), vec2(w, 6.0)), 1.0, (own, out), p.border.gamma_multiply(0.7), color, p.panel);
-            let text = lang.fill("{} el programa · {} lo que guarda", "{} the program · {} what it keeps", &[&fmt_size(lang, own), &fmt_size(lang, out)]);
+            let text = lang.fill("{} el programa · {} lo que guarda", "{} the program · {} what it stores", &[&fmt_size(lang, own), &fmt_size(lang, out)]);
             ui.add(egui::Label::new(RichText::new(text).font(theme::body(13.0)).color(p.dim)).wrap());
         }
         let Some(dirs) = self.inv.data.get(&q.id).filter(|d| !d.is_empty()) else { return };

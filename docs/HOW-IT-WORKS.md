@@ -20,7 +20,7 @@ If the uninstaller is missing or broken, **Remove without its uninstaller** does
 
 Windows also keeps a copy of the apps it came with, in case you create another account, and of any app that a deleted account had. If nobody else uses the app, Raíz deletes that copy. Accounts you create later won't have it: it can be installed for free from the Store. If another account on the computer uses the app, its files stay, and Raíz tells you so.
 
-**Epic games** aren't in Windows' list. Raíz finds them in the notes their launcher keeps, and removes them without opening it: it deletes the files Epic put there, which are on a list inside the game's folder, and nothing else. Your mods and saved games stay, and you review them afterwards. If that list can't be read, Raíz doesn't guess: it offers to remove the whole folder, and then keeps it just in case. For Steam, Ubisoft or EA games it asks their launcher.
+Many **Epic games** aren't in Windows' list. Raíz finds them in the notes their launcher keeps, and removes them without opening it: it deletes the files Epic put there, which are on a list inside the game's folder, and nothing else. Those aren't kept: to play again you have to download them again. Your mods and saved games stay, and you review them afterwards. If that list can't be read, Raíz doesn't guess: it offers to remove the whole folder, and then keeps it just in case. For the ones that are in Windows' list, and for Steam, Ubisoft or EA games, it asks their launcher.
 
 ## Where it looks
 
@@ -82,15 +82,15 @@ Only Windows and the PC's administrators can open those folders.
 
 The restore point is another safety net, and it belongs to Windows: it takes the whole system back to how it was. Windows makes one a day at most, and sometimes says it made one when it didn't: Raíz checks, and tells you.
 
-Two things can't be undone: temporary files from **Clean-up**, and anything you remove with permanent deletion turned on in **Settings**. Both warn you first.
+Three things can't be undone: temporary files from **Clean-up**, the files Epic put in one of its games, which can be downloaded again, and anything you remove with permanent deletion turned on in **Settings**. It always warns you first.
 
 ## The other pages
 
 **Disk.** Used and free space are what Windows says. Raíz measures the rest folder by folder and sorts it into layers: your things, programs, games, what programs keep, recycle bin and temporary files, and other folders. What is missing to reach the used space belongs to Windows: its files, hibernation, virtual memory, restore points… That is why it always adds up. Everything counts for what it really takes: what is only in the cloud takes nothing, and a file with several names counts once. This page only looks. To remove something it takes you to the program, to the folder or to the right page in Windows.
 
-**What has grown.** When it finishes measuring, Raíz notes down how the disk is, and from then on compares it with how it was a week earlier. It lists what has grown by half a gigabyte or more. When in doubt it says nothing: something that only changed its name, place or owner hasn't grown. Those notes never leave your PC.
+**What has grown.** When it finishes measuring, Raíz notes down how the disk is, and from then on compares it with how it was a week earlier. It lists what has grown by half a gigabyte or more (on a 2 TB drive, two gigabytes or more). When in doubt it says nothing: something that only changed its name, place or owner hasn't grown. Those notes never leave your PC.
 
-**Leftovers from programs that are gone.** Shortcuts, startup entries, tasks, services and entries in the list of programs that point to something that no longer exists. Also folders of programs Windows remembers opening and that are gone, games that Steam or Epic no longer have on record, mods of a game you removed, and installers still sitting in Downloads. None of those is ticked on its own, and a game or an installer used in the last month isn't even shown.
+**Leftovers from programs that are gone.** Shortcuts, startup entries, tasks, services and entries in the list of programs that point to something that no longer exists. Also folders of programs Windows remembers opening and that are gone, games that Steam or Epic no longer have on record, mods of a game you removed, and installers still sitting in Downloads. What points to something that no longer exists comes ticked. Folders, games, mods and installers never do, and a game or an installer used in the last month isn't even shown. If a whole Steam library turns up, it may belong to another Windows you have on that drive: check before ticking it.
 
 **Temporary files.** A closed list of places. In temporary folders, only what hasn't changed in 7 days, isn't in use and isn't named by anything that still has to run. If a document turns up, it is set apart and left unticked. Also the caches of browsers and other programs, and the shaders of games: they are made again on their own, and aren't ticked either. What belongs to a program that is open isn't touched.
 
@@ -117,7 +117,7 @@ It goes online for one thing only: asking GitHub whether there is a new version,
 | `C:\ProgramData\Raiz` | What is kept just in case, the history, and how your programs and drives were the last time |
 | `D:\$Raiz`, and the same on other drives | What is kept just in case that was on that drive. It is hidden, and only exists while it keeps something |
 
-Its uninstaller takes it all away. If something is still kept just in case, it asks first.
+Its uninstaller takes it all away. If something is still kept just in case, it asks first. Connect the drives it kept something on beforehand: it can't reach one that isn't connected, and what is there would stay.
 
 ## What it doesn't do
 

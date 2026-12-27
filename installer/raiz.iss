@@ -86,8 +86,8 @@ en.MenuTask=Add "Uninstall with Raíz" to the File Explorer right-click menu
 es.MenuTask=Añadir «Desinstalar con Raíz» al botón derecho del Explorador
 en.MenuVerb=Uninstall with Raíz
 es.MenuVerb=Desinstalar con Raíz
-en.KeptQuestion=Raíz still keeps, just in case, things you removed. Delete them too?%n%nIf you leave them, you can get them back by installing Raíz again.%n%nIf you delete them, they are gone for good.
-es.KeptQuestion=Raíz aún guarda por si acaso cosas que quitaste. ¿Borrarlas también?%n%nSi las dejas, podrás devolverlas instalando Raíz otra vez.%n%nSi las borras, es para siempre.
+en.KeptQuestion=Raíz still keeps, just in case, things you removed. Delete them too?%n%nIf you leave them, you can get them back by installing Raíz again.%n%nIf you delete them, they are gone for good. Whatever is on a drive that isn't connected stays there.
+es.KeptQuestion=Raíz aún guarda por si acaso cosas que quitaste. ¿Borrarlas también?%n%nSi las dejas, podrás devolverlas instalando Raíz otra vez.%n%nSi las borras, es para siempre. Lo que esté en un disco que no está puesto se queda en él.
 
 [Tasks]
 Name: "desktop"; Description: "{cm:CreateDesktopIcon}"

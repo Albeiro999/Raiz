@@ -8,7 +8,7 @@ Abre raiz.exe. No hay que instalar nada.
 - raiz-cli.exe hace lo mismo desde una terminal. Empieza por: raiz-cli --help
 
 Para quitar Raíz:
-1. En Historial, devuelve o vacía lo que quede guardado por si acaso.
+1. Conecta los discos en los que Raíz guardó algo y, en Historial, devuelve o vacía lo que quede guardado por si acaso.
 2. En Ajustes, apaga «Desinstalar con Raíz» si lo encendiste.
 3. Borra esta carpeta y las carpetas Raiz de %APPDATA%, %LOCALAPPDATA% y %PROGRAMDATA%.
 
@@ -28,7 +28,7 @@ Open raiz.exe. There is nothing to install.
 - raiz-cli.exe does the same from a terminal. Start with: raiz-cli --help
 
 To remove Raíz:
-1. In History, put back or empty whatever is still kept just in case.
+1. Connect the drives Raíz kept something on and, in History, put back or empty whatever is still kept just in case.
 2. In Settings, turn off "Uninstall with Raíz" if you turned it on.
 3. Delete this folder and the Raiz folders in %APPDATA%, %LOCALAPPDATA% and %PROGRAMDATA%.
 

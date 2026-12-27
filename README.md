@@ -63,7 +63,7 @@ Encuentra las sobras de programas que ya no están, aunque no los quitaras con R
 <td valign="top">
 
 **Apagas lo que arranca solo**<br>
-Los programas que se abren con Windows, con un interruptor para cada uno. Si alguno es mejor dejarlo encendido, te lo dice.
+Los programas que se abren con Windows, con un interruptor para cada uno. Los servicios solo los enseña. Si alguno es mejor dejarlo encendido, te lo dice.
 
 </td>
 </tr>
@@ -77,7 +77,7 @@ Y además:
 
 - **Clic derecho → «Desinstalar con Raíz»** sobre cualquier programa o acceso directo. También puedes arrastrarlo a la ventana (vale hasta el icono de un juego de Steam o de una app de la Store) o señalar un programa que esté abierto.
 - **Programas que se desinstalan mal.** Si su desinstalador ya no funciona, Raíz los quita sin él.
-- **Juegos de Steam, Epic o Ubisoft.** Los de Epic no salen en la lista de Windows: Raíz los encuentra y los quita sin abrir su lanzador. Los demás se los pide al suyo y espera a que termine.
+- **Juegos de Steam, Epic o Ubisoft.** Muchos de Epic no salen en la lista de Windows: Raíz los encuentra y los quita sin abrir su lanzador. Los demás se los pide al suyo y espera a que termine.
 - **Apps de la Microsoft Store**, también las que trae Windows. Al quitar una, Windows borra lo que guardaste en ella: Raíz pone antes a salvo tus notas y tus partidas. Y si nadie más la usa en ese equipo, borra también la copia que Windows se queda en el disco (la de Fotos puede pasar de 600 MB).
 - **Lo que ocupa cada uno de verdad.** Un programa puede decir que ocupa 500 MB y guardar 2 GB más en otra carpeta. Raíz los suma.
 - **Lo que aparece sin avisar.** Los programas que no estaban la última vez salen como brotes. A veces un instalador trae a otros consigo, y así los ves.
@@ -87,7 +87,7 @@ Y además:
 ## Por qué puedes fiarte
 
 - **Pruebas, no parecidos.** Cada cosa que encuentra trae escrito por qué es de ese programa. Solo se marca sola la que está demostrada.
-- **Se puede deshacer.** Lo que quita se guarda 7 días (o los que elijas) y lo devuelves con un botón, aunque se vaya la luz a mitad de camino. Cada disco guarda lo suyo: quitar un juego enorme de `D:` no te llena `C:`. Los archivos temporales sí se borran para siempre, y te avisa antes.
+- **Se puede deshacer.** Lo que quita se guarda 7 días (o los que elijas) y lo devuelves con un botón, aunque se vaya la luz a mitad de camino. Cada disco guarda lo suyo: quitar un juego enorme de `D:` no te llena `C:`. Los archivos temporales y los de un juego de Epic, que se vuelve a descargar, sí se borran para siempre, y te avisa antes.
 - **Lo tuyo no se toca.** Partidas guardadas, notas, marcadores, contraseñas y documentos se enseñan aparte y nunca se marcan solos. Si se fueran a ir con el programa, te avisa antes. Y si su desinstalador las borra sin preguntar, Raíz las devuelve a su sitio.
 - **Ni Windows ni otros programas.** Lo que usa otro programa se queda, y te dice cuál es.
 - **Sin anuncios, sin cuentas y sin espiarte.** Raíz solo se conecta para preguntar a GitHub si hay una versión nueva, y lo puedes apagar.
@@ -115,7 +115,7 @@ Y además:
 
 **No encuentro «Desinstalar con Raíz» en el botón derecho.** En Windows 11 está dentro de **Mostrar más opciones**. Se activa y se quita en **Ajustes**.
 
-**¿Cómo quito Raíz?** Como cualquier programa, desde la **Configuración** de Windows. No deja nada: si aún guarda cosas por si acaso, te pregunta si las borra o las deja. Si usas la versión sin instalar, lo explica su `LEEME.txt`.
+**¿Cómo quito Raíz?** Como cualquier programa, desde la **Configuración** de Windows. No deja nada: si aún guarda cosas por si acaso, te pregunta si las borra o las deja. Conecta antes los discos en los que guardó algo. Si usas la versión sin instalar, lo explica su `LEEME.txt`.
 
 **Algo ha fallado.** Cuéntalo en [Issues](https://github.com/Albeiro999/Desinstalador-prueba/issues) y adjunta el archivo de registro (**Ajustes → Archivo de registro**). Dice qué hizo Raíz y con qué programas, sin el nombre de tu cuenta.
 

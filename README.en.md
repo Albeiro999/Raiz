@@ -63,7 +63,7 @@ It finds leftovers from programs that are gone, even if you didn't remove them w
 <td valign="top">
 
 **Turn off what starts on its own**<br>
-The programs that open with Windows, with a switch for each one. If one is better left on, it tells you.
+The programs that open with Windows, with a switch for each one. Services are only shown. If one is better left on, it tells you.
 
 </td>
 </tr>
@@ -77,7 +77,7 @@ And also:
 
 - **Right-click → “Uninstall with Raíz”** on any program or shortcut. You can also drag it onto the window (even the icon of a Steam game or a Store app), or point at a program that is open.
 - **Programs that are hard to uninstall.** If their uninstaller no longer works, Raíz removes them without it.
-- **Steam, Epic or Ubisoft games.** Epic's aren't in Windows' own list: Raíz finds them and removes them without opening their launcher. For the others it asks their launcher and waits until it is done.
+- **Steam, Epic or Ubisoft games.** Many of Epic's aren't in Windows' own list: Raíz finds them and removes them without opening their launcher. For the others it asks their launcher and waits until it is done.
 - **Microsoft Store apps**, including the ones that come with Windows. When you remove one, Windows deletes what you kept in it: Raíz saves your notes and your saved games first. And if nobody else uses it on that computer, it also deletes the copy Windows keeps on the disk (the Photos one can be over 600 MB).
 - **What each one really takes.** A program can say it takes 500 MB and keep another 2 GB in a different folder. Raíz adds them up.
 - **What turns up unannounced.** Programs that weren't there last time show up as sprouts. Sometimes an installer brings others along, and this is how you see them.
@@ -87,7 +87,7 @@ And also:
 ## Why you can trust it
 
 - **Proof, not resemblance.** Everything it finds says why it belongs to that program. Only what is proven gets ticked on its own.
-- **You can undo it.** What it removes is kept for 7 days (or as many as you choose) and one button puts it back, even if the power went out halfway. Each drive keeps its own: removing a huge game from `D:` doesn't fill up `C:`. Temporary files are deleted for good, and it warns you first.
+- **You can undo it.** What it removes is kept for 7 days (or as many as you choose) and one button puts it back, even if the power went out halfway. Each drive keeps its own: removing a huge game from `D:` doesn't fill up `C:`. Temporary files, and those of an Epic game, which can be downloaded again, are deleted for good, and it warns you first.
 - **What is yours stays.** Saved games, notes, bookmarks, passwords and documents are shown separately and never ticked on their own. If they were about to go with the program, it warns you first. And if its uninstaller deletes them without asking, Raíz puts them back.
 - **Not Windows, not other programs.** What another program uses stays, and it tells you which one.
 - **No ads, no accounts, no spying.** Raíz only goes online to ask GitHub whether there is a new version, and you can turn that off.
@@ -115,7 +115,7 @@ Rather not install anything? Download **[Raiz-portable.zip](https://github.com/A
 
 **I can't find “Uninstall with Raíz” in the right-click menu.** On Windows 11 it is under **Show more options**. You can turn it on and off in **Settings**.
 
-**How do I remove Raíz?** Like any other program, from Windows **Settings**. It leaves nothing behind: if it still keeps things just in case, it asks whether to delete or leave them. If you use the version without installer, its `LEEME.txt` explains how.
+**How do I remove Raíz?** Like any other program, from Windows **Settings**. It leaves nothing behind: if it still keeps things just in case, it asks whether to delete or leave them. Connect the drives it kept something on first. If you use the version without installer, its `LEEME.txt` explains how.
 
 **Something went wrong.** Tell us in [Issues](https://github.com/Albeiro999/Desinstalador-prueba/issues) and attach the log file (**Settings → Log file**). It says what Raíz did and with which programs, without your account name.
 
