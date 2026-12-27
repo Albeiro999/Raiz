@@ -516,7 +516,8 @@ fn el_tabulador_desplaza_hasta_lo_que_no_se_ve() {
 #[test]
 fn el_disco_se_recorre_con_el_teclado() {
     let mut ui = Ui::new(Page::Disk);
-    ui.wait_for("Windows, ");
+    // Antes de acabar se ve cómo estaba la última vez.
+    ui.wait_for("Medido ");
     ui.tab_to("Juegos, ");
     let games = ui.focused_name().to_string();
     assert!(games.ends_with(" GB, 15\u{a0}%"), "{games}");
@@ -570,7 +571,7 @@ fn en_reposo_no_se_repinta() {
     for page in [Page::Home, Page::Programs, Page::Disk, Page::Cleanup, Page::Startup, Page::History, Page::Settings] {
         let mut ui = Ui::new(page);
         if page == Page::Disk {
-            ui.wait_for("Windows, ");
+            ui.wait_for("Medido ");
         }
         // Con las animaciones de verdad, que tienen que acabar.
         ui.ctx.all_styles_mut(|s| s.animation_time = 0.12);
