@@ -142,6 +142,8 @@ pub struct Soil {
     pub stem: Color32,
     pub leaf: Color32,
     pub leaf_light: Color32,
+    /// Lo recién llegado, dicho con palabras.
+    pub fresh: Color32,
     pub old: Color32,
     pub dead: Color32,
     pub wood: Color32,
@@ -164,6 +166,7 @@ impl Soil {
                 stem: hex(0x7FA548),
                 leaf: hex(0x8DB94E),
                 leaf_light: hex(0xB4D777),
+                fresh: hex(0xC4DC94),
                 old: hex(0xD9B24A),
                 dead: hex(0xA98863),
                 wood: hex(0x94704E),
@@ -183,6 +186,7 @@ impl Soil {
                 stem: hex(0x5B8A2E),
                 leaf: hex(0x5F9731),
                 leaf_light: hex(0x8DBB55),
+                fresh: hex(0xCDEB97),
                 old: hex(0xC79A2B),
                 dead: hex(0x9C7B57),
                 wood: hex(0x8A6646),
@@ -446,6 +450,7 @@ mod tests {
             for l in s.layers.into_iter().chain([find, find.lerp_to_gamma(s.layers[2], 0.8)]) {
                 at_least(4.5, s.text, l, "rótulo en la tierra", dark);
                 at_least(4.5, s.dim, l, "rótulo atenuado en la tierra", dark);
+                at_least(4.5, s.fresh, l, "«nuevo» en la tierra", dark);
             }
         }
     }

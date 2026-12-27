@@ -589,6 +589,8 @@ pub struct NullSystem {
     pub sid: Mutex<Option<String>>,
     /// Los desinstaladores piden permisos de administrador.
     pub asks_admin: AtomicBool,
+    /// Raíz se ha abierto sin ellos.
+    pub plain: bool,
     /// Los desinstaladores están estropeados: Windows no los puede abrir.
     pub broken: bool,
     /// Windows tiene apagada la protección del sistema.
@@ -742,7 +744,7 @@ impl System for NullSystem {
         self.log("notify".into());
     }
     fn is_elevated(&self) -> bool {
-        true
+        !self.plain
     }
     fn user_language(&self) -> String {
         "es-ES".into()

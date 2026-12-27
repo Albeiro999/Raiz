@@ -563,7 +563,7 @@ fn name_under(ui: &Ui, top: egui::Pos2, width: f32, name: &str, size: Option<&st
     }
     if let Some(new) = new {
         let y = h + if size.is_some() { 15.0 } else { 1.0 };
-        ui.painter().text(top + vec2(0.0, y), Align2::CENTER_TOP, new, theme::strong(12.0), s.leaf_light.lerp_to_gamma(s.text, 0.25).gamma_multiply(alpha));
+        ui.painter().text(top + vec2(0.0, y), Align2::CENTER_TOP, new, theme::strong(12.0), s.fresh.gamma_multiply(alpha));
     }
 }
 

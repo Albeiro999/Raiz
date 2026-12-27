@@ -364,6 +364,10 @@ mod tests {
             g.past.is_some()
         };
         look(0);
+        // Sin permisos de administrador, la carpeta que se hiciera no sería de fiar.
+        let plain = Platform { sys: std::sync::Arc::new(NullSystem { plain: true, ..Default::default() }), ..self::p() };
+        remember(&plain, &mut ground(Vec::new()), day(0));
+        assert!(!plain.fs.exists(path));
         // Está, pero no se deja leer: ni se compara ni se escribe encima.
         let shut = pc();
         shut.fs.add_remote(path, 1, std::time::SystemTime::now());

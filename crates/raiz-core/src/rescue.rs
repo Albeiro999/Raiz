@@ -613,12 +613,17 @@ mod tests {
         pc.ages();
         let letter = |from, to| pc.fs.change_letter(from, to);
         letter("D:", "X:");
-        *pc.fs.unknown.lock().unwrap() = vec![r"D:\".into()];
-        for _ in 0..2 {
+        // No está; o está y no deja mirar su red.
+        for away in [r"D:\", r"D:\", r"D:\$Raiz"] {
+            *pc.fs.unknown.lock().unwrap() = vec![away.into()];
             assert!(recover(&e.p).len() == 1 && pc.text(NOTE).is_some(), "lo de los demás discos no espera");
         }
         letter("X:", "D:");
         pc.fs.unknown.lock().unwrap().clear();
+        // Alguien ha puesto otra en su lugar: de esa no se devuelve nada.
+        *pc.fs.foreign.lock().unwrap() = vec![r"D:\$Raiz".into()];
+        assert!(recover(&e.p).len() == 1 && pc.text(SAVE).is_none());
+        pc.fs.foreign.lock().unwrap().clear();
         assert!(recover(&e.p).is_empty());
         assert_eq!((pc.text(SAVE).as_deref(), nets(&e), pc.fs.exists(r"D:\$Raiz")), (Some("otra lista"), 0, false));
     }
@@ -770,31 +775,39 @@ mod tests {
         assert_eq!(pc.text(NOTE).as_deref(), Some("la lista de la compra"));
     }
 
-    /// Lo que el usuario quita después a propósito no resucita; lo demás sigue protegido.
+    /// Lo que el usuario quita después a propósito no resucita, tampoco si está en otro disco; lo demás sigue
+    /// protegido.
     #[test]
     fn lo_quitado_a_proposito_no_vuelve() {
-        const DOCS: &str = r"C:\Users\Ana\Documents\Notepad++\carta.txt";
-        for all in [true, false] {
-            let pc = pc();
-            pc.fs.add_file_bytes(DOCS, b"querida Ana".to_vec(), SystemTime::now());
-            let e = pc.raiz(|_, _| {});
-            let (prog, anchors) = leave(&pc, &e);
-            let mut r = e.scan(&prog, &anchors, ScanMode::Forced, &|_| {});
-            r.items.retain(|i| i.personal.is_some());
-            assert_eq!(r.items.len(), 2);
-            r.items.iter_mut().for_each(|i| i.selected = all || i.location() == DATA);
-            e.execute(&prog, &r, &crate::engine::ExecuteOptions { permanent: true, forced: true }).unwrap();
-            assert_eq!(nets(&e), usize::from(!all));
-            if !all {
-                pc.fs.remove_file(DOCS).unwrap();
+        for docs in [r"C:\Users\Ana\Documents", r"D:\Documentos"] {
+            let folder = format!(r"{docs}\Notepad++");
+            let letter = format!(r"{folder}\carta.txt");
+            for (gone, stays) in [(vec![DATA, &folder], None), (vec![DATA], Some(&*letter)), (vec![&*folder], Some(NOTE))] {
+                let pc = pc();
+                pc.fs.add_file_bytes(&letter, b"querida Ana".to_vec(), SystemTime::now());
+                let mut e = pc.raiz(|_, _| {});
+                e.p.dirs.documents = docs.into();
+                let (prog, anchors) = leave(&pc, &e);
+                let mut r = e.scan(&prog, &anchors, ScanMode::Forced, &|_| {});
+                r.items.retain(|i| i.personal.is_some());
+                assert_eq!(r.items.len(), 2);
+                r.items.iter_mut().for_each(|i| i.selected = gone.contains(&&*i.location()));
+                e.execute(&prog, &r, &crate::engine::ExecuteOptions { permanent: true, forced: true }).unwrap();
+                assert_eq!(nets(&e), stays.iter().len());
+                // Lo borrado deja de ocupar en el momento.
+                assert!(stays == Some(&*letter) || pc.fs.dir_size(r"D:\$Raiz") <= 1);
+                if let Some(path) = stays {
+                    let text = pc.text(path);
+                    pc.fs.remove_file(path).unwrap();
+                    recover(&e.p);
+                    assert!(text.is_some() && pc.text(path) == text);
+                    pc.fs.remove_file(path).unwrap();
+                    pc.ends(0);
+                    assert_eq!(pc.text(path), text);
+                }
                 recover(&e.p);
-                assert_eq!(pc.text(DOCS).as_deref(), Some("querida Ana"));
-                pc.fs.remove_file(DOCS).unwrap();
-                pc.ends(0);
-                assert_eq!(pc.text(DOCS).as_deref(), Some("querida Ana"));
+                assert!([NOTE, &*letter].iter().all(|x| pc.fs.exists(x) == (stays == Some(*x))) && nets(&e) == 0);
             }
-            recover(&e.p);
-            assert!(!pc.fs.exists(NOTE) && nets(&e) == 0);
         }
     }
 
