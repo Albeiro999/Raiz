@@ -879,20 +879,24 @@ impl RaizApp {
         let cancel = lang.pick("Cancelar", "Cancel");
         let (title, body, ok, no, danger) = match &confirm {
             Confirm::BatchStart => {
-                const SHOWN: usize = 6;
-                let names: Vec<String> = self.inv.programs.iter().filter(|p| self.list.checked.contains(&p.id)).map(|p| kit::truncate_chars(&p.name, 48)).collect();
-                let n = names.len();
-                let mut who = names.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
-                if n > SHOWN {
-                    who += &lang.fill(" y {} más", " and {} more", &[&(n - SHOWN)]);
+                let names: Vec<&str> = self.inv.programs.iter().filter(|p| self.list.checked.contains(&p.id)).map(|p| p.name.as_str()).collect();
+                let who = i18n::some_names(lang, &names, 6);
+                let mut text = vec![format!("{who}.")];
+                // Lo mismo que avisa el asistente cuando se quita uno solo.
+                for p in self.inv.programs.iter().filter(|p| self.list.checked.contains(&p.id)) {
+                    let inside: Vec<&str> = self.inv.stats.get(&p.id).into_iter().flat_map(|s| &s.guests).map(String::as_str).filter(|g| !names.contains(g)).collect();
+                    if !inside.is_empty() {
+                        text.push(lang.fill("Dentro de la carpeta de {} viven otros programas: {}. Su desinstalador puede llevárselos también.", "Other programs live inside the folder of {}: {}. Its uninstaller may take them too.", &[&p.name, &i18n::some_names(lang, &inside, 4)]));
+                    }
                 }
+                text.push(if self.settings.permanent_delete {
+                    lang.pick("Van uno detrás de otro, sin preguntar cuando se puede. Si alguno abre su ventana, contesta ahí. Tienes activado borrar para siempre: ni los programas ni lo que quede de ellos se podrán devolver.", "They go one after another, without asking when possible. If one opens its window, answer there. Permanent delete is on: neither the programs nor what they leave behind can be put back.").into()
+                } else {
+                    lang.fill("Van uno detrás de otro, y los que pueden se quitan sin preguntar (alguno borra también sus ajustes). Si otro abre su ventana, contesta ahí.\n\nPara volver a usarlos habrá que instalarlos. Lo que quede de ellos se guarda {} por si acaso, y Raíz no toca lo que sea tuyo.", "They go one after another, and those that can are removed without asking (some also delete their settings). If another opens its window, answer there.\n\nTo use them again you will have to install them. What they leave behind is kept for {} just in case, and Raíz does not touch what is yours.", &[&days])
+                });
                 (
-                    lang.fill("¿Desinstalar {}?", "Uninstall {}?", &[&lang.count(n, ("programa", "programas"), ("program", "programs"))]),
-                    if self.settings.permanent_delete {
-                        lang.fill("{}.\n\nVan uno detrás de otro, sin preguntar cuando se puede. Si alguno abre su ventana, contesta ahí. Tienes activado borrar para siempre: ni los programas ni lo que quede de ellos se podrán devolver.", "{}.\n\nThey go one after another, without asking when possible. If one opens its window, answer there. Permanent delete is on: neither the programs nor what they leave behind can be put back.", &[&who])
-                    } else {
-                        lang.fill("{}.\n\nVan uno detrás de otro, y los que pueden se quitan sin preguntar (alguno borra también sus ajustes). Si otro abre su ventana, contesta ahí.\n\nPara volver a usarlos habrá que instalarlos. Lo que quede de ellos se guarda {} por si acaso, y Raíz no toca lo que sea tuyo.", "{}.\n\nThey go one after another, and those that can are removed without asking (some also delete their settings). If another opens its window, answer there.\n\nTo use them again you will have to install them. What they leave behind is kept for {} just in case, and Raíz does not touch what is yours.", &[&who, &days])
-                    },
+                    lang.fill("¿Desinstalar {}?", "Uninstall {}?", &[&lang.count(names.len(), ("programa", "programas"), ("program", "programs"))]),
+                    text.join("\n\n"),
                     lang.pick("Desinstalar", "Uninstall"),
                     cancel,
                     self.settings.permanent_delete,
@@ -982,7 +986,10 @@ impl RaizApp {
             });
             kit::title(ui, &title, 22.0);
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(&body).font(theme::body(14.5)).color(p.dim)).wrap());
+            // Un texto largo se desplaza: los botones tienen que verse siempre.
+            egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() - 210.0).max(80.0)).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(&body).font(theme::body(14.5)).color(p.dim)).wrap());
+            });
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 let b = kit::btn(ok);
@@ -1159,6 +1166,9 @@ impl eframe::App for RaizApp {
         } else if self.batch.is_some() {
             self.ui_batch(ui);
         } else {
+            if self.page != Page::Disk {
+                self.land.leave();
+            }
             self.sidebar(ui);
             CentralPanel::default().frame(Frame::new().fill(Palette::of(ui).bg)).show(ui, |ui| match self.page {
                 Page::Home => self.ui_home(ui),

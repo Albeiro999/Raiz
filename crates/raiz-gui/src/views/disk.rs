@@ -303,6 +303,11 @@ impl DiskState {
         }
     }
 
+    /// Se mira otra página: lo que se ganó, si ya se ha dicho, no hace falta repetirlo.
+    pub fn leave(&mut self) {
+        self.won.take_if(|w| w.told);
+    }
+
     /// Al disco entero.
     pub fn top(&mut self) {
         self.spot = None;
@@ -357,6 +362,9 @@ impl RaizApp {
     /// Mide el disco que se está viendo, si hace falta o si se pide.
     pub fn look_disk(&mut self, again: bool) {
         let st = &mut self.land;
+        if again {
+            st.leave();
+        }
         if !std::mem::replace(&mut st.asked, true) {
             worker::load_drives(self.engine.clone(), self.tx.clone());
         }
@@ -392,6 +400,9 @@ impl RaizApp {
         let wait = self.look_room();
         let mut st = std::mem::take(&mut self.land);
         let act = self.disk_page(ui, &mut st, wait.as_ref());
+        if st.room.is_none() && self.room_won(&st).is_some() {
+            st.won.iter_mut().for_each(|w| w.told = true);
+        }
         self.land = st;
         // Volver, como en el Explorador: Escape, Retroceso, Alt+izquierda o el botón del ratón.
         let back = self.confirm.is_none() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::NONE, Key::Backspace) || i.consume_key(Modifiers::ALT, Key::ArrowLeft) || i.pointer.button_clicked(PointerButton::Extra1));
@@ -646,22 +657,23 @@ impl RaizApp {
             }
         }
 
-        self.stone_signs(ui, &ground, &shown, &stone_of, if zooming { ((shown.t - 0.55) / 0.45).clamp(0.0, 1.0) } else { 1.0 });
+        self.stone_signs(ui, &ground, &shown, &stone_of, if zooming { ((shown.t - 0.55) / 0.45).clamp(0.0, 1.0) } else { 1.0 }, Rect::NOTHING);
         if st.spot.is_none() {
             self.sky_text(&ground, ui.painter(), canvas, &shown, g, &p, back);
         }
         act
     }
 
-    /// Los letreros sobre las piedras.
-    fn stone_signs<'a>(&self, ui: &Ui, ground: &Painter, shown: &Shown, stone_of: &dyn Fn(&Piece) -> Option<&'a Stone>, alpha: f32) {
+    /// Los letreros sobre las piedras. En `cover` no se escribe ninguno.
+    #[allow(clippy::too_many_arguments)]
+    fn stone_signs<'a>(&self, ui: &Ui, ground: &Painter, shown: &Shown, stone_of: &dyn Fn(&Piece) -> Option<&'a Stone>, alpha: f32, cover: Rect) {
         let (s, lang, dark) = (Soil::of(ui), self.lang, ui.visuals().dark_mode);
         for q in &shown.scene.pieces {
             if let Some(x) = stone_of(q) {
                 let icon = if let What::Program(id) = &x.what { self.inv.icons.get(id).map(Some).or(Some(None)) } else { None };
                 let size = fmt_size(lang, x.bytes);
                 let more = (x.grown > 0).then(|| format!("{size} · {}", plus(lang, x.grown)));
-                sign(ground, q.rect, &stone_label(lang, x), &[more, Some(size)].into_iter().flatten().collect::<Vec<_>>(), icon, &s, dark, alpha);
+                sign(ground, q.rect, &stone_label(lang, x), &[more, Some(size)].into_iter().flatten().collect::<Vec<_>>(), icon, &s, dark, alpha, cover);
             }
         }
     }
@@ -1072,7 +1084,7 @@ fn sky_sign(painter: &Painter, canvas: Rect, lang: Lang, g: &Ground, color: egui
 /// El nombre de una cosa sobre su piedra, si cabe, y debajo el primero de `sizes` que quepa. `icon`: es un
 /// programa, con su icono o sin él.
 #[allow(clippy::too_many_arguments)]
-fn sign(painter: &Painter, r: Rect, name: &str, sizes: &[String], icon: Option<Option<&egui::TextureHandle>>, s: &Soil, dark: bool, alpha: f32) {
+fn sign(painter: &Painter, r: Rect, name: &str, sizes: &[String], icon: Option<Option<&egui::TextureHandle>>, s: &Soil, dark: bool, alpha: f32, cover: Rect) {
     let small = r.size().min_elem();
     let room = r.shrink2(vec2((r.width() * 0.06).clamp(5.0, 16.0), (r.height() * 0.06).clamp(3.0, 12.0))).size();
     if room.x < 46.0 || room.y < 15.0 || alpha <= 0.0 {
@@ -1101,7 +1113,12 @@ fn sign(painter: &Painter, r: Rect, name: &str, sizes: &[String], icon: Option<O
     let quiet = strata::quiet(s);
     let under = sizes.iter().map(|t| kit::galley(painter, t.as_str(), theme::body((font * 0.9).max(11.5)), quiet)).find(|u| u.size().x <= room.x && g.size().y + u.size().y <= room.y);
     let pic = if icon.is_some() && small >= 96.0 { (small * 0.2).clamp(24.0, 44.0) } else { 0.0 };
-    let mut y = r.center().y - (g.size().y + under.as_ref().map_or(0.0, |u| u.size().y) + if pic > 0.0 { pic + 7.0 } else { 0.0 }) / 2.0;
+    let size = vec2(under.as_ref().map_or(0.0, |u| u.size().x).max(g.size().x).max(pic), g.size().y + under.as_ref().map_or(0.0, |u| u.size().y) + if pic > 0.0 { pic + 7.0 } else { 0.0 });
+    let all = Rect::from_center_size(r.center(), size);
+    if all.intersects(cover) {
+        return;
+    }
+    let mut y = all.top();
     if pic > 0.0 {
         if alpha >= 1.0 {
             kit::seed(painter, Rect::from_center_size(pos2(r.center().x, y + pic / 2.0), Vec2::splat(pic)), name, icon.flatten(), dark);

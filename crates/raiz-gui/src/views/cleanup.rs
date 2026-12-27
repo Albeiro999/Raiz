@@ -272,10 +272,10 @@ impl RaizApp {
                 self.rescan_cleanup();
             }
             ui.add_space(20.0);
-            self.kept_notice(ui);
             if self.cleanup.held {
                 return working(ui, lang.pick("Haciendo sitio en un disco. Al acabar se vuelve a buscar.", "Making room on a drive. It searches again when done."));
             }
+            self.kept_notice(ui);
             self.orphans_section(ui);
             ui.add_space(30.0);
             self.junk_section(ui);

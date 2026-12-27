@@ -19,7 +19,7 @@ use raiz_core::history::HistoryEvent;
 use raiz_core::model::*;
 use raiz_core::quarantine::{Emptied, Record, RestoreReport};
 use raiz_core::rescue::Unsafe;
-use raiz_core::room::{Known, Offer, Thing};
+use raiz_core::room::{Known, Room, Thing};
 use raiz_core::startup::StartupEntry;
 use raiz_core::update::Release;
 use raiz_core::usage::UsageIndex;
@@ -92,11 +92,11 @@ pub enum GroundMsg {
 /// Hacer sitio en un disco.
 pub enum RoomMsg {
     /// Lo que se puede quitar.
-    Offers(Vec<Offer>),
+    Offers(Res<Box<Room>>),
     Doing(Vec<Thing>),
     Did(Vec<Thing>, Did),
-    /// Ya no queda nada de lo que quita Raíz.
-    Finished,
+    /// Ya no queda nada de lo que quita Raíz. `awake`: los programas que se quitaban por llevar meses sin abrirse, y ya no.
+    Finished { awake: Vec<String> },
 }
 
 pub enum Did {
@@ -108,8 +108,8 @@ pub enum Did {
 /// Algo de lo que se hace para tener más sitio.
 pub enum RoomStep {
     Clean(Vec<JunkGroup>),
-    /// Vaciar lo que hay guardado en ese disco.
-    Empty,
+    /// Vaciar lo guardado que se dijo.
+    Empty(Vec<String>),
     Remove { name: String, report: Box<ScanReport> },
 }
 
@@ -720,16 +720,16 @@ pub fn q_delete_all(engine: Engine, tx: Tx, ids: Vec<String>) {
 
 /// Qué se puede quitar de un disco. `found`: lo que ha encontrado Limpieza.
 #[allow(clippy::too_many_arguments)]
-pub fn look_room(engine: Engine, tx: Tx, id: u64, ground: Ground, programs: Vec<Program>, stats: HashMap<String, ProgramStats>, found: (Vec<JunkGroup>, ScanReport), permanent: bool) {
+pub fn look_room(engine: Engine, tx: Tx, id: u64, ground: Ground, programs: Vec<Program>, found: (Vec<JunkGroup>, ScanReport), permanent: bool) {
     thread::spawn(move || {
-        let known = Known { programs: &programs, stats: &stats, junk: &found.0, gone: &found.1, permanent };
-        tx.send(Msg::Room(id, RoomMsg::Offers(catch(|| engine.room(&ground, &known)).unwrap_or_default())));
+        let known = Known { programs: &programs, junk: &found.0, gone: &found.1, permanent };
+        tx.send(Msg::Room(id, RoomMsg::Offers(catch(|| engine.room(ground, &known)).map(Box::new))));
     });
 }
 
-/// Hace sitio en `root`, paso a paso. Los programas van aparte, después.
+/// Hace sitio en `root`, paso a paso. Los programas van aparte, después: de los de `idle` se mira si siguen sin usarse.
 #[allow(clippy::too_many_arguments)]
-pub fn make_room(engine: Engine, tx: Tx, id: u64, root: String, steps: Vec<(Vec<Thing>, RoomStep)>, permanent: bool, cancel: Arc<AtomicBool>) {
+pub fn make_room(engine: Engine, tx: Tx, id: u64, root: String, steps: Vec<(Vec<Thing>, RoomStep)>, idle: Vec<String>, permanent: bool, cancel: Arc<AtomicBool>) {
     thread::spawn(move || {
         for (things, step) in steps {
             if cancel.load(Ordering::SeqCst) {
@@ -738,20 +738,15 @@ pub fn make_room(engine: Engine, tx: Tx, id: u64, root: String, steps: Vec<(Vec<
             tx.send(Msg::Room(id, RoomMsg::Doing(things.clone())));
             let did = match step {
                 RoomStep::Clean(groups) => Did::Cleaned(attempt(|| engine.clean_junk(&groups, &cancel, &|_| {}))),
-                RoomStep::Empty => Did::Emptied(attempt(|| {
-                    let mut total = Emptied::default();
-                    for (id, _) in engine.kept_on(&root) {
-                        total += engine.delete_record(&id)?;
-                    }
-                    Ok(total)
-                })),
+                RoomStep::Empty(ids) => Did::Emptied(attempt(|| engine.empty_kept(&root, &ids))),
                 RoomStep::Remove { name, report } => Did::Removed(attempt(|| engine.execute_orphans(&name, &report, &ExecuteOptions { permanent, forced: false }))),
             };
             tx.send(Msg::Room(id, RoomMsg::Did(things, did)));
         }
         send_records(&engine, &tx);
         send_disk(&engine, &tx);
-        tx.send(Msg::Room(id, RoomMsg::Finished));
+        let awake = if idle.is_empty() { Vec::new() } else { catch(|| engine.awake(&idle)).unwrap_or_default() };
+        tx.send(Msg::Room(id, RoomMsg::Finished { awake }));
     });
 }
 

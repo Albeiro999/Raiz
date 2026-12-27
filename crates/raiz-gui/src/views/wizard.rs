@@ -668,12 +668,7 @@ impl RaizApp {
             // ---- Lo que hay que saber antes
             ui.spacing_mut().item_spacing.y = 10.0;
             if let Some(a) = wz.anchors.as_ref().filter(|a| !a.guests.is_empty()) {
-                let names: Vec<&str> = a.guests.iter().take(4).map(|(_, n)| n.as_str()).collect();
-                let more = a.guests.len() - names.len();
-                let mut list = names.join(", ");
-                if more > 0 {
-                    list += &lang.fill(" y {} más", " and {} more", &[&more]);
-                }
+                let list = i18n::some_names(lang, &a.guests.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), 4);
                 let text = if wz.prog.is_epic() {
                     lang.fill("Dentro de su carpeta viven otros programas: {}. Raíz solo borra lo que puso Epic para este juego.", "Other programs live inside its folder: {}. Raíz only deletes what Epic put there for this game.", &[&list])
                 } else {

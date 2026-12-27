@@ -39,7 +39,7 @@ pub fn restore_point_hint(lang: Lang, why: Option<&str>) -> String {
 }
 
 /// «A y B», «A, B y 3 más».
-fn some_names(lang: Lang, names: &[&str], max: usize) -> String {
+pub fn some_names(lang: Lang, names: &[&str], max: usize) -> String {
     let short: Vec<String> = names.iter().take(max).map(|n| crate::kit::truncate_chars(n, 40)).collect();
     let more = names.len().saturating_sub(max);
     match short.split_last() {

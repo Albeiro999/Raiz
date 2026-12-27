@@ -63,7 +63,7 @@ pub fn room(m: &RoomMsg) {
         RoomMsg::Did(_, Did::Cleaned(res)) => junk(res),
         RoomMsg::Did(_, Did::Emptied(res)) => log(&format!("Hacer sitio: {}", emptied(res))),
         RoomMsg::Did(_, Did::Removed(res)) => orphans(res),
-        RoomMsg::Finished => log("Hacer sitio: terminado."),
+        RoomMsg::Finished { .. } => log("Hacer sitio: terminado."),
         RoomMsg::Offers(_) | RoomMsg::Doing(_) => {}
     }
 }
