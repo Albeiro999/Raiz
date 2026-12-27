@@ -199,7 +199,7 @@ fn los_que_tienen_varios_nombres() {
     let pc = Pc::new();
     pc.program("Git", r"C:\Program Files\Git", "");
     let (store, git) = (r"C:\Users\Ana\AppData\Local\pnpm\store\a", r"C:\Program Files\Git\bin\git.exe");
-    pc.put(store, 6).put(r"C:\Proyectos\web\solo", 2).put(r"D:\copia.iso", 5).put(r"D:\Fotos\otra", 1);
+    pc.put(store, 6).put(r"C:\Proyectos\web\solo", 2).put(r"D:\copia.iso", 5).put(r"D:\zeta.iso", 3).put(r"D:\Fotos\otra", 1);
     // Los de Git, de los que no se enseñan sueltos. Lo minúsculo no se mira.
     pc.fs.add_file(git, 30 * MB, SystemTime::now()).add_file(r"C:\Program Files\Git\bin\sh.exe", 40 * MB, SystemTime::now()).add_file(r"C:\Program Files\Git\LICENSE", 1000, SystemTime::now());
     let name = |from: &str, to: &str| {
@@ -214,6 +214,7 @@ fn los_que_tienen_varios_nombres() {
         name(store, to);
     }
     name(r"D:\copia.iso", r"D:\Fotos\copia.iso");
+    name(r"D:\zeta.iso", r"D:\Fotos\zeta.iso");
     for _ in 0..20 {
         let c = pc.ground(0);
         assert_eq!((layer(&c, Layer::Other), layer(&c, Layer::Data)), (vec![("Proyectos", 8)], vec![]));
@@ -223,12 +224,13 @@ fn los_que_tienen_varios_nombres() {
         let git = c.strata.iter().find(|s| s.layer == Layer::Programs).unwrap();
         assert_eq!((git.bytes, git.stones[0].bytes), (70 * MB + 2000, 70 * MB + 2000));
         let d = pc.ground(1);
-        assert_eq!(layer(&d, Layer::Other), [("copia.iso", 5), ("Fotos", 1)]);
+        assert_eq!(layer(&d, Layer::Other), [("copia.iso", 5), ("Fotos", 4)]);
+        assert_eq!(d.strata.iter().find(|s| s.layer == Layer::Other).unwrap().bytes, 9 * GB);
     }
     assert_eq!(pc.fs.dir_size(r"C:\Program Files\Git"), 70 * MB + 2000);
     // Una copia sí ocupa otra vez.
     pc.fs.copy_file(r"D:\copia.iso", r"D:\Fotos\de verdad.iso").unwrap();
-    assert_eq!(layer(&pc.ground(1), Layer::Other), [("Fotos", 6), ("copia.iso", 5)]);
+    assert_eq!(layer(&pc.ground(1), Layer::Other), [("Fotos", 9), ("copia.iso", 5)]);
 }
 
 #[test]

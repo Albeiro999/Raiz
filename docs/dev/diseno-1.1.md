@@ -9,6 +9,7 @@ La 1.0 responde a «qué tengo, qué me sobra y qué dejé a medias». Pero quie
 | Pieza | En una frase |
 |---|---|
 | El terreno | Una página nueva, «Disco»: el disco entero dibujado como un corte de tierra, y se puede excavar |
+| Qué ha crecido | El terreno recuerda cómo estaba y dice qué ha engordado desde la otra vez |
 | Lo que ocupa de verdad | Cada programa cuenta también lo que guarda fuera de su carpeta |
 | Juegos de Epic | Salen en la lista y se quitan sin abrir su lanzador |
 | La red para la Store | Antes de quitar una app de la Store, sus notas o partidas quedan a salvo |
@@ -42,7 +43,7 @@ De arriba abajo, siempre en el mismo orden:
 | Juegos | Las de los juegos |
 | Lo que guardan los programas | AppData, ProgramData; con el nombre del programa si se sabe |
 | Papelera y temporales | Papelera, `%TEMP%`, `Windows\Temp` |
-| Guardado por si acaso | Lo de Raíz |
+| Guardado por si acaso | Lo que Raíz tiene guardado. Si no hay nada, no sale |
 | Otras carpetas | Lo que hay suelto en el disco |
 | Windows | Lo que queda: Windows, hibernación, memoria de reserva, puntos de restauración, el Windows anterior |
 
@@ -50,9 +51,22 @@ Las cifras: ocupado y libre los da Windows y son exactos. Lo demás se mide carp
 
 - Cada carpeta se cuenta una vez: gana el sitio conocido más hondo (un juego dentro de Steam es del juego).
 - Lo que solo está en la nube no ocupa. De un archivo comprimido o disperso cuenta lo que ocupa en el disco, no lo que dice medir.
+- Un archivo con varios nombres (los de Git, pnpm o Conda) ocupa una vez. Cuenta en la primera de sus carpetas por orden alfabético, y así es la misma cada vez que se mide.
 - Varios hilos, cancelable, avisa cada poco para que el dibujo crezca. No se siguen enlaces.
 - Un terreno por unidad fija.
 - De las cosas de Windows se dice qué son y qué se puede hacer, y se abre la pantalla de Windows que toca. Raíz no las toca.
+
+### Qué ha crecido (`disk/memory.rs`)
+
+«¿En qué se me ha ido el sitio?» se contesta mejor con dos medidas que con una. Al acabar de medir, Raíz guarda la del día (cada cosa y lo mayor que tiene dentro) y la compara con la de hace una semana; si no la hay, con la más vieja, que tiene que ser de un día antes por lo menos.
+
+- Arriba de la página, lo que más ha crecido («Lo que más ha crecido desde el 3 de diciembre: Marea de Cobre +24 GB…»). Se pulsa y el terreno va allí. También en el letrero, en las listas y en `raiz-cli disk`.
+- Cuánto sitio libre hay de más o de menos desde entonces, con la cifra de Windows.
+- Mientras se vuelve a medir se ve cómo estaba la otra vez, y se dice: los primeros minutos ya sirven.
+- Solo se cuenta desde medio giga, o desde una milésima del disco si es más.
+- **Ante la duda, no ha crecido.** Un programa que al actualizarse cambia de nombre interno es el mismo. Una carpeta que cambia de dueño, de nombre o de sitio no ha aparecido: lo que falta y ocupaba lo mismo es ella.
+- No se compara con otro disco que tenga la misma letra, con lo que midió otra cuenta ni con lo que se midió con otras reglas (`RULES`).
+- Lleva nombres de carpetas de cada uno: se guarda donde solo llegan los administradores (`ProgramData\Raiz\disks.json`). Nada sale del equipo.
 
 ## 3. Juegos de Epic (`epic.rs`)
 
@@ -82,6 +96,8 @@ Visto en un Windows de verdad: Windows borra la carpeta entera en el momento, lo
 
 Si algo suyo no se puede poner a salvo, no se quita, y se dice.
 
+Qué es suyo: lo mismo que en cualquier programa y, además, lo que alguien ha escrito o grabado (`.txt`, `.docx`, `.m4a`…) en los dos sitios donde una app guarda lo que se hace con ella (`LocalState` y `RoamingState`), si no es un registro ni un aviso. Con una sola cosa suya vuelve también lo que la acompaña (sus ajustes), pero no los temporales (`TempState`, `AC\INetCache`). Si solo tenía ajustes, no queda nada de ella.
+
 ## 5. Limpieza
 
 Nuevos grupos de temporales (para siempre, se vuelven a crear solos):
@@ -96,8 +112,8 @@ Nuevos grupos de temporales (para siempre, se vuelven a crear solos):
 
 Nuevas sobras (recuperables, **nunca marcadas de serie**):
 
-- **Carpetas de juegos sin dueño**: en `steamapps\common` de una biblioteca donde ningún manifiesto la nombra. Todas las bibliotecas tienen que estar y leerse enteras; nunca `Steamworks Shared` ni `Steam Controller Configs`.
-- **Juegos de Epic que su lanzador no conoce**: carpetas con el `.egstore` de Epic que ningún apunte nombra. Si un solo apunte no se entiende, no se dice nada. Igual que con las de Steam, nunca una que se haya abierto en el último mes.
+- **Carpetas de juegos sin dueño**: en `steamapps\common` de una biblioteca donde ningún manifiesto la nombra. Todas las bibliotecas tienen que estar y leerse enteras; nunca `Steamworks Shared` ni `Steam Controller Configs`, ni una en la que se haya abierto o escrito algo en el último mes: puede ser de otro Windows, o estar copiándose.
+- **Juegos de Epic que su lanzador no conoce**: carpetas con el `.egstore` de Epic que ningún apunte nombra. Si un solo apunte no se entiende, no se dice nada. Igual que con las de Steam, nunca una en la que se haya abierto o escrito algo en el último mes.
 - **Mods de Steam sin su juego**: `workshop\content\<id>` de un juego que no está en ninguna biblioteca.
 - **Instaladores en Descargas**: por su contenido (MSI, Inno Setup, NSIS, WiX), no por su nombre, y con más de 30 días y sin abrir en ese tiempo. Si el programa que instalan ya está, se dice. No son «tuyos» (se vuelven a descargar), pero están en tu carpeta: los eliges tú.
 
@@ -114,6 +130,6 @@ Raíz apunta qué programas había la última vez. Los que aparecen después bro
 Además de lo de siempre (motor en Linux con el Windows simulado, Windows estricto, revisores que intentan romperlo):
 
 - `e2e/epic.ps1`: juego de Epic inventado (apuntes, `.egstore` con una lista de verdad, mod y partida dentro) que se quita; su vecino queda idéntico.
-- `e2e/store.ps1`: una app empaquetada de prueba, registrada en modo desarrollo, con sus notas dentro: se quita, las notas siguen, se vuelve a registrar y las ve.
-- `e2e/disco.ps1`: el terreno de la máquina de GitHub: suma lo que Windows dice, cada cosa sembrada sale en su capa, y se mide cuánto tarda.
+- `e2e/store.ps1`: dos apps empaquetadas y firmadas, con notas dentro: se quitan, las notas siguen con los permisos de la app, y al volver a instalarla las ve y escribe en ellas.
+- `e2e/disco.ps1`: el terreno de la máquina de GitHub: suma lo que Windows dice, cada cosa sembrada sale en su capa, se mide cuánto tarda y, con una medida de hace diez días, se dice justo lo que ha crecido.
 - `e2e/steam.ps1`: dos bibliotecas falsas con un juego, una carpeta sin dueño y sombreadores.
