@@ -526,6 +526,7 @@ impl RaizApp {
         crate::diary::quarantine(&op);
         self.land.outdated();
         let lang = self.lang;
+        let all = matches!(op, QOp::AllDeleted(..)) && std::mem::take(&mut self.emptying_all);
         match &op {
             QOp::Restored { id, .. } | QOp::Deleted { id, .. } => self.history.working(id, false),
             QOp::AllDeleted(r, total) => {
@@ -551,10 +552,7 @@ impl RaizApp {
                 self.reload_inventory();
             }
             QOp::Deleted { name, result: Ok(e), .. } => self.emptied_notes(ctx, e, lang.fill("Vaciado lo de {}: {} liberados.", "Emptied what was kept from {}: {} freed.", &[&name, &fmt_size(lang, e.bytes)])),
-            QOp::AllDeleted(Ok(e), _) => {
-                let text = emptied_text(lang, std::mem::take(&mut self.emptying_all), e.bytes);
-                self.emptied_notes(ctx, e, text);
-            }
+            QOp::AllDeleted(Ok(e), _) => self.emptied_notes(ctx, e, emptied_text(lang, all, e.bytes)),
             QOp::Restored { result: Err(e), .. } | QOp::Deleted { result: Err(e), .. } | QOp::AllDeleted(Err(e), _) => self.toast(ctx, ToastKind::Error, i18n::fail(lang, &e)),
         }
     }
