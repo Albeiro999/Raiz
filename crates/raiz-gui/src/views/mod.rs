@@ -14,13 +14,14 @@ pub mod startup;
 pub mod wizard;
 
 use egui::{Align2, Sense, Ui, pos2, vec2};
+use raiz_core::platform::KnownDirs;
 
 use crate::i18n::{self, Lang};
 use crate::theme::{self, Palette};
 use crate::{icons, kit};
 
 /// Lo que no se pudo quitar, y por qué.
-fn failures(ui: &mut Ui, lang: Lang, failed: &[(&str, &str)]) {
+fn failures(ui: &mut Ui, lang: Lang, dirs: &KnownDirs, failed: &[(&str, &str)]) {
     const SHOWN: usize = 40;
     if failed.is_empty() {
         return;
@@ -31,8 +32,9 @@ fn failures(ui: &mut Ui, lang: Lang, failed: &[(&str, &str)]) {
         let w = ui.available_width() - 12.0;
         let (r, _) = ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
         let why = i18n::reason(lang, why);
-        kit::read(ui, r, ("fallo", *place), format!("{place}: {why}"));
-        kit::paint_path(ui.painter(), pos2(r.left() + 12.0, r.top() + 9.0), Align2::LEFT_CENTER, place, 12.0, p.text, w - 16.0);
+        let shown = i18n::shown_place(dirs, place);
+        kit::read(ui, r, ("fallo", *place), format!("{shown}: {why}"));
+        kit::paint_path(ui.painter(), pos2(r.left() + 12.0, r.top() + 9.0), Align2::LEFT_CENTER, &shown, 12.0, p.text, w - 16.0);
         kit::text_fit(ui.painter(), pos2(r.left() + 12.0, r.top() + 28.0), Align2::LEFT_CENTER, &why, theme::body(13.0), p.dim, w - 16.0);
     }
     if failed.len() > SHOWN {

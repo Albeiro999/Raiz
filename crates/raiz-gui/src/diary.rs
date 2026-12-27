@@ -143,7 +143,7 @@ fn failures(list: &[(&str, &str)]) -> String {
     }
     let mut out = format!("; {} que no:", list.len());
     for (place, why) in list.iter().take(FEW) {
-        out += &format!("\n    {place}: {why}");
+        out += &format!("\n    {}: {why}", raiz_core::text::shown_place(&Default::default(), place));
     }
     if list.len() > FEW {
         out += &format!("\n    y {} más", list.len() - FEW);

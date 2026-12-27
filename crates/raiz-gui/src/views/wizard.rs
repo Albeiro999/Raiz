@@ -1017,7 +1017,7 @@ impl RaizApp {
             if later {
                 kit::notice(ui, icons::POWER, p.info, i18n::at_restart(lang));
             }
-            super::failures(ui, lang, &failed);
+            super::failures(ui, lang, &self.engine.p.dirs, &failed);
         });
     }
 
@@ -1132,7 +1132,7 @@ impl RaizApp {
                     if let Some(w) = what {
                         ui.label(RichText::new(w).font(theme::strong(13.5)).color(p.text));
                     }
-                    ui.label(RichText::new(kit::middle_truncate(k, 120)).font(theme::mono(12.0)).color(p.dim));
+                    ui.label(RichText::new(kit::middle_truncate(&i18n::shown_place(&self.engine.p.dirs, k), 120)).font(theme::mono(12.0)).color(p.dim));
                 });
             }
             // Lo señalado en el dibujo se ilumina también (la lista manda cuando el ratón está en ella).

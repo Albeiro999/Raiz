@@ -528,7 +528,7 @@ impl RaizApp {
             QOp::AllDeleted(r) => {
                 self.history.all_done();
                 if let Some(b) = &mut self.batch {
-                    b.on_emptied(r.is_ok());
+                    b.on_emptied(r.as_ref().ok());
                 }
             }
         }
@@ -571,7 +571,7 @@ impl RaizApp {
         }
         if let Some((place, why)) = rep.failed.first() {
             let more = rep.failed.len() - 1;
-            let mut text = format!("{place}: {}", i18n::reason(lang, why));
+            let mut text = format!("{}: {}", i18n::shown_place(&self.engine.p.dirs, place), i18n::reason(lang, why));
             if more > 0 {
                 text += &lang.fill(" (y {} más)", " (and {} more)", &[&more]);
             }

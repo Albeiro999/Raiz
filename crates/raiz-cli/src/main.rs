@@ -446,7 +446,7 @@ fn print_report(cx: &Ctx, report: &ScanReport) {
                 None if it.user_data => format!("  ({})", cx.t("ajustes del programa", "program settings")),
                 None => String::new(),
             };
-            say!(cx, "  {mark} {} ({}{size}){mine}", text::location(l, &it.target), text::confidence_label(l, it.confidence));
+            say!(cx, "  {mark} {} ({}{size}){mine}", text::leftover_location(l, it), text::confidence_label(l, it.confidence));
             if let Some(o) = &it.owner {
                 say!(cx, "        {}: {o}", cx.t("de", "from"));
             }
@@ -458,7 +458,7 @@ fn print_report(cx: &Ctx, report: &ScanReport) {
     if !report.excluded.is_empty() {
         say!(cx, "\n{} ({})", cx.t("No se tocarán", "Won't be touched"), report.excluded.len());
         for x in &report.excluded {
-            say!(cx, "  [-] {}  ({})", x.location, text::exclude_reason(l, &x.reason));
+            say!(cx, "  [-] {}  ({})", text::shown_place(&cx.engine.p.dirs, &x.location), text::exclude_reason(l, &x.reason));
         }
     }
     if report.items.iter().any(|i| i.personal.is_some()) {
@@ -819,7 +819,7 @@ fn print_outcome(cx: &Ctx, report: &ScanReport, record: Option<&Record>, freed: 
             ));
         }
         for i in r.items.iter().filter(|i| i.status != ItemStatus::Done) {
-            say!(cx, "  {} → {}", i.location, text::item_status(cx.lang, &i.status));
+            say!(cx, "  {} → {}", text::shown_place(&cx.engine.p.dirs, &i.location), text::item_status(cx.lang, &i.status));
         }
     }
     say!(cx, "");
@@ -900,6 +900,7 @@ fn cmd_quarantine(cx: &Ctx, q: Q) -> Result<()> {
             let r = cx.engine.restore(&id)?;
             say!(cx, "{}", cx.t(format!("Devueltos a su sitio: {}.", r.restored), format!("Put back: {}.", r.restored)));
             for (loc, err) in &r.failed {
+                let loc = text::shown_place(&cx.engine.p.dirs, loc);
                 say!(cx, "  {} {loc}: {}", cx.t("no se pudo devolver", "couldn't put back"), text::reason(cx.lang, err));
             }
             if r.needs_reboot {

@@ -1,6 +1,7 @@
 //! Textos que comparten la interfaz y la CLI, en español e inglés: tamaños, fechas, nombres
 //! de las cosas y pruebas. Cada texto se escribe una sola vez, con sus dos idiomas juntos.
 
+use std::borrow::Cow;
 use std::fmt::Display;
 
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
@@ -9,8 +10,10 @@ use crate::cleanup::JunkKind;
 use crate::disk::{Ground, Layer, Part, Place, Stone, What};
 use crate::history::{EventKind, Fate, HistoryEvent};
 use crate::model::*;
+use crate::platform::KnownDirs;
 use crate::quarantine::{self, ItemStatus};
 use crate::startup::StartupSource;
+use crate::usage;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -349,7 +352,33 @@ pub fn location(lang: Lang, t: &Target) -> String {
         Target::RegValue { hive, path, name } if name.is_empty() => format!("{}\\{path} → {}", hive.short(), lang.pick("(Predeterminado)", "(Default)")),
         Target::Service { name } => lang.fill("Servicio {}", "Service {}", &[name]),
         Target::Task { name } => lang.fill("Tarea {}", "Task {}", &[name]),
-        _ => t.location(),
+        _ => shown_place(&KnownDirs::default(), &t.location()).into_owned(),
+    }
+}
+
+/// Una ubicación ya escrita (la del historial, la de un fallo) tal como se enseña: los rastros de
+/// UserAssist, leídos. Solo para enseñar: lo guardado y lo que se toca sigue con el nombre de verdad.
+pub fn shown_place<'a>(dirs: &KnownDirs, place: &'a str) -> Cow<'a, str> {
+    let read = || {
+        let (path, name) = place.strip_prefix(r"HKCU\")?.split_once(" → ")?;
+        let real = usage::userassist_name(path, name)?;
+        Some(format!(r"HKCU\{path} → {}", usage::resolve_known_folder(dirs, &real)))
+    };
+    read().map_or(Cow::Borrowed(place), Cow::Owned)
+}
+
+/// El archivo del que habla un rastro de UserAssist: la prueba lo trae descifrado y con su carpeta.
+pub fn usage_file(it: &Leftover) -> Option<&str> {
+    let Target::RegValue { path, name, .. } = &it.target else { return None };
+    usage::userassist_name(path, name)?;
+    it.evidence.iter().find_map(|e| if let Evidence::UsageTrace { data } = e { Some(data.as_str()) } else { None })
+}
+
+/// Dónde está un resto encontrado, como se enseña.
+pub fn leftover_location(lang: Lang, it: &Leftover) -> String {
+    match (usage_file(it), &it.target) {
+        (Some(file), Target::RegValue { hive, path, .. }) => format!("{}\\{path} → {file}", hive.short()),
+        _ => location(lang, &it.target),
     }
 }
 
@@ -565,6 +594,31 @@ pub fn event_fate(lang: Lang, e: &HistoryEvent) -> &'static str {
 mod tests {
     use super::*;
     use chrono::Duration;
+
+    /// Windows guarda los nombres de UserAssist girados: se enseñan leídos, y lo demás como está.
+    #[test]
+    fn los_rastros_de_uso_se_leen() {
+        use crate::usage::rot13;
+        const UA: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist\{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}\Count";
+        let dirs = KnownDirs { program_files: r"C:\Program Files".into(), ..KnownDirs::default() };
+        let name = rot13(r"{6D809377-6AF0-444B-8957-A3773F02200E}\Foo\foo.exe");
+        let t = Target::RegValue { hive: Hive::CurrentUser, path: UA.into(), name: name.clone() };
+        let kept = t.location();
+        assert_eq!(shown_place(&dirs, &kept), format!(r"HKCU\{UA} → C:\Program Files\Foo\foo.exe"));
+        // Sin saber las carpetas, al menos se lee.
+        for lang in [Lang::Es, Lang::En] {
+            assert_eq!(location(lang, &t), format!(r"HKCU\{UA} → {{6D809377-6AF0-444B-8957-A3773F02200E}}\Foo\foo.exe"));
+        }
+        let mut it = Leftover { id: 1, kind: LeftoverKind::Trace, target: t, confidence: Confidence::High, evidence: vec![Evidence::UsageTrace { data: r"C:\Program Files\Foo\foo.exe".into() }], size: 0, user_data: false, personal: None, selected: false, owner: None };
+        assert_eq!(leftover_location(Lang::Es, &it), format!(r"HKCU\{UA} → C:\Program Files\Foo\foo.exe"));
+        assert_eq!(usage_file(&it), Some(r"C:\Program Files\Foo\foo.exe"));
+        // Fuera de UserAssist no se descifra nada.
+        for other in [r"HKCU\Software\X → P:\Nop", r"HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist\{X}\Count → P:\Nop", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssistant\{X}\Count → P:\Nop", r"C:\P:\Nop"] {
+            assert_eq!(shown_place(&dirs, other), other);
+        }
+        it.target = Target::RegValue { hive: Hive::CurrentUser, path: r"Software\X".into(), name: r"C:\a.exe".into() };
+        assert_eq!((usage_file(&it), leftover_location(Lang::Es, &it)), (None, r"HKCU\Software\X → C:\a.exe".to_string()));
+    }
 
     #[test]
     fn tantos_por_ciento() {

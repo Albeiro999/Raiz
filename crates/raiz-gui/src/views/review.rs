@@ -113,6 +113,9 @@ pub fn short_name(it: &Leftover) -> String {
     if let Some(rule) = rule {
         return rule;
     }
+    if let Some(file) = i18n::usage_file(it) {
+        return winpath::file_name(file);
+    }
     match &it.target {
         Target::RegValue { path, name, .. } => if name.is_empty() { last(path) } else { name.clone() },
         Target::PathEntry { entry, .. } => entry.clone(),
@@ -151,7 +154,7 @@ fn spoken(lang: Lang, it: &Leftover) -> String {
     if it.size > 0 {
         parts.push(fmt_size(lang, it.size));
     }
-    parts.push(i18n::location(lang, &it.target));
+    parts.push(i18n::leftover_location(lang, it));
     parts.join(", ")
 }
 
@@ -175,10 +178,15 @@ pub fn list(ui: &mut Ui, lang: Lang, report: &mut ScanReport, st: &mut ReviewSta
     out
 }
 
+/// Lo que se marca de golpe. Un instalador está en una carpeta de la persona: ese lo elige ella.
+fn seems_left(i: &Leftover) -> bool {
+    i.confidence == Confidence::Medium && i.personal.is_none() && !i.selected && !i.is_setup()
+}
+
 /// Lo que parece suyo y no está marcado: marcarlo todo cuesta un clic.
 fn more(ui: &mut Ui, lang: Lang, report: &mut ScanReport, by: By) -> bool {
     let p = Palette::of(ui);
-    let rest = |i: &&mut Leftover| i.confidence == Confidence::Medium && i.personal.is_none() && !i.selected;
+    let rest = |i: &&mut Leftover| seems_left(i);
     let (n, bytes) = report.items.iter_mut().filter(rest).fold((0, 0u64), |(n, b), i| (n + 1, b.saturating_add(i.size)));
     if n == 0 {
         return false;
@@ -407,7 +415,7 @@ fn row(ui: &mut Ui, lang: Lang, it: &mut Leftover, st: &mut ReviewState, edit: b
         let g = kit::galley(ui.painter(), text, theme::body(12.5), p.dim);
         let r = Rect::from_min_size(pos2(right - g.size().x - 8.0, mid - 13.0), vec2(g.size().x + 12.0, 26.0));
         let resp = ui.interact(r, Id::unique("porque").with(it.id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        resp.widget_info(|| WidgetInfo::selected(Role::DisclosureTriangle, true, why, format!("{text} {name}, {}", i18n::location(lang, &it.target))));
+        resp.widget_info(|| WidgetInfo::selected(Role::DisclosureTriangle, true, why, format!("{text} {name}, {}", i18n::leftover_location(lang, it))));
         ui.ctx().accesskit_node_builder(resp.id, |n| n.set_expanded(why));
         let c = if resp.hovered() || resp.has_focus() || why { p.text } else { p.dim };
         ui.painter().galley_with_override_text_color(r.center() - g.size() / 2.0, g, c);
@@ -435,7 +443,7 @@ fn row(ui: &mut Ui, lang: Lang, it: &mut Leftover, st: &mut ReviewState, edit: b
                 _ => {}
             }
         }
-        kit::paint_path(ui.painter(), pos2(x, mid + 9.5), Align2::LEFT_CENTER, &i18n::location(lang, &it.target), 11.0, p.dim, w);
+        kit::paint_path(ui.painter(), pos2(x, mid + 9.5), Align2::LEFT_CENTER, &i18n::leftover_location(lang, it), 11.0, p.dim, w);
         ui.painter().hline(rect.shrink2(vec2(14.0, 0.0)).x_range(), rect.top(), Stroke::new(1.0, p.border.gamma_multiply(0.5)));
     }
     if why {
@@ -482,13 +490,14 @@ fn excluded(ui: &mut Ui, lang: Lang, items: &[Excluded], st: &mut ReviewState) {
     boxed(ui, rect, |ui| {
         for (i, e) in items.iter().enumerate() {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-            kit::read(ui, r, ("fuera", i), format!("{}, {}", exclude_reason(lang, &e.reason), e.location));
+            let place = i18n::shown_place(&Default::default(), &e.location);
+            kit::read(ui, r, ("fuera", i), format!("{}, {place}", exclude_reason(lang, &e.reason)));
             if !ui.is_rect_visible(r) {
                 continue;
             }
             let w = r.width() - 28.0;
             kit::text_fit(ui.painter(), pos2(r.left() + 14.0, r.center().y - 9.0), Align2::LEFT_CENTER, &exclude_reason(lang, &e.reason), theme::strong(13.0), p.text, w);
-            kit::paint_path(ui.painter(), pos2(r.left() + 14.0, r.center().y + 9.5), Align2::LEFT_CENTER, &e.location, 11.0, p.dim, w);
+            kit::paint_path(ui.painter(), pos2(r.left() + 14.0, r.center().y + 9.5), Align2::LEFT_CENTER, &place, 11.0, p.dim, w);
             ui.painter().hline(r.shrink2(vec2(14.0, 0.0)).x_range(), r.top(), Stroke::new(1.0, p.border.gamma_multiply(0.5)));
         }
     });
@@ -577,6 +586,30 @@ mod tests {
                 assert_eq!(group_side(lang, &report, &all, true), format!("3  ·  {total}"));
             }
         }
+    }
+
+    /// Los instaladores están en una carpeta de la persona: se eligen uno a uno o con su grupo,
+    /// nunca de rebote con «Marcarlas».
+    #[test]
+    fn marcarlas_no_marca_los_instaladores() {
+        let mut report = raiz_core::Engine::demo().orphans(&|_| {});
+        report.items.iter_mut().for_each(|i| i.selected = false);
+        assert!(report.items.iter().any(|i| i.is_setup() && i.confidence == Confidence::Medium), "la demo ya no tiene el caso");
+        assert!(report.items.iter().any(seems_left));
+        assert_eq!(report.items.iter().filter(|i| i.is_setup() && seems_left(i)).count(), 0);
+    }
+
+    /// Un rastro de uso se enseña y se lee en voz alta descifrado; lo que se borra no cambia.
+    #[test]
+    fn los_rastros_de_uso_se_leen() {
+        let path = r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist\{X}\Count";
+        let target = Target::RegValue { hive: Hive::CurrentUser, path: path.into(), name: r"P:\Sbb\sbb.rkr".into() };
+        let mut it = item(1, target.clone(), Confidence::High, None, None);
+        it.evidence = vec![Evidence::UsageTrace { data: r"C:\Foo\foo.exe".into() }];
+        assert_eq!(short_name(&it), "foo.exe");
+        let said = spoken(Lang::Es, &it);
+        assert!(said.ends_with(&format!(r"HKCU\{path} → C:\Foo\foo.exe")) && !said.contains("sbb"), "{said}");
+        assert_eq!(it.target, target);
     }
 
     #[test]
