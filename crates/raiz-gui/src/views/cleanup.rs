@@ -36,7 +36,6 @@ pub struct CleanupState {
     total: OnceCell<Found>,
     /// Lo quitado desde que se abrió Raíz que se guarda por si acaso: sus entradas.
     kept: Vec<String>,
-    emptying: bool,
 }
 
 /// Lo que se ha encontrado, marcado o no.
@@ -54,6 +53,8 @@ fn tally(junk: &[JunkGroup], orphans: &ScanReport) -> Found {
     let sure = |i: &Leftover| i.is_setup() || (i.confidence != Confidence::Low && i.personal.is_none());
     let owners: HashSet<&str> = orphans.items.iter().filter(|i| i.confidence != Confidence::Low && !i.is_setup()).filter_map(|i| i.owner.as_deref()).collect();
     let paths: Vec<(String, u64)> = orphans.items.iter().filter(|i| sure(i) && matches!(i.target, Target::Path { .. })).map(|i| (winpath::norm(&i.location()), i.size)).collect();
+    // Los documentos olvidados pueden ser tuyos: no son basura.
+    let (docs, junk): (Vec<&JunkGroup>, Vec<&JunkGroup>) = junk.iter().partition(|g| g.kind == JunkKind::TempDocuments);
     // Lo que está en las dos listas, una vez.
     let twice = junk.iter().flat_map(|g| &g.items).map(|it| {
         let item = winpath::norm(&it.path);
@@ -64,19 +65,21 @@ fn tally(junk: &[JunkGroup], orphans: &ScanReport) -> Found {
         }
     });
     let all = worker::sum_bytes(orphans.items.iter().filter(|i| sure(i)).map(|i| i.size).chain(junk.iter().map(|g| g.bytes)));
-    Found { bytes: all.saturating_sub(worker::sum_bytes(twice)), owners: owners.len(), rest: orphans.items.iter().any(|i| !sure(i)) }
+    Found { bytes: all.saturating_sub(worker::sum_bytes(twice)), owners: owners.len(), rest: !docs.is_empty() || orphans.items.iter().any(|i| !sure(i)) }
 }
 
-/// De esas entradas, las que siguen guardadas y cuánto ocupan.
-fn still_kept(ids: &[String], records: &[Record]) -> (Vec<String>, u64) {
-    let alive: Vec<&Record> = records.iter().filter(|r| !r.restored && !r.permanent && ids.contains(&r.id)).collect();
-    (alive.iter().map(|r| r.id.clone()).collect(), worker::sum_bytes(alive.iter().map(|r| r.bytes)))
+/// De esas entradas, las que siguen guardadas: las que se pueden borrar ya, cuánto ocupan y cuánto
+/// ocupan las que tienen cosas tuyas, que solo se vacían a mano desde Historial.
+fn still_kept(ids: &[String], records: &[Record]) -> (Vec<String>, u64, u64) {
+    let (mine, alive): (Vec<&Record>, Vec<&Record>) = records.iter().filter(|r| !r.restored && !r.permanent && ids.contains(&r.id)).partition(|r| r.personal);
+    let bytes = |l: &[&Record]| worker::sum_bytes(l.iter().map(|r| r.bytes));
+    (alive.iter().map(|r| r.id.clone()).collect(), bytes(&alive), bytes(&mine))
 }
 
 impl CleanupState {
     /// Empieza otra búsqueda: lo de antes ya no vale.
     pub fn start(&mut self, id: u64) {
-        *self = Self { id, cleaned: self.cleaned.take(), kept: std::mem::take(&mut self.kept), emptying: self.emptying, ..Self::default() };
+        *self = Self { id, cleaned: self.cleaned.take(), kept: std::mem::take(&mut self.kept), ..Self::default() };
     }
 
     pub fn busy(&self) -> bool {
@@ -86,11 +89,6 @@ impl CleanupState {
     pub fn found(&self) -> Option<Found> {
         let (junk, orphans) = (self.junk.as_ref()?, self.orphans.as_ref()?);
         Some(*self.total.get_or_init(|| tally(junk, orphans)))
-    }
-
-    /// Si lo que se acaba de vaciar era de aquí; solo se dice una vez.
-    pub fn take_emptying(&mut self) -> bool {
-        std::mem::take(&mut self.emptying)
     }
 
     pub fn badge(&self, lang: Lang) -> Option<String> {
@@ -264,7 +262,11 @@ impl RaizApp {
     /// Lo quitado sigue en el disco: se dice, y se puede borrar desde aquí.
     fn kept_notice(&mut self, ui: &mut Ui) {
         let (p, lang) = (Palette::of(ui), self.lang);
-        let (ids, bytes) = still_kept(&self.cleanup.kept, &self.records);
+        let (ids, bytes, mine) = still_kept(&self.cleanup.kept, &self.records);
+        if mine >= 1 << 20 {
+            kit::notice(ui, icons::INFO, p.info, &lang.fill("{} de lo que has quitado tienen cosas tuyas: se quedan en Historial hasta que los vacíes tú.", "{} of what you removed has things of yours: it stays in History until you empty it.", &[&fmt_size(lang, mine)]));
+            ui.add_space(if bytes < 1 << 20 { 20.0 } else { 8.0 });
+        }
         if bytes < 1 << 20 {
             return;
         }
@@ -281,12 +283,11 @@ impl RaizApp {
 
     /// Borra ya lo que se guardó al quitar sobras.
     pub fn cleanup_empty(&mut self) {
-        let (ids, _) = still_kept(&self.cleanup.kept, &self.records);
+        let (ids, ..) = still_kept(&self.cleanup.kept, &self.records);
         if ids.is_empty() {
             return;
         }
         ids.iter().for_each(|id| self.history.working(id, true));
-        self.cleanup.emptying = true;
         worker::q_delete_all(self.engine.clone(), self.tx.clone(), ids);
     }
 
@@ -537,6 +538,10 @@ mod tests {
             assert_eq!(found(&junk, [sure.clone(), vec![other.clone()]].concat()), Found { bytes: 31, owners: 1, rest: true });
             assert_eq!(found(&[], vec![other]).bytes, 0);
         }
+        // Los documentos que aparecen entre los temporales pueden ser del usuario.
+        let docs = JunkGroup { kind: JunkKind::TempDocuments, ..group(vec![item(r"C:\t\d", 128)], false, None) };
+        assert_eq!(found(&[junk[0].clone(), docs.clone()], Vec::new()), Found { bytes: 1, owners: 0, rest: true });
+        assert_eq!(found(&[docs], Vec::new()), Found { bytes: 0, owners: 0, rest: true });
         // Un archivo que sale en las dos listas cuenta una vez, sea cual sea la que lo abarca.
         let junk = [group(vec![item(r"C:\P\A\Cache", 3), item(r"C:\p", 100)], false, None)];
         assert_eq!(found(&junk[..], sure).bytes, 103 + 24 - 3 - 24);
@@ -547,7 +552,11 @@ mod tests {
         let rec = |id: &str, bytes| Record { id: id.into(), bytes, ..Record::default() };
         let records = [rec("a", 5), rec("b", 7), rec("otra", 100), Record { restored: true, ..rec("c", 1) }, Record { permanent: true, ..rec("d", 1) }];
         let ids: Vec<String> = ["a", "b", "c", "d", "vaciada"].map(String::from).into();
-        assert_eq!(still_kept(&ids, &records), (vec!["a".to_string(), "b".to_string()], 12));
+        assert_eq!(still_kept(&ids, &records), (vec!["a".to_string(), "b".to_string()], 12, 0));
+        // Lo que tiene cosas tuyas se cuenta aparte: «Borrar ya» no se lo lleva.
+        let mine = [records.to_vec(), vec![Record { personal: true, ..rec("e", 40) }]].concat();
+        let ids_mine = [ids.clone(), vec!["e".to_string()]].concat();
+        assert_eq!(still_kept(&ids_mine, &mine), (vec!["a".to_string(), "b".to_string()], 12, 40));
         // Volver a buscar no lo olvida.
         let mut st = CleanupState { kept: ids.clone(), ..CleanupState::default() };
         st.start(3);

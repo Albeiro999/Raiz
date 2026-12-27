@@ -213,6 +213,8 @@ pub struct RaizApp {
     pub startup: StartupState,
     pub history: HistoryState,
     pub records: Vec<Record>,
+    /// Lo que se está vaciando es todo, no solo lo de una pantalla.
+    emptying_all: bool,
     pub wizard: Option<Wizard>,
     pub batch: Option<BatchState>,
     counter: u64,
@@ -271,6 +273,7 @@ impl RaizApp {
             startup: StartupState::default(),
             history: HistoryState::default(),
             records: Vec::new(),
+            emptying_all: false,
             wizard: None,
             batch: None,
             counter: 0,
@@ -526,9 +529,6 @@ impl RaizApp {
         match &op {
             QOp::Restored { id, .. } | QOp::Deleted { id, .. } => self.history.working(id, false),
             QOp::AllDeleted(r, total) => {
-                if r.is_err() {
-                    self.cleanup.take_emptying();
-                }
                 self.history.all_done();
                 if let Some(b) = &mut self.batch {
                     b.on_emptied(total, r.is_ok());
@@ -552,8 +552,7 @@ impl RaizApp {
             }
             QOp::Deleted { name, result: Ok(e), .. } => self.emptied_notes(ctx, e, lang.fill("Vaciado lo de {}: {} liberados.", "Emptied what was kept from {}: {} freed.", &[&name, &fmt_size(lang, e.bytes)])),
             QOp::AllDeleted(Ok(e), _) => {
-                // Desde Limpieza solo se vacía lo suyo: no está «todo vacío».
-                let text = if self.cleanup.take_emptying() { lang.fill("{} liberados.", "{} freed.", &[&fmt_size(lang, e.bytes)]) } else { lang.fill("Todo vacío: {} liberados.", "All emptied: {} freed.", &[&fmt_size(lang, e.bytes)]) };
+                let text = emptied_text(lang, std::mem::take(&mut self.emptying_all), e.bytes);
                 self.emptied_notes(ctx, e, text);
             }
             QOp::Restored { result: Err(e), .. } | QOp::Deleted { result: Err(e), .. } | QOp::AllDeleted(Err(e), _) => self.toast(ctx, ToastKind::Error, i18n::fail(lang, &e)),
@@ -1012,6 +1011,7 @@ impl RaizApp {
             _ if !yes => {}
             Confirm::BatchStart => self.start_batch(),
             Confirm::EmptyAll => {
+                self.emptying_all = true;
                 let ids: Vec<String> = self.records.iter().filter(|r| !r.restored && !r.permanent).map(|r| r.id.clone()).collect();
                 ids.iter().for_each(|id| self.history.working(id, true));
                 worker::q_delete_all(engine, tx, ids);
@@ -1284,6 +1284,12 @@ fn side_note(ui: &mut Ui, icon: &'static str, color: Color32, label: &str, tip: 
     resp.on_hover_text(tip)
 }
 
+/// Desde una tanda o desde Limpieza solo se vacía lo suyo: no está «todo vacío».
+fn emptied_text(lang: Lang, all: bool, bytes: u64) -> String {
+    let size = fmt_size(lang, bytes);
+    if all { lang.fill("Todo vacío: {} liberados.", "All emptied: {} freed.", &[&size]) } else { lang.fill("{} liberados.", "{} freed.", &[&size]) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1296,5 +1302,12 @@ mod tests {
             assert!(nav_tall(h, notes) <= room, "{room} {notes}: {h}");
         }
         assert_eq!(nav_height(590.0, 2), 40.0);
+    }
+
+    #[test]
+    fn solo_vaciar_todo_dice_que_esta_todo_vacio() {
+        assert_eq!(emptied_text(Lang::Es, true, 2048), format!("Todo vacío: {} liberados.", fmt_size(Lang::Es, 2048)));
+        assert_eq!(emptied_text(Lang::Es, false, 2048), format!("{} liberados.", fmt_size(Lang::Es, 2048)));
+        assert_eq!(emptied_text(Lang::En, false, 2048), format!("{} freed.", fmt_size(Lang::En, 2048)));
     }
 }
