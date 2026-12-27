@@ -9,10 +9,10 @@ use raiz_core::model::Program;
 
 use crate::app::{Confirm, Inventory, RaizApp, ToastKind, plant_seed};
 use crate::garden::{Ground, Plant, Roots};
-use crate::i18n::{Lang, fmt_ago, fmt_date, fmt_size, installer_label};
+use crate::i18n::{Lang, fmt_ago, fmt_date, fmt_size, installer_label, not_there};
 use crate::kit::{Look, Tick};
 use crate::theme::{self, Palette, Soil};
-use crate::views::wizard::Mode;
+use crate::views::wizard::{Mode, force_label};
 use crate::{icons, kit, worker};
 
 const ROW: f32 = 58.0;
@@ -21,6 +21,8 @@ const DETAILS: f32 = 332.0;
 pub const BAR: f32 = 66.0;
 const BIG: u64 = 1 << 30;
 const NEW_DAYS: i64 = 30;
+/// Cuántas carpetas de fuera se enseñan en la ficha.
+const SHOWN_DIRS: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Filter {
@@ -28,6 +30,7 @@ pub enum Filter {
     All,
     Idle,
     Big,
+    Games,
     New,
     Store,
     Broken,
@@ -35,13 +38,14 @@ pub enum Filter {
 }
 
 impl Filter {
-    const ALL: [Filter; 7] = [Filter::All, Filter::Idle, Filter::Big, Filter::New, Filter::Store, Filter::Broken, Filter::Components];
+    const ALL: [Filter; 8] = [Filter::All, Filter::Idle, Filter::Big, Filter::Games, Filter::New, Filter::Store, Filter::Broken, Filter::Components];
 
     fn label(self, lang: Lang) -> &'static str {
         match self {
             Filter::All => lang.pick("Todos", "All"),
             Filter::Idle => lang.pick("Sin usar", "Not in use"),
             Filter::Big => lang.pick("Más de 1 GB", "Over 1 GB"),
+            Filter::Games => lang.pick("Juegos", "Games"),
             Filter::New => lang.pick("Recién instalados", "Just installed"),
             Filter::Store => lang.pick("De la Store", "From the Store"),
             Filter::Broken => lang.pick("Se desinstalan mal", "Hard to uninstall"),
@@ -56,7 +60,8 @@ impl Filter {
             Filter::All => true,
             Filter::Idle => inv.idle(p),
             Filter::Big => inv.size(p).is_some_and(|b| b >= BIG),
-            Filter::New => p.install_date.is_some_and(|d| (0..=NEW_DAYS).contains(&(chrono::Local::now().date_naive() - d).num_days())),
+            Filter::Games => raiz_core::wait::is_game(p),
+            Filter::New => inv.news.contains_key(&p.id) || p.install_date.is_some_and(|d| (0..=NEW_DAYS).contains(&(chrono::Local::now().date_naive() - d).num_days())),
             Filter::Store => p.is_store(),
             Filter::Broken => p.is_broken,
         }
@@ -93,10 +98,12 @@ pub struct ListState {
     selected: Option<String>,
     /// Ids en el orden en que se ven.
     order: Vec<String>,
-    counts: [usize; 7],
+    counts: [usize; 8],
     made: Option<(OrderKey, u64, bool)>,
     made_at: f64,
     over: bool,
+    /// Lo que tapa la ficha cuando va por encima de la lista.
+    covered: Option<Rect>,
     pub want_search: bool,
     want_focus: bool,
     /// Se está moviendo con el teclado: solo entonces se enseña el foco.
@@ -296,6 +303,7 @@ impl RaizApp {
         // La ficha, al lado si cabe; si no, por encima de la lista.
         let beside = full.width() > 960.0;
         let card_w = if beside && chosen.is_some() { DETAILS } else { 0.0 };
+        st.covered = (!beside && chosen.is_some()).then(|| Rect::from_min_max(pos2(body.right() - DETAILS, body.top()), body.max));
         ui.scope_builder(egui::UiBuilder::new().max_rect(body.with_max_x(body.right() - card_w)), |ui| {
             CentralPanel::default().frame(Frame::new().fill(p.bg)).show(ui, |ui| {
                 Frame::new().inner_margin(Margin { left: 28, right: 22, top: 22, bottom: 0 }).show(ui, |ui| {
@@ -306,7 +314,7 @@ impl RaizApp {
             });
         });
         if let Some(prog) = chosen.as_ref() {
-            let rect = Rect::from_min_max(pos2(body.right() - DETAILS, body.top()), body.max);
+            let rect = st.covered.unwrap_or_else(|| Rect::from_min_max(pos2(body.right() - DETAILS, body.top()), body.max));
             if !beside {
                 // Tapa la lista: lo de debajo no recibe el ratón.
                 ui.interact(rect, Id::unique("ficha-fondo"), Sense::click());
@@ -487,6 +495,10 @@ impl RaizApp {
                 scroll = scroll.vertical_scroll_offset(top + ROW * 1.5 - view.height());
             }
         }
+        // La rueda sobre la ficha es suya: la lista, que se pinta antes, se la quedaría.
+        if st.covered.zip(ui.ctx().pointer_hover_pos()).is_some_and(|(r, at)| r.contains(at)) {
+            scroll = scroll.scroll_source(egui::scroll_area::ScrollSource { mouse_wheel: false, ..Default::default() });
+        }
         ui.spacing_mut().item_spacing.y = 0.0;
         let order = std::mem::take(&mut st.order);
         let out = scroll.show_rows(ui, ROW, order.len(), |ui, range| {
@@ -590,15 +602,26 @@ impl RaizApp {
     fn spoken(&self, q: &Program, ticked: bool) -> String {
         let lang = self.lang;
         let mut parts = vec![q.name.clone()];
-        parts.extend(self.inv.size(q).map(|b| fmt_size(lang, b)));
+        parts.extend(self.inv.size(q).map(|b| match self.split(q) {
+            Some((own, out)) => lang.fill("ocupa {}: {} el programa y {} lo que guarda", "takes up {}: {} the program and {} what it keeps", &[&fmt_size(lang, b), &fmt_size(lang, own), &fmt_size(lang, out)]),
+            None => fmt_size(lang, b),
+        }));
         parts.push(self.last_use(q).0);
         parts.push(if ticked { lang.pick("marcado", "ticked") } else { lang.pick("sin marcar", "not ticked") }.into());
         if q.is_broken {
             parts.push(lang.pick("se desinstala mal", "hard to uninstall").into());
         } else if q.is_runtime {
             parts.push(lang.pick("componente", "component").into());
+        } else if self.inv.news.contains_key(&q.id) {
+            parts.push(lang.pick("nuevo", "new").into());
         }
         parts.join(", ")
+    }
+
+    /// Su carpeta y lo que guarda fuera, si las dos cosas se saben: sin medir la suya no se reparte.
+    fn split(&self, q: &Program) -> Option<(u64, u64)> {
+        self.inv.stats.get(&q.id).and_then(|s| s.size_bytes)?;
+        self.inv.parts(q)
     }
 
     /// Texto y color del último uso.
@@ -650,6 +673,8 @@ impl RaizApp {
             Some((lang.pick("Se desinstala mal", "Hard to uninstall"), p.danger))
         } else if q.is_runtime {
             Some((lang.pick("Componente", "Component"), p.info))
+        } else if self.inv.news.contains_key(&q.id) {
+            Some((lang.pick("Nuevo", "New"), p.accent))
         } else {
             None
         };
@@ -672,7 +697,12 @@ impl RaizApp {
                 let sure = self.inv.sized.contains(&q.id);
                 painter.text(pos2(cols.size, y - 6.0), Align2::LEFT_CENTER, fmt_size(lang, b), theme::strong(13.5), if sure { p.text } else { p.faint });
                 let frac = (b as f32 / biggest as f32).sqrt();
-                kit::bar(&painter, Rect::from_min_size(pos2(cols.size, y + 9.0), vec2(84.0, 4.0)), frac, p.border.gamma_multiply(0.7), if self.inv.idle(q) { p.warn } else { p.accent });
+                let track = Rect::from_min_size(pos2(cols.size, y + 9.0), vec2(84.0, 4.0));
+                let (back, color) = (p.border.gamma_multiply(0.7), if self.inv.idle(q) { p.warn } else { p.accent });
+                match self.split(q) {
+                    Some(parts) => kit::split_bar(&painter, track, frac, parts, back, color, p.bg),
+                    None => kit::bar(&painter, track, frac, back, color),
+                }
             }
             None => {
                 painter.text(pos2(cols.size, y), Align2::LEFT_CENTER, if self.inv.sized.contains(&q.id) { "—" } else { "…" }, theme::body(13.5), p.faint);
@@ -739,7 +769,7 @@ impl RaizApp {
             v.push((lang.pick("Página del programa", "Program's website"), Act::Web(site.clone())));
         }
         if !q.is_store() && !q.is_broken {
-            v.push((lang.pick("Quitar sin su desinstalador", "Remove without its uninstaller"), Act::Force(q.id.clone())));
+            v.push((force_label(lang, q, self.settings.permanent_delete).0, Act::Force(q.id.clone())));
         }
         v
     }
@@ -771,6 +801,10 @@ impl RaizApp {
                     kit::notice(ui, icons::PUZZLE_PIECE, p.info, lang.pick("Es un componente que usan otros programas. Si lo quitas, alguno puede dejar de abrirse.", "It is a component other programs use. If you remove it, some may stop opening."));
                     ui.add_space(6.0);
                 }
+                if let Some(when) = self.inv.news.get(&q.id) {
+                    kit::notice(ui, icons::PLANT, p.info, &not_there(lang, *when));
+                    ui.add_space(6.0);
+                }
                 if self.inv.idle(q) {
                     let ago = st.and_then(|s| s.last_used).map(|t| fmt_ago(lang, t)).unwrap_or_default();
                     kit::notice(ui, icons::LEAF, p.warn, &lang.fill("Se abrió por última vez {}, según Windows.", "Last opened {}, according to Windows.", &[&ago]));
@@ -791,8 +825,9 @@ impl RaizApp {
                 ui.add_space(14.0);
 
                 let mut facts: Vec<(&str, String)> = Vec::new();
+                let size_name = lang.pick("Ocupa", "Size");
                 if let Some(b) = self.inv.size(q) {
-                    facts.push((lang.pick("Ocupa", "Size"), fmt_size(lang, b)));
+                    facts.push((size_name, fmt_size(lang, b)));
                 }
                 facts.push((lang.pick("Último uso", "Last used"), self.last_use(q).0));
                 if let Some(d) = q.install_date {
@@ -813,6 +848,9 @@ impl RaizApp {
                     kit::read(ui, r, ("dato", name), format!("{name}: {value}"));
                     ui.painter().text(r.left_center(), Align2::LEFT_CENTER, name, theme::body(13.5), p.dim);
                     kit::text_fit(ui.painter(), pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, &value, theme::strong(13.5), p.text, w - 96.0);
+                    if name == size_name {
+                        self.breakdown(ui, q, w, act);
+                    }
                 }
                 if let Some(dir) = &q.install_location {
                     ui.add_space(4.0);
@@ -842,6 +880,37 @@ impl RaizApp {
                 kit::follow_focus(ui);
             });
         });
+    }
+
+    /// En qué se parte lo que ocupa, y las carpetas de fuera: cada una se abre.
+    fn breakdown(&self, ui: &mut Ui, q: &Program, w: f32, act: &mut Option<Act>) {
+        let (p, lang) = (Palette::of(ui), self.lang);
+        if let Some((own, out)) = self.split(q) {
+            let (r, _) = ui.allocate_exact_size(vec2(w, 10.0), Sense::hover());
+            let color = if self.inv.idle(q) { p.warn } else { p.accent };
+            kit::split_bar(ui.painter(), Rect::from_center_size(r.center(), vec2(w, 6.0)), 1.0, (own, out), p.border.gamma_multiply(0.7), color, p.panel);
+            let text = lang.fill("{} el programa · {} lo que guarda", "{} the program · {} what it keeps", &[&fmt_size(lang, own), &fmt_size(lang, out)]);
+            ui.add(egui::Label::new(RichText::new(text).font(theme::body(13.0)).color(p.dim)).wrap());
+        }
+        let Some(dirs) = self.inv.data.get(&q.id).filter(|d| !d.is_empty()) else { return };
+        for d in dirs.iter().take(SHOWN_DIRS) {
+            let (r, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
+            let size = fmt_size(lang, d.bytes);
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, lang.fill("Abrir {}: {}", "Open {}: {}", &[&d.path, &size])));
+            let color = if resp.hovered() || resp.has_focus() { p.text } else { p.dim };
+            let used = ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, &size, theme::strong(12.5), p.text).width();
+            kit::paint_path(ui.painter(), r.left_center(), Align2::LEFT_CENTER, &d.path, 12.0, color, w - used - 12.0);
+            if resp.has_focus() {
+                ui.painter().rect_stroke(r.expand2(vec2(6.0, 0.0)), 6, Stroke::new(2.0, p.info), StrokeKind::Inside);
+            }
+            if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("{}\n{}", d.path, lang.pick("Abrir la carpeta", "Open the folder"))).clicked() {
+                *act = Some(Act::Folder(d.path.clone()));
+            }
+        }
+        if dirs.len() > SHOWN_DIRS {
+            kit::dim(ui, lang.fill("y {} más", "and {} more", &[&(dirs.len() - SHOWN_DIRS)]));
+        }
+        ui.add_space(6.0);
     }
 
     /// Retrato: la planta del programa en su trozo de tierra.
@@ -971,6 +1040,18 @@ mod tests {
             st.step(by);
             assert_eq!(st.selected.as_deref(), Some(want));
         }
+    }
+
+    #[test]
+    fn juegos_y_recien_instalados() {
+        let mut inv = inv(&[("a", Some(1)), ("b", Some(2))]);
+        inv.programs[0].source = raiz_core::model::ProgramSource::Epic;
+        inv.programs[0].epic = Some(Default::default());
+        assert!(Filter::Games.matches(&inv, &inv.programs[0], false) && !Filter::Games.matches(&inv, &inv.programs[1], false));
+        // Sin fecha de instalación, pero no estaba la última vez.
+        assert!(!Filter::New.matches(&inv, &inv.programs[1], false));
+        inv.news.insert("b".into(), chrono::Utc::now());
+        assert!(Filter::New.matches(&inv, &inv.programs[1], false) && !Filter::New.matches(&inv, &inv.programs[0], false));
     }
 
     #[test]

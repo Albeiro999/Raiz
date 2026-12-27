@@ -1603,6 +1603,10 @@ impl System for DemoSystem {
         Ok(())
     }
 
+    fn open_storage(&self) -> io::Result<()> {
+        Ok(())
+    }
+
     fn recycle_bin(&self) -> Option<RecycleBin> {
         Some(*self.bin.lock().unwrap())
     }

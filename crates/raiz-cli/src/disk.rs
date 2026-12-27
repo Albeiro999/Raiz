@@ -3,7 +3,7 @@
 use std::io::IsTerminal;
 
 use anyhow::{Result, bail};
-use raiz_core::disk::Ground;
+use raiz_core::disk::{Ground, Layer};
 use raiz_core::model::Drive;
 use raiz_core::text::{self, Lang};
 use serde_json::json;
@@ -95,7 +95,7 @@ fn draw(lang: Lang, g: &Ground, elevated: bool) -> Vec<String> {
             n => format!("{n} %"),
         };
         out.push(String::new());
-        out.push(format!("{} {} {} {share:>5}", pad(text::layer_label(lang, s.layer), NAME), pad(&"█".repeat(cells as usize), BAR as usize), pad(&size(s.bytes), 9)));
+        out.push(format!("{} {} {} {share:>5}", pad(text::layer_label(lang, g, s.layer), NAME), pad(&"█".repeat(cells as usize), BAR as usize), pad(&size(s.bytes), 9)));
         for x in s.stones.iter().take(BIGGEST) {
             // El nombre llega hasta donde acaba la barra: así los tamaños quedan en la misma columna.
             let wide = NAME + BAR as usize - 1;
@@ -109,10 +109,11 @@ fn draw(lang: Lang, g: &Ground, elevated: bool) -> Vec<String> {
     }
     if g.unseen > 0 {
         out.push(String::new());
+        let last = text::layer_label(lang, g, Layer::Windows);
         out.push(if g.unseen == 1 {
-            lang.pick("1 carpeta no se deja leer: lo que ocupa cuenta en Windows.", "1 folder can't be read: what it takes up counts as Windows.").to_string()
+            lang.fill("1 carpeta no se deja leer: lo que ocupa cuenta en «{}».", "1 folder can't be read: what it takes up counts in “{}”.", &[&last])
         } else {
-            lang.fill("{} carpetas no se dejan leer: lo que ocupan cuenta en Windows.", "{} folders can't be read: what they take up counts as Windows.", &[&lang.number(g.unseen as u64)])
+            lang.fill("{} carpetas no se dejan leer: lo que ocupan cuenta en «{}».", "{} folders can't be read: what they take up counts in “{}”.", &[&lang.number(g.unseen as u64), &last])
         });
         if !elevated {
             out.push(lang.pick("Si abres la consola como administrador, se ven más.", "If you open the console as administrator, you can see more.").to_string());
@@ -126,7 +127,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
-    use raiz_core::disk::{Layer, Stone, Stratum, What};
+    use raiz_core::disk::{Stone, Stratum, What};
     use raiz_core::engine::Engine;
     use raiz_core::mem::NullSystem;
 
@@ -207,7 +208,7 @@ mod tests {
     }
 
     fn ground(used: u64, strata: Vec<Stratum>) -> Ground {
-        Ground { drive: drive(r"C:\", "", used + GB, GB), strata, pending: 0, unseen: 0 }
+        Ground { drive: drive(r"C:\", "", used + GB, GB), windows: true, strata, pending: 0, unseen: 0 }
     }
 
     fn layer(layer: Layer, bytes: u64) -> Stratum {
@@ -254,7 +255,7 @@ mod tests {
     fn lo_que_no_se_deja_leer_se_dice_y_como_ver_mas() {
         let g = Ground { unseen: 3, ..ground(GB, Vec::new()) };
         let out = draw(Lang::Es, &g, false).join("\n");
-        assert!(out.contains("3 carpetas no se dejan leer: lo que ocupan cuenta en Windows.") && out.contains("administrador"), "{out}");
+        assert!(out.contains("3 carpetas no se dejan leer: lo que ocupan cuenta en «Windows».") && out.contains("administrador"), "{out}");
         assert!(!draw(Lang::Es, &g, true).join("\n").contains("administrador"));
         assert!(draw(Lang::En, &Ground { unseen: 1, ..g }, true).join("\n").contains("1 folder can't be read"));
         assert!(!draw(Lang::Es, &ground(GB, Vec::new()), false).join("\n").contains("administrador"));
