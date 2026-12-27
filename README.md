@@ -43,15 +43,22 @@ Marca los que quieras y Raíz los va quitando uno detrás de otro. Si uno se ata
 <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/es/programs-dark.webp"><img src="docs/img/es/programs-light.webp" alt="Lista de programas con lo que ocupan y cuándo se usaron"></picture></td>
 </tr>
 <tr>
-<td colspan="2" valign="top">
+<td valign="top">
+
+**Haces el sitio que te falta**<br>
+Di cuánto quieres tener libre y Raíz propone qué quitar: lo que se vuelve a crear solo y los programas que no abres desde hace meses. Ves cómo quedará el disco antes de tocar nada, y decides tú.
+
+</td>
+<td valign="top">
 
 **Ves en qué se te va el disco**<br>
-El disco entero, dibujado como un corte de tierra: el cielo es lo que tienes libre y cada capa es tan gruesa como lo que ocupa. Las piedras son tus carpetas, tus programas y tus juegos. Pulsa una y se excava. Y la próxima vez, Raíz te dice qué ha crecido.
+El disco entero, dibujado como un corte de tierra: cada capa es tan gruesa como lo que ocupa y las piedras son tus carpetas, tus programas y tus juegos. Pulsa una y se excava. Y la próxima vez te dice qué ha crecido.
 
 </td>
 </tr>
 <tr>
-<td colspan="2"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/es/disk-dark.webp"><img src="docs/img/es/disk-light.webp" alt="El disco dibujado como un corte de tierra, con lo que más ha crecido"></picture></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/es/room-dark.webp"><img src="docs/img/es/room-light.webp" alt="Cómo quedará el disco al quitar lo que no se usa, y la lista de lo que se va"></picture></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/es/disk-dark.webp"><img src="docs/img/es/disk-light.webp" alt="El disco dibujado como un corte de tierra, con lo que más ha crecido"></picture></td>
 </tr>
 <tr>
 <td valign="top">
@@ -126,6 +133,7 @@ Y además:
 ```text
 raiz-cli list                              programas instalados
 raiz-cli disk                              en qué se va el disco
+raiz-cli room --free 100                   qué quitar para tener 100 GB libres
 raiz-cli scan Firefox                      enseña sus restos, sin quitar nada
 raiz-cli uninstall Firefox --dry-run       lo que haría
 raiz-cli uninstall 7-Zip --silent --yes    desinstala sin preguntar

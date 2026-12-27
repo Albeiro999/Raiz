@@ -43,15 +43,22 @@ Tick the ones you want and Raíz removes them one after another. If one gets stu
 <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/en/programs-dark.webp"><img src="docs/img/en/programs-light.webp" alt="List of programs with their size and when they were last used"></picture></td>
 </tr>
 <tr>
-<td colspan="2" valign="top">
+<td valign="top">
+
+**Make the room you need**<br>
+Say how much free space you want and Raíz suggests what to remove: what gets created again on its own and the programs you haven't opened for months. You see how the disk will look before anything is touched, and you decide.
+
+</td>
+<td valign="top">
 
 **See what is filling your disk**<br>
-The whole disk, drawn as a slice of earth: the sky is your free space, and each layer is as thick as the space it takes. The stones are your folders, your programs and your games. Click one to dig into it. And next time, Raíz tells you what has grown.
+The whole disk, drawn as a slice of earth: each layer is as thick as the space it takes, and the stones are your folders, your programs and your games. Click one to dig into it. And next time it tells you what has grown.
 
 </td>
 </tr>
 <tr>
-<td colspan="2"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/en/disk-dark.webp"><img src="docs/img/en/disk-light.webp" alt="The disk drawn as a slice of earth, with what has grown the most"></picture></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/en/room-dark.webp"><img src="docs/img/en/room-light.webp" alt="How the disk will look after removing what isn't used, and the list of what goes"></picture></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/en/disk-dark.webp"><img src="docs/img/en/disk-light.webp" alt="The disk drawn as a slice of earth, with what has grown the most"></picture></td>
 </tr>
 <tr>
 <td valign="top">
@@ -126,6 +133,7 @@ Rather not install anything? Download **[Raiz-portable.zip](https://github.com/A
 ```text
 raiz-cli list                              installed programs
 raiz-cli disk                              what fills the disk
+raiz-cli room --free 100                   what to remove to have 100 GB free
 raiz-cli scan Firefox                      show its leftovers, remove nothing
 raiz-cli uninstall Firefox --dry-run       what it would do
 raiz-cli uninstall 7-Zip --silent --yes    uninstall without asking

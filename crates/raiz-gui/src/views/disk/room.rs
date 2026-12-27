@@ -658,7 +658,10 @@ impl RaizApp {
         let wide = ui.available_width();
         let big = kit::galley(ui.painter(), size.as_str(), theme::strong(13.5), p.text);
         let g = kit::galley_rows(ui.painter(), &note, theme::body(12.5), p.dim, wide - 70.0, 3);
-        let (rect, resp) = ui.allocate_exact_size(vec2(wide, 36.0 + g.size().y), if free { Sense::click() } else { Sense::hover() });
+        // Un nombre largo pasa a la línea de abajo: cortado, no se sabe qué se quita.
+        let title = kit::galley_rows(ui.painter(), &name, theme::strong(13.5), p.text, wide - 82.0 - big.size().x, 2);
+        let more = title.size().y - big.size().y;
+        let (rect, resp) = ui.allocate_exact_size(vec2(wide, 36.0 + more + g.size().y), if free { Sense::click() } else { Sense::hover() });
         resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, free, o.ticked, format!("{name}, {size}")));
         kit::described(&resp, note.as_str());
         if !ui.is_rect_visible(rect) {
@@ -678,12 +681,11 @@ impl RaizApp {
             Thing::Idle(id) | Thing::Used(id) => kit::seed(painter, Rect::from_center_size(c, Vec2::splat(20.0)), &name, self.inv.icons.get(id), p.dark),
             t => drop(painter.text(c, Align2::CENTER_CENTER, thing_icon(t), theme::icon(18.0), p.dim)),
         }
-        let (x0, x1) = (rect.left() + 60.0, rect.right() - 10.0);
-        let left = x1 - big.size().x;
+        let (x0, top) = (rect.left() + 60.0, y - big.size().y / 2.0);
+        painter.galley(pos2(x0, top), title, p.text);
         // Lo que no se gana ahora va más apagado.
-        painter.galley_with_override_text_color(pos2(left, y - big.size().y / 2.0), big, if o.now == 0 { p.dim } else { p.text });
-        kit::text_fit(painter, pos2(x0, y), Align2::LEFT_CENTER, &name, theme::strong(13.5), p.text, left - x0 - 12.0);
-        painter.galley(pos2(x0, y + 11.0), g, p.dim);
+        painter.galley_with_override_text_color(pos2(rect.right() - 10.0 - big.size().x, top), big, if o.now == 0 { p.dim } else { p.text });
+        painter.galley(pos2(x0, y + 11.0 + more), g, p.dim);
         if resp.has_focus() {
             painter.rect_stroke(rect.shrink2(vec2(2.0, 1.0)), 9, Stroke::new(2.0, p.info), egui::StrokeKind::Inside);
         }

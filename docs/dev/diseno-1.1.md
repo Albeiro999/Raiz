@@ -9,6 +9,7 @@ La 1.0 responde a «qué tengo, qué me sobra y qué dejé a medias». Pero quie
 | Pieza | En una frase |
 |---|---|
 | El terreno | Una página nueva, «Disco»: el disco entero dibujado como un corte de tierra, y se puede excavar |
+| Hacer sitio | Se dice cuánto se quiere tener libre y Raíz propone qué quitar, con el terreno como quedará |
 | Qué ha crecido | El terreno recuerda cómo estaba y dice qué ha engordado desde la otra vez |
 | Lo que ocupa de verdad | Cada programa cuenta también lo que guarda fuera de su carpeta |
 | Juegos de Epic | Salen en la lista y se quitan sin abrir su lanzador |
@@ -68,6 +69,18 @@ Las cifras: ocupado y libre los da Windows y son exactos. Lo demás se mide carp
 - **Ante la duda, no ha crecido.** Un programa que al actualizarse cambia de nombre interno es el mismo. Una carpeta que cambia de dueño, de nombre o de sitio no ha aparecido: lo que falta y ocupaba lo mismo es ella.
 - No se compara con otro disco que tenga la misma letra, con lo que midió otra cuenta ni con lo que se midió con otras reglas (`RULES`).
 - Lleva nombres de carpetas de cada uno: se guarda donde solo llegan los administradores (`ProgramData\Raiz\disks.json`). Nada sale del equipo.
+
+### Hacer sitio (`room.rs`, `views/disk/room.rs`)
+
+Quien abre Raíz con el disco lleno no quiere una lista de programas: quiere 100 GB. Se dice cuánto, con los botones o arrastrando la hierba, y Raíz marca lo justo. El terreno enseña **cómo quedará**, y la columna, qué se va. Es otra forma de ver la página «Disco», no otra página.
+
+- **Raíz solo marca** temporales, cachés, lo que guardaba por si acaso y programas olvidados (180 días o más sin abrirse según Windows, con su desinstalador, sin arrancar solos y cerrados). Lo demás se ofrece sin marcar: papelera, sobras seguras, sobras dudosas de 50 MB o más, instaladores y los programas que sí se usan. Lo que Raíz no sabe quitar no se ofrece, y al señalarlo se dice por qué.
+- **Lo del usuario no se ofrece**: ni los documentos de Temp, ni un `%TEMP%` puesto a mano, ni una sobra con algo suyo dentro, ni la carpeta de datos de un programa donde haya algo suyo.
+- **El orden** para llegar a lo que se pide: lo que se vuelve a hacer solo, lo guardado y los programas olvidados, primero los que más ocupan por lo que llevan sin abrirse. Después se desmarca lo que ya sobra, empezando por lo que más se echaría en falta.
+- **Las cifras**: lo que se queda guardado por si acaso no se gana ahora; en el terreno pasa a su capa y se dice aparte. Lo que está dentro de otra cosa que también se va cuenta una vez.
+- **Lo que toca el usuario manda**: desde que marca algo a mano, Raíz no elige más hasta que se pulse otro botón, y si la cuenta se rehace, lo suyo sigue marcado.
+- **Hacerlo**: primero lo que quita Raíz y después los programas, con la misma pantalla de varios a la vez. Nada de esto borra por otro camino: son las mismas limpiezas, el mismo «quitar sobras» y los mismos desinstaladores, con sus comprobaciones.
+- `raiz-cli room` dice lo mismo sin quitar nada, con la orden que haría cada cosa.
 
 ## 3. Juegos de Epic (`epic.rs`)
 

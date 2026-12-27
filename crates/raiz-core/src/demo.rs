@@ -1680,9 +1680,10 @@ pub fn demo_platform() -> Platform {
             (format!(r"{}\Steam\steam.exe", d.program_files_x86), 64, 5),
             (format!(r"{}\VideoLAN\VLC\vlc.exe", d.program_files), 14, 200),
             (format!(r"{}\Zoom\bin\Zoom.exe", d.app_data), 9, 400),
-            (format!(r"{}\Free PDF Converter\FreePDFConverter.exe", d.program_files_x86), 3, 700),
+            // Los dos nuevos: se han abierto desde que están (`news`).
+            (format!(r"{}\Free PDF Converter\FreePDFConverter.exe", d.program_files_x86), 2, 7),
             (format!(r"{}\7-Zip\7zFM.exe", d.program_files), 21, 35),
-            (format!(r"{}\WinRAR\WinRAR.exe", d.program_files), 6, 90),
+            (format!(r"{}\WinRAR\WinRAR.exe", d.program_files), 3, 4),
             (format!(r"{}\Adobe\Acrobat DC\Acrobat\Acrobat.exe", d.program_files), 11, 60),
             // Los que más pesan y llevan meses sin abrirse.
             (format!(r"{}\Steam\steamapps\common\Hollow Grove\HollowGrove.exe", d.program_files_x86), 28, 240),
