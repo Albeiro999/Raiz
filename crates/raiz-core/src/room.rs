@@ -2,10 +2,14 @@
 //!
 //! Solo propone, y con lo que ya se sabe: el mapa del disco, lo que ha encontrado Limpieza y lo guardado por si acaso.
 //! Lo del usuario no sale: eso lo decide él desde el mapa. No promete de más: lo que se queda guardado se cuenta aparte,
-//! porque sigue ocupando hasta que se vacía.
+//! porque sigue ocupando hasta que se vacía, y lo que está dentro de otra cosa (una caché, en lo que guarda su programa)
+//! se cuenta una vez.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use chrono::Utc;
 
 use crate::cleanup::{JunkGroup, JunkItem, JunkKind};
 use crate::disk::{Ground, Layer, Part, Stone, Stratum, What};
@@ -46,35 +50,47 @@ pub enum Thing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
     pub thing: Thing,
-    /// Lo que se gana en cuanto se quite.
+    /// Lo que se gana en cuanto se quite, si solo se quita esto.
     pub now: u64,
     /// Lo que se queda guardado por si acaso: se gana al vaciarlo.
     pub later: u64,
     /// Los días que lleva sin abrirse.
     pub days: Option<i64>,
     pub ticked: bool,
-    cuts: Vec<Cut>,
 }
 
-/// Lo que falta en el mapa al quitar una cosa.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Cut {
-    of: Of,
-    bytes: u64,
-    /// Se queda guardado por si acaso.
-    stays: bool,
+/// Una piedra del mapa: su capa y cuál es de ella.
+type Spot = (usize, usize);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum At {
+    Stone(Spot),
+    /// Entre lo pequeño, que no se ve: casi seguro de lo que guardan los programas.
+    Small,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Of {
-    Path(String),
-    What(What),
+/// Por qué no se ofrece quitar algo que es de un programa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// Es una pieza que usan otros.
+    Shared,
+    /// Es el propio Raíz.
+    Raiz,
+    /// En su carpeta viven otros, y se irían con él.
+    Host,
+    /// No tiene un desinstalador que funcione.
+    NoUninstaller,
+    /// Tiene dentro cosas del usuario: hay que mirarlo aparte.
+    Yours,
+    /// Esta carpeta, que no es la suya, tiene cosas del usuario.
+    Mixed,
+    /// Ocupa demasiado poco.
+    Small,
 }
 
-/// Lo que se sabe del equipo, además del mapa.
+/// Lo que ya se sabe del equipo, además del mapa.
 pub struct Known<'a> {
     pub programs: &'a [Program],
-    pub stats: &'a HashMap<String, ProgramStats>,
     /// Lo que ha encontrado Limpieza.
     pub junk: &'a [JunkGroup],
     pub gone: &'a ScanReport,
@@ -82,41 +98,33 @@ pub struct Known<'a> {
     pub permanent: bool,
 }
 
-impl Offer {
-    fn new(thing: Thing, cuts: Vec<Cut>) -> Self {
-        let sum = |stays: bool| cuts.iter().filter(|c| c.stays == stays).fold(0u64, |n, c| n.saturating_add(c.bytes));
-        Self { thing, now: sum(false), later: sum(true), days: None, ticked: false, cuts }
-    }
+/// Lo que se mira en el momento.
+pub struct Facts<'a> {
+    pub stats: &'a HashMap<String, ProgramStats>,
+    /// Lo que hay guardado en el disco que se puede vaciar: cada entrada, con lo que ocupa.
+    pub kept: Vec<(String, u64)>,
+    /// Lo que ocupa en el disco la papelera del usuario.
+    pub bin: u64,
+    /// Por qué no se podría quitar un programa junto con otros, si hay algo.
+    pub snag: &'a dyn Fn(&Program) -> Option<Why>,
+    /// Si una carpeta de fuera de la de un programa tiene cosas del usuario, que se quedan.
+    pub mixed: &'a dyn Fn(&Program, &str) -> bool,
+}
 
+impl Offer {
     /// ¿Puede marcarlo Raíz? Lo demás se ofrece, pero lo elige el usuario.
     pub fn is_easy(&self) -> bool {
         self.now > 0 && matches!(self.thing, Thing::Temp | Thing::Caches | Thing::Kept | Thing::Idle(_))
     }
+}
 
-    /// ¿Se va con esto una piedra del mapa?
-    pub fn is_of(&self, s: &Stone) -> bool {
-        match (&s.what, &self.thing) {
-            // Un juego está en la carpeta de Steam, pero no es Steam.
-            (What::Program(of), thing) => matches!(thing, Thing::Idle(id) | Thing::Used(id) if id == of),
-            // Lo que Windows guarda por ahí no es todo Windows.
-            (What::Windows(_), _) => false,
-            (What::Temp, thing) => *thing == Thing::Temp,
-            (what, _) => self.cuts.iter().any(|c| match &c.of {
-                Of::What(of) => of == what,
-                Of::Path(path) => !s.path.is_empty() && winpath::is_within(&s.path, path),
-            }),
-        }
-    }
+/// ¿Lleva meses sin abrirse? Del que trabaja solo, o está abierto, no se puede decir.
+pub(crate) fn sleeps(s: &ProgramStats) -> bool {
+    days(s).is_some_and(|d| d >= IDLE_DAYS) && !s.autostart && s.running_processes == 0
+}
 
-    /// Lo que ocupa.
-    pub fn size(&self) -> u64 {
-        self.now.saturating_add(self.later)
-    }
-
-    /// Lo que vale quitarlo: lo que ocupa por lo que lleva sin usarse.
-    fn worth(&self) -> u128 {
-        u128::from(self.now) * self.days.unwrap_or(0).max(1) as u128
-    }
+fn days(s: &ProgramStats) -> Option<i64> {
+    s.last_used.map(|at| (Utc::now() - at).num_days())
 }
 
 /// De qué va un grupo de Limpieza. `None`: puede ser del usuario.
@@ -132,13 +140,22 @@ fn kind(g: &JunkGroup) -> Option<Thing> {
     }
 }
 
-/// Lo que hay que limpiar del disco `root` para quitar `thing`.
-pub fn junk(thing: &Thing, found: &[JunkGroup], root: &str) -> Vec<JunkGroup> {
+/// Lo que hay que limpiar del disco `root` para quitar `thing`. `windows`: es el de Windows.
+pub fn junk(thing: &Thing, found: &[JunkGroup], root: &str, windows: bool) -> Vec<JunkGroup> {
     let mine = found.iter().filter(|g| g.busy.is_none() && kind(g).as_ref() == Some(thing));
     mine.filter_map(|g| {
-        let items: Vec<JunkItem> = g.items.iter().filter(|i| drive(&i.path) == drive(root)).cloned().collect();
-        let bytes = if g.items.is_empty() { g.bytes } else { items.iter().fold(0u64, |n, i| n.saturating_add(i.size)) };
-        (bytes > 0).then(|| JunkGroup { items, bytes, selected: true, ..g.clone() })
+        let (items, bytes) = match g.kind {
+            // Cada disco tiene la suya. Lo que ocupa la de este lo dice Windows aparte: aquí son todas.
+            JunkKind::RecycleBin => (vec![JunkItem { path: winpath::join(root, "$Recycle.Bin"), is_dir: true, size: g.bytes, modified: None }], g.bytes),
+            // De sus copias Windows solo dice cuánto ocupan, y las guarda en su disco.
+            JunkKind::DeliveryCache => (Vec::new(), if windows { g.bytes } else { 0 }),
+            _ => {
+                let items: Vec<JunkItem> = g.items.iter().filter(|i| drive(&i.path) == drive(root)).cloned().collect();
+                let bytes = items.iter().fold(0u64, |n, i| n.saturating_add(i.size));
+                (items, bytes)
+            }
+        };
+        (bytes > 0).then(|| JunkGroup { kind: g.kind, app: g.app.clone(), items, bytes, selected: true, busy: None })
     })
     .collect()
 }
@@ -163,148 +180,450 @@ pub fn takes(thing: &Thing, it: &Leftover, root: &str, windows: bool) -> bool {
         }
 }
 
-/// Lo que se puede quitar del disco de `g`. `kept`: lo que hay en él guardado por si acaso y se puede vaciar. `yours`: si
-/// una carpeta tiene cosas del usuario, que se quedan.
-pub(crate) fn offers(g: &Ground, known: &Known, kept: u64, yours: &dyn Fn(&str) -> bool) -> Vec<Offer> {
+/// Algo de lo que se ofrece: dónde está y lo que ocupa.
+struct Bit {
+    /// Normalizada. Vacía si solo se sabe cuánto ocupa.
+    path: String,
+    bytes: u64,
+    /// Se queda guardado por si acaso.
+    stays: bool,
+    /// La piedra que es, si es de un programa o se vacía de una vez.
+    spot: Option<Spot>,
+}
+
+impl Bit {
+    fn new(path: &str, bytes: u64, stays: bool) -> Self {
+        Self { path: winpath::norm(path), bytes, stays, spot: None }
+    }
+}
+
+/// Lo que se va a ofrecer, antes de saber qué está dentro de qué.
+struct Draft {
+    thing: Thing,
+    days: Option<i64>,
+    bits: Vec<Bit>,
+}
+
+impl Draft {
+    fn new(thing: Thing, bits: impl IntoIterator<Item = Bit>) -> Self {
+        let mut bits: Vec<Bit> = bits.into_iter().collect();
+        // Lo que ya está dentro de otra cosa de la misma lista se va con ella.
+        let all: HashSet<String> = bits.iter().map(|b| b.path.clone()).collect();
+        let mut seen = HashSet::new();
+        bits.retain(|b| b.path.is_empty() || (seen.insert(b.path.clone()) && !up(&b.path).skip(1).any(|dir| all.contains(dir))));
+        Self { thing, days: None, bits }
+    }
+
+    fn sum(&self, stays: bool) -> u64 {
+        self.bits.iter().filter(|b| b.stays == stays).fold(0, |n, b| n.saturating_add(b.bytes))
+    }
+
+    fn size(&self) -> u64 {
+        self.sum(false).saturating_add(self.sum(true))
+    }
+
+    /// Lo que vale quitarlo: lo que ocupa por lo que lleva sin usarse.
+    fn worth(&self) -> u128 {
+        u128::from(self.sum(false)) * self.days.unwrap_or(0).max(1) as u128
+    }
+}
+
+/// Una ruta normalizada y las carpetas en las que está, de dentro a fuera.
+fn up(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(path), |p| p.rfind('\\').map(|i| &p[..i]))
+}
+
+fn bits(drafts: &[Draft]) -> impl Iterator<Item = (usize, &Bit)> {
+    drafts.iter().enumerate().flat_map(|(d, x)| x.bits.iter().map(move |b| (d, b)))
+}
+
+fn stones(g: &Ground) -> impl Iterator<Item = (Spot, &Stone)> {
+    g.strata.iter().enumerate().flat_map(|(l, s)| s.stones.iter().enumerate().map(move |(i, x)| ((l, i), x)))
+}
+
+/// Las carpetas de una piedra: ella misma o, si son varias de un mismo programa que se enseñan como una sola cosa, cada una.
+fn folders(s: &Stone) -> &[Stone] {
+    if s.path.is_empty() { &s.inside } else { std::slice::from_ref(s) }
+}
+
+/// Lo que distingue a una piedra de las demás de su capa, cambie lo que cambie de tamaño.
+fn mark(s: &Stone) -> Cow<'_, str> {
+    if s.path.is_empty() { format!("{:?}", s.what).into() } else { s.path.as_str().into() }
+}
+
+/// Un trozo del disco: con qué cosas de las que se ofrecen se va y de dónde sale en el mapa. Cuenta una vez, con la primera
+/// que se lo lleve.
+#[derive(Clone, Debug)]
+struct Patch {
+    /// En el orden en que se quitan. De cada una, si es de lo que se queda guardado.
+    who: Vec<(usize, bool)>,
+    /// `None`: es de Windows, que en el mapa es lo que queda.
+    at: Option<At>,
+    bytes: u64,
+}
+
+/// Una carpeta del mapa o de lo que se ofrece quitar entero.
+struct Node<'a> {
+    path: &'a str,
+    bytes: u64,
+    who: Option<(usize, bool)>,
+    /// La piedra que es, si es del mapa.
+    site: Option<Spot>,
+}
+
+/// Lo que se puede quitar de un disco, con la cuenta hecha.
+#[derive(Clone, Debug)]
+pub struct Room {
+    /// El mapa con el que se hizo, sin lo que hay dentro de cada cosa.
+    ground: Ground,
+    offers: Vec<Offer>,
+    patches: Vec<Patch>,
+    /// De cada capa, con qué se va cada piedra, o por qué se queda.
+    owners: BTreeMap<Layer, HashMap<String, Result<usize, Why>>>,
+    /// Lo guardado que se vaciaría.
+    kept: Vec<String>,
+}
+
+/// De cada carpeta del mapa, normalizada, qué piedra es y lo que ocupa.
+type Sites = HashMap<String, (Spot, u64)>;
+
+/// Con qué se va un trozo, y de dónde sale.
+type Fate = (Vec<(usize, bool)>, Option<At>);
+
+/// Hace la cuenta con el mapa `ground`, recién medido. No se ha marcado nada.
+pub fn build(mut ground: Ground, known: &Known, facts: &Facts) -> Room {
+    let sites: Sites = stones(&ground).flat_map(|(spot, x)| folders(x).iter().map(move |f| (winpath::norm(&f.path), (spot, f.bytes)))).filter(|(path, _)| !path.is_empty()).collect();
+    let (drafts, whys) = drafts(&ground, known, facts);
+    let patches = split(&sites, &drafts);
+
+    // ---- Qué merece la pena. Lo que ya se va con los temporales y las cachés no es razón para quitar un programa.
+    let easy: Vec<bool> = drafts.iter().map(|d| matches!(d.thing, Thing::Temp | Thing::Caches)).collect();
+    let mut own = vec![0u64; drafts.len()];
+    for ((who, _), bytes) in &patches {
+        let cleaned = who.iter().any(|(d, _)| easy[*d]);
+        who.iter().filter(|(d, _)| easy[*d] || !cleaned).for_each(|(d, _)| own[*d] = own[*d].saturating_add(*bytes));
+    }
+    let mut count = 0..;
+    let at: Vec<Option<usize>> = drafts.iter().zip(own).map(|(d, own)| {
+        let least = if matches!(d.thing, Thing::Maybe(_) | Thing::Idle(_) | Thing::Used(_)) { LEAST } else { CRUMBS };
+        if own >= least { count.next() } else { None }
+    }).collect();
+    let patches = patches.into_iter().map(|((who, from), bytes)| Patch { who: who.into_iter().filter_map(|(d, stays)| Some((at[d]?, stays))).collect(), at: from, bytes });
+    let patches: Vec<Patch> = patches.filter(|x| x.bytes > 0 && !x.who.is_empty()).collect();
+    let alone = |i: usize, stays: bool| patches.iter().filter(|x| x.who.contains(&(i, stays))).fold(0u64, |n, x| n.saturating_add(x.bytes));
+    let offers: Vec<Offer> = drafts.iter().zip(&at)
+        .filter_map(|(d, i)| i.map(|i| Offer { thing: d.thing.clone(), now: alone(i, false), later: alone(i, true), days: d.days, ticked: false }))
+        .collect();
+
+    // ---- Con qué se va cada piedra
+    let of_program: HashMap<&str, usize> = drafts.iter().enumerate().filter_map(|(d, x)| if let Thing::Idle(id) | Thing::Used(id) = &x.thing { Some((id.as_str(), d)) } else { None }).collect();
+    let mut whole: HashMap<&str, usize> = HashMap::new();
+    for (d, b) in bits(&drafts).filter(|(_, b)| b.spot.is_none()) {
+        whole.entry(&b.path).or_insert(d);
+    }
+    let mut owners: BTreeMap<Layer, HashMap<String, Result<usize, Why>>> = BTreeMap::new();
+    for (spot, x) in stones(&ground) {
+        let offer = |thing: Thing| offers.iter().position(|o| o.thing == thing).map(Ok);
+        let who = match &x.what {
+            // Lo que Windows guarda por ahí no es todo Windows.
+            What::Windows(_) => None,
+            What::Temp => offer(Thing::Temp),
+            What::Bin => offer(Thing::Bin),
+            What::Kept => offer(Thing::Kept),
+            What::Program(id) => match of_program.get(id.as_str()) {
+                Some(d) if !drafts[*d].bits.iter().any(|b| b.spot == Some(spot)) => Some(Err(Why::Mixed)),
+                Some(d) => Some(at[*d].ok_or(Why::Small)),
+                None => whys.get(id.as_str()).map(|why| Err(*why)),
+            },
+            _ => up(&winpath::norm(&x.path)).filter_map(|dir| at[*whole.get(dir)?]).min().map(Ok),
+        };
+        if let Some(who) = who {
+            owners.entry(ground.strata[spot.0].layer).or_default().insert(mark(x).into(), who);
+        }
+    }
+
+    ground.strata.iter_mut().flat_map(|s| &mut s.stones).for_each(|x| x.inside = Vec::new());
+    (ground.closed, ground.elsewhere) = (Vec::new(), Vec::new());
+    Room { ground, offers, patches, owners, kept: facts.kept.iter().map(|(id, _)| id.clone()).collect() }
+}
+
+/// Lo que se puede quitar, en su orden, y por qué no se ofrecen los demás programas que salen en el mapa.
+fn drafts<'a>(g: &Ground, known: &Known<'a>, facts: &Facts) -> (Vec<Draft>, HashMap<&'a str, Why>) {
     let root = &g.drive.root;
-    let mut out = Vec::new();
-
     let clean = |thing: Thing| {
-        let mut cuts = Vec::new();
-        for group in junk(&thing, known.junk, root) {
-            // De estas Windows solo dice cuánto ocupan, y las guarda en su disco.
-            if group.kind == JunkKind::DeliveryCache && g.windows {
-                cuts.push(Cut { of: Of::What(What::Windows(Part::System)), bytes: group.bytes, stays: false });
-            }
-            cuts.extend(group.items.into_iter().map(|i| Cut { of: Of::Path(i.path), bytes: i.size, stays: false }));
-        }
-        Offer::new(thing, cuts)
+        let bits = junk(&thing, known.junk, root, g.windows).into_iter().flat_map(|g| {
+            let bare = g.items.is_empty().then(|| Bit::new("", g.bytes, false));
+            g.items.into_iter().map(|i| Bit::new(&i.path, i.size, false)).chain(bare)
+        });
+        Draft::new(thing, bits)
     };
-    let whole = |thing: Thing, what: What, bytes: u64| Offer::new(thing, vec![Cut { of: Of::What(what), bytes, stays: false }]);
-    let bin = stones(g).filter(|(_, s)| s.what == What::Bin).fold(0, |n, (_, s)| n + s.bytes);
-    out.extend([clean(Thing::Temp), clean(Thing::Caches), whole(Thing::Kept, What::Kept, kept), whole(Thing::Bin, What::Bin, bin)]);
-
-    let left = |thing: Thing| {
-        let items = known.gone.items.iter().filter(|i| takes(&thing, i, root, g.windows));
-        let cuts = items.filter_map(|i| if let Target::Path { path, .. } = &i.target { Some(Cut { of: Of::Path(path.clone()), bytes: i.size, stays: !known.permanent }) } else { None });
-        Offer::new(thing.clone(), cuts.collect())
+    let all = |thing: Thing, what: What, bytes: u64| {
+        let spot = stones(g).find(|(_, x)| x.what == what).map(|(spot, _)| spot);
+        Draft::new(thing, [Bit { spot, ..Bit::new("", bytes, false) }])
     };
-    out.push(left(Thing::Gone));
-    let owners: BTreeSet<String> = known.gone.items.iter().map(owner).collect();
-    let mut maybe: Vec<Offer> = owners.into_iter().map(|who| left(Thing::Maybe(who))).filter(|o| o.size() >= LEAST).collect();
-    maybe.sort_by_key(|o| Reverse(o.size()));
+    let left = |thing: Thing, items: &[&Leftover]| {
+        let items = items.iter().filter(|i| takes(&thing, i, root, g.windows));
+        let bits: Vec<Bit> = items.filter_map(|i| if let Target::Path { path, .. } = &i.target { Some(Bit::new(path, i.size, !known.permanent)) } else { None }).collect();
+        Draft::new(thing, bits)
+    };
+    let kept = facts.kept.iter().fold(0u64, |n, (_, bytes)| n.saturating_add(*bytes));
+    let gone: Vec<&Leftover> = known.gone.items.iter().collect();
+    let mut out = vec![clean(Thing::Temp), clean(Thing::Caches), all(Thing::Kept, What::Kept, kept), all(Thing::Bin, What::Bin, facts.bin), left(Thing::Gone, &gone)];
+    let mut owners: BTreeMap<String, Vec<&Leftover>> = BTreeMap::new();
+    gone.iter().for_each(|i| owners.entry(owner(i)).or_default().push(i));
+    let mut maybe: Vec<Draft> = owners.into_iter().map(|(who, items)| left(Thing::Maybe(who), &items)).collect();
+    maybe.sort_by_key(|d| Reverse(d.size()));
     out.extend(maybe);
-    out.push(left(Thing::Setups));
-    out.retain(|o| o.size() >= CRUMBS);
+    out.push(left(Thing::Setups, &gone));
 
-    // De un programa, su carpeta la quita su desinstalador. Lo que guarda fuera lo quita Raíz después, y lo guarda.
-    let mut homes: HashMap<&str, Vec<Cut>> = HashMap::new();
-    for (layer, s) in stones(g) {
-        let What::Program(id) = &s.what else { continue };
-        let cuts = homes.entry(id).or_default();
-        // Varias carpetas de un mismo programa se enseñan como una sola cosa, con ellas dentro.
-        let folders = if s.path.is_empty() { &s.inside[..] } else { std::slice::from_ref(s) };
-        for f in folders.iter().filter(|f| layer != Layer::Data || !yours(&f.path)) {
-            cuts.push(Cut { of: Of::Path(f.path.clone()), bytes: f.bytes, stays: layer == Layer::Data && !known.permanent });
+    // De un programa, su carpeta la quita su desinstalador. Lo que guarda fuera lo quita Raíz después, y lo guarda; lo de
+    // una app de la Store lo borra Windows.
+    let mut homes: HashMap<&str, Vec<(Spot, &Stone)>> = HashMap::new();
+    for (spot, x) in stones(g) {
+        if let What::Program(id) = &x.what {
+            homes.entry(id).or_default().extend(folders(x).iter().map(|f| (spot, f)));
         }
     }
+    let mut whys: HashMap<&str, Why> = HashMap::new();
     let (mut idle, mut used) = (Vec::new(), Vec::new());
-    for p in known.programs.iter().filter(|p| !p.is_runtime && !engine::is_self(p)) {
-        let Some(mut cuts) = homes.remove(p.id.as_str()) else { continue };
-        // Sin desinstalador lo quita todo Raíz, que lo guarda.
-        cuts.iter_mut().for_each(|c| c.stays |= p.is_broken && !known.permanent);
-        let stats = known.stats.get(&p.id);
-        let days = stats.and_then(|s| s.last_used).map(|at| (chrono::Utc::now() - at).num_days());
-        let sleeps = !p.is_broken && days.is_some_and(|d| d >= IDLE_DAYS) && stats.is_some_and(|s| !s.autostart && s.running_processes == 0);
-        let offer = Offer { days, ..Offer::new(if sleeps { Thing::Idle(p.id.clone()) } else { Thing::Used(p.id.clone()) }, cuts) };
-        if offer.size() >= LEAST {
-            if sleeps { idle.push(offer) } else { used.push(offer) }
+    for p in known.programs {
+        let Some(homes) = homes.get(p.id.as_str()) else { continue };
+        let why = match homes.iter().map(|(_, f)| f.bytes).sum::<u64>() {
+            _ if p.is_runtime => Some(Why::Shared),
+            _ if engine::is_self(p) => Some(Why::Raiz),
+            bytes if bytes < LEAST => Some(Why::Small),
+            _ => (facts.snag)(p),
+        };
+        if let Some(why) = why {
+            whys.insert(&p.id, why);
+            continue;
         }
+        let bits = homes.iter().filter_map(|&(spot, f)| {
+            let data = g.strata[spot.0].layer == Layer::Data;
+            (!data || !(facts.mixed)(p, &f.path)).then(|| Bit { spot: Some(spot), ..Bit::new(&f.path, f.bytes, data && !known.permanent && !p.is_store()) })
+        });
+        let stats = facts.stats.get(&p.id);
+        let sleeps = stats.is_some_and(sleeps);
+        let draft = Draft { days: stats.and_then(days), ..Draft::new(if sleeps { Thing::Idle(p.id.clone()) } else { Thing::Used(p.id.clone()) }, bits) };
+        if sleeps { idle.push(draft) } else { used.push(draft) }
     }
-    idle.sort_by_key(|o| Reverse(o.worth()));
-    used.sort_by_key(|o| Reverse(o.size()));
+    idle.sort_by_key(|d| Reverse(d.worth()));
+    used.sort_by_key(|d| Reverse((d.sum(false), d.sum(true))));
     out.extend(idle);
     out.extend(used);
+    (out, whys)
+}
+
+/// Parte en trozos lo que se ofrece, según qué está dentro de qué, y dice lo que ocupa cada uno.
+fn split(sites: &Sites, drafts: &[Draft]) -> HashMap<Fate, u64> {
+    let of_programs: HashMap<&str, (usize, bool)> = bits(drafts).filter(|(_, b)| b.spot.is_some()).map(|(d, b)| (b.path.as_str(), (d, b.stays))).collect();
+    // Una piedra no cuenta lo que es de otra, aunque la tenga dentro. Aquí hace falta con todo.
+    let mut full: HashMap<&str, u64> = sites.iter().map(|(path, (_, bytes))| (path.as_str(), *bytes)).collect();
+    for (path, (_, bytes)) in sites {
+        for dir in up(path).skip(1) {
+            if let Some(all) = full.get_mut(dir) {
+                *all = all.saturating_add(*bytes);
+            }
+        }
+    }
+    let mut nodes: Vec<Node> = sites.iter().map(|(path, (spot, _))| Node { path, bytes: full[path.as_str()], who: of_programs.get(path.as_str()).copied(), site: Some(*spot) }).collect();
+    nodes.extend(bits(drafts).filter(|(_, b)| b.spot.is_none() && !b.path.is_empty()).map(|(d, b)| Node { path: &b.path, bytes: b.bytes, who: Some((d, b.stays)), site: None }));
+    let mut by_path: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (n, node) in nodes.iter().enumerate() {
+        by_path.entry(node.path).or_default().push(n);
+    }
+    // Las que tienen dentro a una, de la más cercana a la más lejana. Si son la misma carpeta, la del mapa es la de dentro, y
+    // lo que se quita antes va antes.
+    let around = |n: usize| {
+        let path = nodes[n].path;
+        let all = up(path).flat_map(|dir| by_path.get(dir).into_iter().flatten().filter(move |o| **o > n || dir.len() < path.len()));
+        all.copied().collect::<Vec<usize>>()
+    };
+    // De cada una, lo que no está en otra de dentro.
+    let mut rest: Vec<u64> = nodes.iter().map(|n| n.bytes).collect();
+    for (n, node) in nodes.iter().enumerate() {
+        if let Some(o) = around(n).first() {
+            rest[*o] = rest[*o].saturating_sub(node.bytes);
+        }
+    }
+    let mut out: HashMap<Fate, u64> = HashMap::new();
+    let mut add = |mut who: Vec<(usize, bool)>, at: Option<At>, bytes: u64| {
+        who.sort_unstable();
+        let all = out.entry((who, at)).or_default();
+        *all = all.saturating_add(bytes);
+    };
+    for (n, rest) in rest.into_iter().enumerate() {
+        let all = [vec![n], around(n)].concat();
+        // De las del mapa, es de la más cercana.
+        let site = all.iter().find(|o| nodes[**o].site.is_some());
+        let who = all.iter().filter(|o| nodes[**o].site.is_none()).chain(site).filter_map(|o| nodes[*o].who).collect();
+        add(who, Some(site.and_then(|o| nodes[*o].site).map_or(At::Small, At::Stone)), rest);
+    }
+    // Lo que se vacía de una vez, y lo que solo se sabe cuánto ocupa.
+    for (d, b) in bits(drafts).filter(|(_, b)| b.path.is_empty()) {
+        add(vec![(d, b.stays)], b.spot.map(At::Stone), b.bytes);
+    }
     out
 }
 
-fn stones(g: &Ground) -> impl Iterator<Item = (Layer, &Stone)> {
-    g.strata.iter().flat_map(|s| s.stones.iter().map(|x| (s.layer, x)))
-}
-
-/// Marca lo que hace falta para ganar `need`: primero lo que se vuelve a hacer solo, después lo guardado y al final los
-/// programas que no se usan. No marca más de lo necesario. Da si llega.
-pub fn choose(offers: &mut [Offer], need: u64) -> bool {
-    let mut won = 0u64;
-    // Quitar un programa por una miga de lo que falta no lleva a ningún sitio: esos, solo si con ellos se llega.
-    let crumb = |o: &Offer| matches!(o.thing, Thing::Idle(_)) && o.now < need / 50;
-    for o in offers.iter_mut() {
-        o.ticked = o.is_easy() && !crumb(o) && won < need;
-        won = won.saturating_add(if o.ticked { o.now } else { 0 });
+impl Room {
+    /// El mapa con el que se hizo la cuenta.
+    pub fn ground(&self) -> &Ground {
+        &self.ground
     }
-    let crumbs = offers.iter().filter(|o| crumb(o)).fold(0, |n, o| o.now.saturating_add(n));
-    if won < need && won.saturating_add(crumbs) >= need {
-        for o in offers.iter_mut().filter(|o| crumb(o)) {
-            o.ticked = won < need;
-            won = won.saturating_add(if o.ticked { o.now } else { 0 });
+
+    pub fn offers(&self) -> &[Offer] {
+        &self.offers
+    }
+
+    pub fn ticked(&self) -> impl Iterator<Item = &Offer> {
+        self.offers.iter().filter(|o| o.ticked)
+    }
+
+    /// Lo guardado por si acaso que se vacía si se marca: lo que se guarde después no entra.
+    pub fn kept(&self) -> &[String] {
+        &self.kept
+    }
+
+    /// Marca o desmarca una cosa.
+    pub fn flip(&mut self, i: usize) {
+        if let Some(o) = self.offers.get_mut(i) {
+            o.ticked = !o.ticked;
         }
     }
-    // Un juego enorme al final puede dejar sin falta lo de antes: se libra primero lo que más duele. Lo de paso no lo echa
-    // de menos nadie.
-    for o in offers.iter_mut().rev().filter(|o| o.ticked && o.thing != Thing::Temp) {
-        if won.saturating_sub(o.now) >= need {
-            o.ticked = false;
-            won -= o.now;
+
+    /// Marca lo mismo que estaba marcado en la cuenta de antes.
+    pub fn tick_like(&mut self, was: &Room) {
+        let was: HashSet<&Thing> = was.ticked().map(|o| &o.thing).collect();
+        self.offers.iter_mut().for_each(|o| o.ticked = was.contains(&o.thing));
+    }
+
+    /// Con qué se va una piedra del mapa, o por qué se queda. `None`: no es de nada que se conozca.
+    pub fn whose(&self, layer: Layer, s: &Stone) -> Option<Result<usize, Why>> {
+        self.owners.get(&layer)?.get(&*mark(s)).copied()
+    }
+
+    /// Lo que da cada cosa, en el momento y al vaciar lo que se guarda, con lo que está marcado: la suma de lo marcado es
+    /// [`Room::gain`].
+    pub fn shares(&self) -> Vec<(u64, u64)> {
+        self.shares_if(&|o| o.ticked)
+    }
+
+    fn shares_if(&self, on: &dyn Fn(&Offer) -> bool) -> Vec<(u64, u64)> {
+        let mut out = vec![(0u64, 0u64); self.offers.len()];
+        for x in &self.patches {
+            // Lo que se quita antes que todo lo marcado también se lo llevaría, si se marcara.
+            for (i, stays) in &x.who {
+                let part = if *stays { &mut out[*i].1 } else { &mut out[*i].0 };
+                *part = part.saturating_add(x.bytes);
+                if on(&self.offers[*i]) {
+                    break;
+                }
+            }
         }
+        out
     }
-    won >= need
-}
 
-/// Lo que se gana con lo marcado: en el momento, y al vaciar lo que se guarda.
-pub fn gain(offers: &[Offer]) -> (u64, u64) {
-    offers.iter().filter(|o| o.ticked).fold((0, 0), |(now, later), o| (u64::saturating_add(now, o.now), u64::saturating_add(later, o.later)))
-}
+    /// Lo que se gana con lo marcado: en el momento, y al vaciar lo que se guarda.
+    pub fn gain(&self) -> (u64, u64) {
+        self.gain_if(&|o| o.ticked)
+    }
 
-/// Cuánto libre se puede querer: unas cuantas cifras redondas por encima de lo que hay, hasta donde se llega quitándolo
-/// todo.
-pub fn goals(free: u64, offers: &[Offer]) -> Vec<u64> {
-    const GB: u64 = 1 << 30;
-    const ROUND: [u64; 20] = [5, 10, 20, 30, 40, 50, 75, 100, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 4000];
-    let top = offers.iter().fold(free, |n, o| n.saturating_add(o.now));
-    // La que ya casi se tiene no sirve de nada.
-    let least = free.saturating_add((free / 20).max(GB));
-    ROUND.iter().map(|n| n * GB).filter(|n| (least..=top).contains(n)).take(4).collect()
-}
+    fn gain_if(&self, on: &dyn Fn(&Offer) -> bool) -> (u64, u64) {
+        let all = self.offers.iter().zip(self.shares_if(on)).filter(|(o, _)| on(o));
+        all.fold((0, 0), |(now, later), (_, s)| (u64::saturating_add(now, s.0), u64::saturating_add(later, s.1)))
+    }
 
-/// Cómo quedará el disco sin lo marcado, para verlo antes de hacerlo.
-pub fn preview(g: &Ground, offers: &[Offer]) -> Ground {
-    let mut g = g.clone();
-    let (now, later) = gain(offers);
-    for cut in offers.iter().filter(|o| o.ticked).flat_map(|o| &o.cuts) {
-        remove(&mut g.strata, cut);
+    /// Marca lo que hace falta para ganar `need`: primero lo que se vuelve a hacer solo, después lo guardado y al final los
+    /// programas que no se usan. No marca más de lo necesario; si no se llega, todo eso. Da si llega.
+    pub fn choose(&mut self, need: u64) -> bool {
+        self.offers.iter_mut().for_each(|o| o.ticked = false);
+        // Quitar un programa por una miga de lo que falta no lleva a ningún sitio: esos, solo si sin ellos no se llega.
+        for last in [false, true] {
+            for i in 0..self.offers.len() {
+                if self.gain().0 >= need {
+                    break;
+                }
+                let o = &mut self.offers[i];
+                let crumb = matches!(o.thing, Thing::Idle(_)) && o.now < need / 50;
+                o.ticked |= o.is_easy() && crumb == last;
+            }
+        }
+        // Un juego enorme al final puede dejar sin falta lo de antes: se libra primero lo que más duele. Lo de paso no lo echa
+        // de menos nadie.
+        for i in (0..self.offers.len()).rev() {
+            if self.offers[i].ticked && self.offers[i].thing != Thing::Temp {
+                self.offers[i].ticked = false;
+                self.offers[i].ticked = self.gain().0 < need;
+            }
+        }
+        self.gain().0 >= need
     }
-    let kept = strata(&mut g.strata, Layer::Kept);
-    kept.bytes += later;
-    match kept.stones.iter_mut().find(|x| x.what == What::Kept) {
-        Some(x) => x.bytes += later,
-        None => kept.stones.push(Stone { name: String::new(), path: String::new(), bytes: later, what: What::Kept, inside: Vec::new(), grown: 0, twins: 0, held: 0 }),
+
+    /// Cuánto libre se puede querer: unas cuantas cifras redondas por encima de lo que hay, hasta donde se llega quitándolo
+    /// todo.
+    pub fn goals(&self) -> Vec<u64> {
+        const GB: u64 = 1 << 30;
+        const ROUND: [u64; 20] = [5, 10, 20, 30, 40, 50, 75, 100, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 4000];
+        let free = self.ground.drive.free;
+        let top = free.saturating_add(self.gain_if(&|_| true).0);
+        // La que ya casi se tiene no sirve de nada.
+        let least = free.saturating_add((free / 20).max(GB));
+        ROUND.iter().map(|n| n * GB).filter(|n| (least..=top).contains(n)).take(4).collect()
     }
-    // Lo que se ha dicho que se gana es lo que se ve libre. Como en el mapa, Windows es lo que queda.
-    g.drive.free = g.drive.free.saturating_add(now).min(g.drive.total);
-    let used = g.drive.total - g.drive.free;
-    let others: u64 = g.pending + g.strata.iter().filter(|s| s.layer != Layer::Windows).map(|s| s.bytes).sum::<u64>();
-    let rest = strata(&mut g.strata, Layer::Windows);
-    let named: u64 = rest.stones.iter().filter(|x| x.what != What::Windows(Part::System)).map(|x| x.bytes).sum();
-    rest.bytes = used.saturating_sub(others);
-    if let Some(x) = rest.stones.iter_mut().find(|x| x.what == What::Windows(Part::System)) {
-        x.bytes = rest.bytes.saturating_sub(named);
+
+    /// Cómo quedará el disco sin lo marcado, para verlo antes de hacerlo.
+    pub fn preview(&self) -> Ground {
+        self.preview_if(&|o| o.ticked)
     }
-    for s in &mut g.strata {
-        s.stones.retain(|x| x.bytes > 0);
-        s.stones.sort_by_key(|x| Reverse(x.bytes));
+
+    /// Cómo está el disco cuando ya se han quitado esas cosas.
+    pub fn preview_of(&self, gone: &[Thing]) -> Ground {
+        self.preview_if(&|o| gone.contains(&o.thing))
     }
-    g.strata.retain(|s| s.bytes > 0);
-    g
+
+    fn preview_if(&self, on: &dyn Fn(&Offer) -> bool) -> Ground {
+        let mut g = self.ground.clone();
+        let (now, later) = self.gain_if(on);
+        let mut small = 0u64;
+        for x in self.patches.iter().filter(|x| x.who.iter().any(|(i, _)| on(&self.offers[*i]))) {
+            match x.at {
+                Some(At::Stone((l, i))) => {
+                    let s = &mut g.strata[l];
+                    let gone = s.stones[i].bytes.min(x.bytes);
+                    s.stones[i].bytes -= gone;
+                    s.bytes = s.bytes.saturating_sub(gone);
+                }
+                Some(At::Small) => small = small.saturating_add(x.bytes),
+                None => {}
+            }
+        }
+        if let Some(s) = g.strata.iter_mut().find(|s| s.layer == Layer::Data) {
+            s.bytes -= small.min(s.bytes.saturating_sub(s.stones.iter().map(|x| x.bytes).sum()));
+        }
+        let kept = strata(&mut g.strata, Layer::Kept);
+        kept.bytes += later;
+        match kept.stones.iter_mut().find(|x| x.what == What::Kept) {
+            Some(x) => x.bytes += later,
+            None => kept.stones.push(Stone { name: String::new(), path: String::new(), bytes: later, what: What::Kept, inside: Vec::new(), grown: 0, twins: 0, held: 0 }),
+        }
+        // Lo que se ha dicho que se gana es lo que se ve libre. Como en el mapa, Windows es lo que queda.
+        g.drive.free = g.drive.free.saturating_add(now).min(g.drive.total);
+        let used = g.drive.total - g.drive.free;
+        let others: u64 = g.pending + g.strata.iter().filter(|s| s.layer != Layer::Windows).map(|s| s.bytes).sum::<u64>();
+        let rest = strata(&mut g.strata, Layer::Windows);
+        let named: u64 = rest.stones.iter().filter(|x| x.what != What::Windows(Part::System)).map(|x| x.bytes).sum();
+        rest.bytes = used.saturating_sub(others);
+        if let Some(x) = rest.stones.iter_mut().find(|x| x.what == What::Windows(Part::System)) {
+            x.bytes = rest.bytes.saturating_sub(named);
+        }
+        for s in &mut g.strata {
+            s.stones.retain(|x| x.bytes > 0);
+            s.stones.sort_by_key(|x| Reverse(x.bytes));
+        }
+        g.strata.retain(|s| s.bytes > 0);
+        g
+    }
 }
 
 /// La capa, aunque hasta ahora no tuviera nada.
@@ -314,53 +633,6 @@ fn strata(list: &mut Vec<Stratum>, layer: Layer) -> &mut Stratum {
         list.insert(at, Stratum { layer, bytes: 0, stones: Vec::new() });
     }
     &mut list[at]
-}
-
-/// Quita del mapa una cosa. Lo pequeño, que no se ve, se quita de su capa.
-fn remove(strata: &mut [Stratum], cut: &Cut) {
-    /// Cuánto de `path` es la carpeta de esta piedra, si está en ella. Un juego está en la carpeta de Steam, pero en el
-    /// mapa es otra cosa: gana la más larga.
-    fn near(s: &Stone, path: &str) -> Option<usize> {
-        // Sin carpeta son varias de lo mismo.
-        if s.path.is_empty() { s.inside.iter().filter_map(|x| near(x, path)).max() } else { winpath::is_within(path, &s.path).then_some(s.path.len()) }
-    }
-    fn nearest(list: &[Stone], path: &str) -> Option<(usize, usize)> {
-        list.iter().enumerate().filter_map(|(i, s)| Some((near(s, path)?, i))).max()
-    }
-    /// Lo que se ha quitado de una de estas, o de lo que tienen dentro.
-    fn from(list: &mut Vec<Stone>, path: &str, bytes: u64) -> Option<u64> {
-        let at = nearest(list, path)?.1;
-        let s = &mut list[at];
-        let gone = if winpath::eq(&s.path, path) { s.bytes } else { from(&mut s.inside, path, bytes).unwrap_or(bytes).min(s.bytes) };
-        s.bytes -= gone;
-        list.retain(|s| s.bytes > 0);
-        Some(gone)
-    }
-    match &cut.of {
-        Of::Path(path) => {
-            let at = strata.iter().enumerate().filter_map(|(i, s)| Some((nearest(&s.stones, path)?.0, i))).max().map(|(_, i)| i);
-            if let Some(s) = at.map(|i| &mut strata[i]) {
-                s.bytes = s.bytes.saturating_sub(from(&mut s.stones, path, cut.bytes).unwrap_or(0));
-                return;
-            }
-            // No se ve: está entre lo pequeño, y casi seguro de lo que guardan los programas.
-            if let Some(s) = strata.iter_mut().find(|s| s.layer == Layer::Data) {
-                let small = s.bytes.saturating_sub(s.stones.iter().map(|x| x.bytes).sum());
-                s.bytes -= cut.bytes.min(small);
-            }
-        }
-        Of::What(what) => {
-            for s in strata {
-                if let Some(x) = s.stones.iter_mut().find(|x| x.what == *what) {
-                    let gone = cut.bytes.min(x.bytes);
-                    x.bytes -= gone;
-                    x.inside.clear();
-                    s.bytes = s.bytes.saturating_sub(gone);
-                    return;
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]

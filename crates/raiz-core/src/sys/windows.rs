@@ -1597,12 +1597,12 @@ impl System for WinSystem {
         shell::https_get(host, path, max_bytes)
     }
 
-    fn recycle_bin(&self) -> Option<RecycleBin> {
-        shell::recycle_bin()
+    fn recycle_bin(&self, root: Option<&str>) -> Option<RecycleBin> {
+        shell::recycle_bin(root)
     }
 
-    fn empty_recycle_bin(&self) -> io::Result<()> {
-        shell::empty_recycle_bin()
+    fn empty_recycle_bin(&self, root: Option<&str>) -> io::Result<()> {
+        shell::empty_recycle_bin(root)
     }
 
     fn show_uninstaller_window(&self) -> bool {

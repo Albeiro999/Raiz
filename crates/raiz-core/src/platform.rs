@@ -502,10 +502,11 @@ pub trait System: Send + Sync {
     fn https_get(&self, _host: &str, _path: &str, _max_bytes: usize) -> io::Result<Vec<u8>> {
         Err(io::ErrorKind::Unsupported.into())
     }
-    fn recycle_bin(&self) -> Option<RecycleBin> {
+    /// La papelera del usuario en un disco (`C:\`) o, sin decir cuál, en todos.
+    fn recycle_bin(&self, _root: Option<&str>) -> Option<RecycleBin> {
         None
     }
-    fn empty_recycle_bin(&self) -> io::Result<()> {
+    fn empty_recycle_bin(&self, _root: Option<&str>) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
     /// Trae al frente la ventana del desinstalador que Raíz está esperando. `false` si no hay.

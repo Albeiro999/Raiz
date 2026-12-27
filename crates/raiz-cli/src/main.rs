@@ -1473,7 +1473,7 @@ pub(crate) mod tests {
         assert!(e.p.fs.exists(r"C:\Users\Ana\AppData\Local\Temp\descarga-de-hoy.tmp"));
         assert!(!e.p.fs.exists(r"C:\Users\Ana\AppData\Local\Temp\nsu8E1C.tmp"));
         // La papelera no va marcada de serie.
-        assert!(e.p.sys.recycle_bin().is_some_and(|b| b.bytes > 0));
+        assert!(e.p.sys.recycle_bin(None).is_some_and(|b| b.bytes > 0));
         assert!(ok(&e, Lang::En, &["history"]).contains("Freed"));
     }
 

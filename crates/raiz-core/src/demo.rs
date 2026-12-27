@@ -1619,13 +1619,16 @@ impl System for DemoSystem {
         Ok(())
     }
 
-    fn recycle_bin(&self) -> Option<RecycleBin> {
-        Some(*self.bin.lock().unwrap())
+    // Todo lo tirado está en el disco de Windows.
+    fn recycle_bin(&self, root: Option<&str>) -> Option<RecycleBin> {
+        Some(if root.is_none_or(|r| winpath::eq(r, &self.dirs.system_drive)) { *self.bin.lock().unwrap() } else { RecycleBin::default() })
     }
 
-    fn empty_recycle_bin(&self) -> io::Result<()> {
-        let _ = self.fs.remove_dir_all(&format!(r"{}$Recycle.Bin", self.dirs.system_drive));
-        *self.bin.lock().unwrap() = RecycleBin::default();
+    fn empty_recycle_bin(&self, root: Option<&str>) -> io::Result<()> {
+        if root.is_none_or(|r| winpath::eq(r, &self.dirs.system_drive)) {
+            let _ = self.fs.remove_dir_all(&winpath::join(&self.dirs.system_drive, "$Recycle.Bin"));
+            *self.bin.lock().unwrap() = RecycleBin::default();
+        }
         Ok(())
     }
 

@@ -144,6 +144,9 @@ pub struct ProgramStats {
     pub ram_bytes: u64,
     /// Arranca solo con Windows (entrada Run, servicio automático o tarea al iniciar sesión).
     pub autostart: bool,
+    /// Los programas que viven en su carpeta: su desinstalador puede llevárselos.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guests: Vec<String>,
 }
 
 impl ProgramStats {

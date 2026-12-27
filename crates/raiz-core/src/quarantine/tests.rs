@@ -1003,6 +1003,28 @@ fn vaciar_con_su_disco_quitado() {
     }
 }
 
+/// Para hacer sitio solo se vacía lo que se podría devolver entero: sin uno de sus discos, o devuelto a medias, vaciarlo
+/// sería perder la única copia de algo.
+#[test]
+fn para_hacer_sitio_solo_lo_que_esta_entero() {
+    let (mut p, _reg, fs) = mem_platform();
+    plug(&mut p, &[("E:", GAMES)]);
+    let [whole, half] = [uninstalled(&p, &fs, "E:"), uninstalled(&p, &fs, "E:")];
+    let ids = |p: &Platform, root: &str| kept_on(p, root).into_iter().map(|(id, bytes)| (id, bytes > 0)).collect::<Vec<_>>();
+    let mut both = vec![(whole.id.clone(), true), (half.id.clone(), true)];
+    both.sort();
+    assert_eq!([ids(&p, r"C:\"), ids(&p, r"E:\")].map(|mut l| { l.sort(); l }), [both.clone(), both], "en cada disco, lo que tiene");
+    // Lo suyo del disco de Windows no puede volver: hay otra cosa en su sitio.
+    let prefs = winpath::join(&p.dirs.app_data, r"Foo\c.ini");
+    fs.add_file(&prefs, 99, SystemTime::now());
+    assert!(!restore(&p, &half.id).unwrap().failed.is_empty() && list(&p).iter().any(|r| r.id == half.id && r.half_restored()));
+    assert_eq!(ids(&p, r"C:\"), [(whole.id.clone(), true)]);
+    // Se quita el disco de los juegos.
+    fs.change_letter("E:", "Z:");
+    plug(&mut p, &[]);
+    assert_eq!(ids(&p, r"C:\"), []);
+}
+
 /// Con cosas en dos discos y uno quitado, lo del que está se borra en el momento.
 #[test]
 fn vaciar_con_uno_de_sus_discos_quitado() {

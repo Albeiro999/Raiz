@@ -716,6 +716,35 @@ fn vaciar_sin_su_disco_y_con_fallos() {
     }
 }
 
+/// Al hacer sitio, que algo no se pueda vaciar no deja sin vaciar lo demás, y se dice. Lo que se guardó después de hacer
+/// la cuenta no entra.
+#[test]
+fn hacer_sitio_vacia_lo_que_puede() {
+    for n in 1.. {
+        let w = world(false);
+        let quit = |name: &str| {
+            let path = winpath::join(&w.p.dirs.app_data, name);
+            w.fs.add_file_bytes(&format!(r"{path}\a.dat"), b"lo suyo".to_vec(), SystemTime::now());
+            execute(&w.p, name, &[item(LeftoverKind::Folder, Target::Path { path, is_dir: true })], &[], false).unwrap().id
+        };
+        let ids = ["Uno", "Dos", "Tres"].map(quit);
+        let late = quit("Cuatro");
+        arm(&w, n, false);
+        let done = Engine::new(w.p.clone()).empty_kept(r"C:\", &ids);
+        let all = w.f.count.load(Ordering::SeqCst) < n;
+        arm(&w, 0, false);
+        let mut left: Vec<String> = list(&w.p).into_iter().map(|r| r.id).collect();
+        assert!(left.contains(&late), "{n}");
+        left.retain(|id| *id != late);
+        assert!(left.is_empty() || (done.is_err() && left.len() == 1), "{n}: {done:?} {left:?}");
+        assert!(done.is_ok_and(|e| e.bytes > 0) || !all, "{n}");
+        if all {
+            assert!(n > 6, "{n}");
+            break;
+        }
+    }
+}
+
 /// Preguntar por los discos despierta a los que duermen: para lo del de Windows no hace falta.
 #[test]
 fn lo_del_disco_de_windows_no_despierta_a_los_demas() {

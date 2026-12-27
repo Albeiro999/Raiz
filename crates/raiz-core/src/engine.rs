@@ -14,10 +14,11 @@ use crate::history::{self, EventKind, Fate, HistoryEvent};
 use crate::model::*;
 use crate::platform::Platform;
 use crate::quarantine::{self, Emptied, ItemStatus, Record, RecordItem, RestoreReport};
+use crate::room::{self, Room, Why};
 use crate::startup::{self, StartupEntry};
 use crate::update::{self, Release};
 use crate::usage::{self, UsageIndex};
-use crate::{cmdline, epic, inventory, orphans, rescue, room, scan, wait, winpath};
+use crate::{cmdline, epic, inventory, orphans, rescue, scan, wait, winpath};
 
 /// Opciones al quitar los restos.
 #[derive(Clone, Debug, Default)]
@@ -71,6 +72,14 @@ impl Host {
     fn owns(&self, n: &str) -> bool {
         winpath::within_norm(n, &winpath::norm(&self.dir)) && !self.guests.iter().any(|(g, _)| winpath::within_norm(n, g))
     }
+}
+
+/// Los que viven dentro de estas carpetas, por orden y sin repetir.
+fn guests(hosts: Vec<Host>) -> Vec<(String, String)> {
+    let mut all: Vec<_> = hosts.into_iter().flat_map(|h| h.guests).collect();
+    all.sort_by_key(|(_, name)| name.to_lowercase());
+    all.dedup_by(|a, b| a.1 == b.1);
+    all
 }
 
 /// Motor de Raíz. Barato de clonar: compártelo entre hilos.
@@ -397,16 +406,53 @@ impl Engine {
         Some(ground)
     }
 
-    /// Lo que se puede quitar de un disco ya medido para hacer sitio, de lo que menos duele a lo que más. Sin marcar.
+    /// Lo que se puede quitar de un disco recién medido para hacer sitio, de lo que menos duele a lo que más. Sin marcar.
     /// Puede tardar: llamar en segundo plano.
-    pub fn room(&self, g: &Ground, known: &room::Known) -> Vec<room::Offer> {
-        let kept = self.kept_on(&g.drive.root).iter().map(|(_, bytes)| bytes).sum();
-        room::offers(g, known, kept, &|dir| crate::personal::inspect(&self.p, dir).is_some())
+    pub fn room(&self, ground: Ground, known: &room::Known) -> Room {
+        let all = known.programs;
+        let (procs, usage) = (self.processes(), self.usage_index());
+        let stats: HashMap<String, ProgramStats> = all.iter().map(|p| (p.id.clone(), self.activity(p, all, &procs, &usage))).collect();
+        let inspect = |p: &Program| if wait::is_game(p) { crate::personal::inspect_game } else { crate::personal::inspect };
+        let facts = room::Facts {
+            stats: &stats,
+            kept: quarantine::kept_on(&self.p, &ground.drive.root),
+            bin: self.p.sys.recycle_bin(Some(&ground.drive.root)).map_or(0, |b| b.bytes),
+            snag: &|p| self.snag(p, all, &stats[&p.id]),
+            mixed: &|p, dir| inspect(p)(&self.p, dir).is_some(),
+        };
+        room::build(ground, known, &facts)
     }
 
-    /// Lo guardado por si acaso en un disco que se puede vaciar para hacer sitio: cada entrada, con lo que ocupa en él.
-    pub fn kept_on(&self, root: &str) -> Vec<(String, u64)> {
-        quarantine::kept_on(&self.p, root)
+    /// Por qué no se quita un programa junto con otros, sin mirarlo antes, si hay algo.
+    fn snag(&self, prog: &Program, all: &[Program], stats: &ProgramStats) -> Option<Why> {
+        if !stats.guests.is_empty() {
+            return Some(Why::Host);
+        }
+        let dirs = self.program_dirs(prog, all);
+        let can = match &prog.epic {
+            Some(game) => dirs.first().is_some_and(|d| epic::plan(&self.p, game, d).is_some()),
+            None => self.can_uninstall_silently(prog) || self.uninstall_command(prog, false).is_some(),
+        };
+        if can { self.yours(prog, dirs.iter()).map(|_| Why::Yours) } else { Some(Why::NoUninstaller) }
+    }
+
+    /// De unos programas que llevaban meses sin abrirse, los que ya no se puede decir que sigan así.
+    pub fn awake(&self, ids: &[String]) -> Vec<String> {
+        let (all, procs, usage) = (self.programs(), self.processes(), self.usage_index());
+        all.iter().filter(|p| ids.contains(&p.id) && !room::sleeps(&self.activity(p, &all, &procs, &usage))).map(|p| p.id.clone()).collect()
+    }
+
+    /// Vacía para hacer sitio lo guardado que se dijo, `ids`, si sigue siendo de lo que se puede. Que una entrada falle no
+    /// detiene a las demás.
+    pub fn empty_kept(&self, root: &str, ids: &[String]) -> Result<Emptied> {
+        let (mut total, mut failed) = (Emptied::default(), None);
+        for (id, _) in quarantine::kept_on(&self.p, root).iter().filter(|(id, _)| ids.contains(id)) {
+            match self.delete_record(id) {
+                Ok(done) => total += done,
+                Err(e) => failed = failed.or(Some(e)),
+            }
+        }
+        failed.map_or(Ok(total), Err)
     }
 
     /// Tamaño, uso, procesos y arranque automático de un programa. Puede tardar (calcula
@@ -459,6 +505,10 @@ impl Engine {
                 let dir = winpath::norm(&h.dir);
                 texts.iter().any(|t| winpath::text_references(t, &dir) && !h.guests.iter().any(|(g, _)| winpath::text_references(t, g)))
             });
+        // De un juego de Epic solo se va lo que puso Epic, y de una app de la Store, su paquete.
+        if !prog.is_epic() && !prog.is_store() {
+            stats.guests = guests(hosts).into_iter().map(|(_, name)| name).collect();
+        }
         stats
     }
 
@@ -525,9 +575,7 @@ impl Engine {
         }
         let hosts = self.hosts(prog, &all);
         a.yours = self.yours(prog, a.measured.iter().chain(hosts.iter().map(|h| &h.dir)));
-        a.guests = hosts.into_iter().flat_map(|h| h.guests).collect();
-        a.guests.sort_by_key(|(_, name)| name.to_lowercase());
-        a.guests.dedup_by(|a, b| a.1 == b.1);
+        a.guests = guests(hosts);
         a
     }
 

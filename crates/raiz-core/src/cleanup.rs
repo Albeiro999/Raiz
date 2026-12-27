@@ -13,6 +13,7 @@ use chrono::{DateTime, Utc};
 
 use crate::model::Hive;
 use crate::platform::{FileSystem, FsEntry, Platform, RegValue};
+use crate::quarantine::drive;
 use crate::{personal, safety, scan, startup, steam, tasks, winpath};
 
 const DAY: Duration = Duration::from_secs(86_400);
@@ -804,7 +805,7 @@ pub fn find(p: &Platform, progress: &dyn Fn(JunkKind)) -> Vec<JunkGroup> {
     for kind in KINDS.into_iter().skip(3) {
         progress(kind);
         if kind == JunkKind::RecycleBin {
-            if let Some(b) = p.sys.recycle_bin().filter(|b| b.items > 0 || b.bytes > 0) {
+            if let Some(b) = p.sys.recycle_bin(None).filter(|b| b.items > 0 || b.bytes > 0) {
                 out.push(JunkGroup { kind, app: None, items: Vec::new(), bytes: b.bytes, selected: false, busy: None });
             }
         } else if kind == JunkKind::DeliveryCache {
@@ -831,7 +832,9 @@ pub fn clean(p: &Platform, groups: &[JunkGroup], cancel: &AtomicBool, progress: 
             continue;
         }
         if g.kind == JunkKind::RecycleBin {
-            empty_bin(p, &mut out);
+            // Sin decir de qué disco, la de todos.
+            let root = g.items.first().map(|i| format!(r"{}\", drive(&i.path)));
+            empty_bin(p, root.as_deref(), &mut out);
             progress(out.freed);
             continue;
         }
@@ -879,13 +882,13 @@ pub(crate) fn still_in_temp<'a>(p: &Platform, items: &[&'a JunkItem]) -> Vec<&'a
     items.iter().filter(ok).copied().collect()
 }
 
-fn empty_bin(p: &Platform, out: &mut CleanOutcome) {
-    let Some(before) = p.sys.recycle_bin().filter(|b| b.items > 0 || b.bytes > 0) else { return };
-    if p.sys.empty_recycle_bin().is_err() {
+fn empty_bin(p: &Platform, root: Option<&str>, out: &mut CleanOutcome) {
+    let Some(before) = p.sys.recycle_bin(root).filter(|b| b.items > 0 || b.bytes > 0) else { return };
+    if p.sys.empty_recycle_bin(root).is_err() {
         out.skipped += 1;
     }
     // Lo liberado es lo que de verdad falta ahora; si no se puede mirar, no se cuenta.
-    if let Some(after) = p.sys.recycle_bin() {
+    if let Some(after) = p.sys.recycle_bin(root) {
         out.freed = out.freed.saturating_add(before.bytes.saturating_sub(after.bytes));
         out.removed += usize::try_from(before.items.saturating_sub(after.items)).unwrap_or(usize::MAX);
     }
@@ -980,11 +983,13 @@ mod tests {
         fn user_language(&self) -> String {
             "es-ES".into()
         }
-        fn recycle_bin(&self) -> Option<RecycleBin> {
-            *self.bin.lock().unwrap()
+        fn recycle_bin(&self, root: Option<&str>) -> Option<RecycleBin> {
+            root.is_none_or(|r| r == r"C:\").then(|| *self.bin.lock().unwrap()).unwrap_or(Some(RecycleBin::default()))
         }
-        fn empty_recycle_bin(&self) -> io::Result<()> {
-            *self.bin.lock().unwrap() = Some(RecycleBin::default());
+        fn empty_recycle_bin(&self, root: Option<&str>) -> io::Result<()> {
+            if root.is_none_or(|r| r == r"C:\") {
+                *self.bin.lock().unwrap() = Some(RecycleBin::default());
+            }
             Ok(())
         }
         fn delivery_cache(&self) -> Option<u64> {
@@ -1676,6 +1681,11 @@ mod tests {
         let g = &found(&w.p, JunkKind::RecycleBin)[0];
         assert!(g.items.is_empty() && !g.selected && g.bytes == 1000);
         assert_eq!(clean_all(&w.p, std::slice::from_ref(g)), CleanOutcome::default());
+        // Solo la de un disco: la otra no se toca.
+        let of = |path: &str| JunkGroup { selected: true, items: vec![JunkItem { path: path.into(), is_dir: true, size: 0, modified: None }], ..g.clone() };
+        assert_eq!(clean_all(&w.p, &[of(r"D:\$Recycle.Bin")]), CleanOutcome::default());
+        assert_eq!(clean_all(&w.p, &[of(r"C:\$Recycle.Bin")]).freed, 1000);
+        *w.sys.bin.lock().unwrap() = Some(RecycleBin { items: 4, bytes: 1000 });
         let out = clean_all(&w.p, &[JunkGroup { selected: true, ..g.clone() }]);
         assert_eq!((out.freed, out.removed, out.skipped), (1000, 4, 0));
         assert!(found(&w.p, JunkKind::RecycleBin).is_empty());
@@ -1805,7 +1815,7 @@ mod tests {
         assert!(p.fs.exists(r"C:\Users\Ana\AppData\Roaming\discord\Cache\Cache_Data\data_3"));
         assert!(out.freed > 2 << 30);
         assert_eq!(p.sys.delivery_cache(), Some(0));
-        assert!(p.sys.recycle_bin().is_some_and(|b| b.bytes == 0));
+        assert!(p.sys.recycle_bin(None).is_some_and(|b| b.bytes == 0));
         assert!(p.fs.exists(r"C:\Users\Ana\AppData\Local\Temp\descarga-de-hoy.tmp") && p.fs.exists(r"C:\Users\Ana\Documents\Facturas 2024.xlsx"));
         assert!(p.fs.exists(r"C:\Users\Ana\AppData\Local\Google\Chrome\User Data\Default\Bookmarks"));
         assert!(p.fs.exists(r"C:\Users\Ana\AppData\Local\Google\Chrome\User Data\Default\Service Worker\CacheStorage\a"));

@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use chrono::{Duration, Utc};
@@ -5,7 +6,9 @@ use chrono::{Duration, Utc};
 use super::*;
 use crate::demo::demo_platform;
 use crate::engine::Engine;
-use crate::model::{Drive, Evidence, Hive, LeftoverKind, Personal};
+use crate::mem::{MemFs, MemRegistry, NullSystem};
+use crate::model::{Drive, Evidence, Hive, LeftoverKind, Personal, ProgramSource, StoreInfo, UninstallOutcome};
+use crate::platform::{KnownDirs, Platform};
 
 const GB: u64 = 1 << 30;
 
@@ -52,13 +55,23 @@ struct Pc {
     junk: Vec<JunkGroup>,
     gone: ScanReport,
     permanent: bool,
+    /// Los gigas guardados por si acaso y los de la papelera.
+    kept: u64,
+    bin: u64,
+    snags: Vec<(&'static str, Why)>,
+}
+
+fn item(path: &str, gb: u64) -> JunkItem {
+    JunkItem { path: path.into(), is_dir: true, size: gb * GB, modified: None }
+}
+
+fn group(kind: JunkKind, items: Vec<JunkItem>) -> JunkGroup {
+    JunkGroup { kind, app: None, bytes: items.iter().map(|i| i.size).sum(), items, selected: false, busy: None }
 }
 
 fn pc() -> Pc {
     let prog = |id: &str| Program { id: id.into(), name: id.into(), ..Default::default() };
     let used = |days: i64| ProgramStats { last_used: Some(Utc::now() - Duration::days(days)), ..Default::default() };
-    let item = |path: &str, gb: u64| JunkItem { path: path.into(), is_dir: true, size: gb * GB, modified: None };
-    let group = |kind, items: Vec<JunkItem>| JunkGroup { kind, app: None, bytes: items.iter().map(|i| i.size).sum(), items, selected: false, busy: None };
     Pc {
         programs: ["dos", "usado", "olvidado", "juego"].map(prog).into(),
         stats: [("usado", 3), ("olvidado", 400), ("juego", 200)].map(|(id, days)| (id.to_string(), used(days))).into(),
@@ -68,6 +81,9 @@ fn pc() -> Pc {
         ],
         gone: ScanReport { items: vec![left(1, r"C:\ProgramData\Viejo", 12, Confidence::High), left(2, r"D:\Viejo", 40, Confidence::High)], ..Default::default() },
         permanent: false,
+        kept: 9,
+        bin: 4,
+        snags: Vec::new(),
     }
 }
 
@@ -77,18 +93,35 @@ fn left(id: u32, path: &str, gb: u64, confidence: Confidence) -> Leftover {
 }
 
 impl Pc {
-    fn offers(&self, g: &Ground, kept: u64) -> Vec<Offer> {
-        let known = Known { programs: &self.programs, stats: &self.stats, junk: &self.junk, gone: &self.gone, permanent: self.permanent };
-        offers(g, &known, kept * GB, &|dir| dir.contains("Partidas"))
+    fn room(&self, g: &Ground) -> Room {
+        let known = Known { programs: &self.programs, junk: &self.junk, gone: &self.gone, permanent: self.permanent };
+        let facts = Facts {
+            stats: &self.stats,
+            kept: vec![(id("a"), self.kept * GB)],
+            bin: self.bin * GB,
+            snag: &|p| self.snags.iter().find(|(id, _)| *id == p.id).map(|(_, why)| *why),
+            mixed: &|_, dir| dir.contains("Partidas"),
+        };
+        build(g.clone(), &known, &facts)
     }
 }
 
-fn list(offers: &[Offer]) -> Vec<(Thing, u64, u64)> {
-    offers.iter().map(|o| (o.thing.clone(), o.now / GB, o.later / GB)).collect()
+fn list(room: &Room) -> Vec<(Thing, u64, u64)> {
+    room.offers().iter().map(|o| (o.thing.clone(), o.now / GB, o.later / GB)).collect()
 }
 
-fn ticked(offers: &[Offer]) -> Vec<Thing> {
-    offers.iter().filter(|o| o.ticked).map(|o| o.thing.clone()).collect()
+fn ticked(room: &Room) -> Vec<Thing> {
+    room.ticked().map(|o| o.thing.clone()).collect()
+}
+
+/// Marca justo eso.
+fn tick(room: &mut Room, things: &[Thing]) {
+    room.offers.iter_mut().for_each(|o| o.ticked = things.contains(&o.thing));
+}
+
+/// Los gigas de una capa.
+fn of(g: &Ground, layer: Layer) -> Option<u64> {
+    g.strata.iter().find(|s| s.layer == layer).map(|s| s.bytes / GB)
 }
 
 fn id(s: &str) -> String {
@@ -97,9 +130,9 @@ fn id(s: &str) -> String {
 
 #[test]
 fn de_lo_que_menos_duele_a_lo_que_mas() {
-    let offers = pc().offers(&ground(), 9);
+    let room = pc().room(&ground());
     assert_eq!(
-        list(&offers),
+        list(&room),
         [
             (Thing::Temp, 3, 0),
             (Thing::Caches, 1, 0), // lo del otro disco no cuenta
@@ -112,19 +145,29 @@ fn de_lo_que_menos_duele_a_lo_que_mas() {
             (Thing::Used(id("dos")), 10, 0),
         ]
     );
-    assert!(offers.iter().all(|o| !o.ticked));
+    assert!(room.ticked().next().is_none());
+    assert_eq!(room.kept(), ["a"]);
 }
 
 #[test]
 fn si_no_se_guarda_se_gana_todo_en_el_momento() {
-    let offers = Pc { permanent: true, ..pc() }.offers(&ground(), 9);
-    assert!(offers.iter().all(|o| o.later == 0), "{offers:?}");
-    assert!(list(&offers).contains(&(Thing::Gone, 12, 0)) && list(&offers).contains(&(Thing::Idle(id("olvidado")), 14, 0)));
+    let room = Pc { permanent: true, ..pc() }.room(&ground());
+    assert!(room.offers().iter().all(|o| o.later == 0), "{room:?}");
+    assert!(list(&room).contains(&(Thing::Gone, 12, 0)) && list(&room).contains(&(Thing::Idle(id("olvidado")), 14, 0)));
+}
+
+/// Lo de una app de la Store lo borra Windows, también sus datos.
+#[test]
+fn lo_que_borra_windows_no_se_queda_guardado() {
+    let mut pc = pc();
+    pc.programs[2].store = Some(StoreInfo { full_name: id("Olvidado_1.0_x64__abc"), family_name: id("Olvidado_abc") });
+    pc.programs[2].source = ProgramSource::Store;
+    assert!(list(&pc.room(&ground())).contains(&(Thing::Idle(id("olvidado")), 14, 0)));
 }
 
 #[test]
 fn lo_del_usuario_no_se_ofrece_ni_se_promete() {
-    let mut pc = pc();
+    let mut pc = Pc { kept: 0, ..pc() };
     let mine = |mut l: Leftover| {
         l.personal = Some(Personal::SavedGames);
         l
@@ -137,9 +180,16 @@ fn lo_del_usuario_no_se_ofrece_ni_se_promete() {
     ];
     let mut g = ground();
     g.strata[3].stones[1].path = r"C:\Users\Ana\AppData\Roaming\Partidas".into();
-    let offers = pc.offers(&g, 0);
-    assert_eq!(list(&offers)[..2], [(Thing::Bin, 4, 0), (Thing::Idle(id("juego")), 90, 0)]);
-    assert!(list(&offers).contains(&(Thing::Idle(id("olvidado")), 8, 0)), "sus partidas se quedan: {offers:?}");
+    let room = pc.room(&g);
+    assert_eq!(list(&room)[..2], [(Thing::Bin, 4, 0), (Thing::Idle(id("juego")), 90, 0)]);
+    assert!(list(&room).contains(&(Thing::Idle(id("olvidado")), 8, 0)), "sus partidas se quedan: {room:?}");
+    let of = |layer: Layer, name: &str| stones(&g).find(|(s, x)| g.strata[s.0].layer == layer && x.name == name).and_then(|(_, x)| room.whose(layer, x));
+    assert_eq!(of(Layer::Data, "Olvidado"), Some(Err(Why::Mixed)), "y en el dibujo se dice por qué");
+    assert!(matches!(of(Layer::Programs, "Olvidado"), Some(Ok(_))));
+    // Con todo marcado, siguen en el dibujo.
+    let mut room = room;
+    room.offers.iter_mut().for_each(|o| o.ticked = true);
+    assert!(room.preview().strata.iter().any(|s| s.stones.iter().any(|x| x.path.contains("Partidas") && x.bytes == 6 * GB)));
 }
 
 #[test]
@@ -149,10 +199,10 @@ fn lo_que_no_es_seguro_se_ofrece_por_quien_lo_dejo() {
     let of = |who: &str, l: Leftover| Leftover { owner: Some(who.into()), ..l };
     pc.gone.items = vec![left(1, r"C:\Juegos\A", 5, Confidence::Medium), of("Be", left(2, r"C:\Juegos\B", 20, Confidence::Medium)), of("Be", left(3, r"C:\ProgramData\B", 1, Confidence::Medium)), setup];
     pc.gone.items.push(Leftover { size: 20 << 20, ..left(4, r"C:\Juegos\Poco", 0, Confidence::Medium) });
-    let offers = pc.offers(&ground(), 0);
-    let maybe: Vec<_> = list(&offers).into_iter().filter(|(t, ..)| matches!(t, Thing::Maybe(_) | Thing::Setups)).collect();
+    let room = pc.room(&ground());
+    let maybe: Vec<_> = list(&room).into_iter().filter(|(t, ..)| matches!(t, Thing::Maybe(_) | Thing::Setups)).collect();
     assert_eq!(maybe, [(Thing::Maybe(id("Be")), 0, 21), (Thing::Maybe(id("A")), 0, 5), (Thing::Setups, 0, 2)]);
-    assert!(!offers.iter().any(|o| o.is_easy() && matches!(o.thing, Thing::Maybe(_) | Thing::Setups)));
+    assert!(!room.offers().iter().any(|o| o.is_easy() && matches!(o.thing, Thing::Maybe(_) | Thing::Setups)));
     let takes = |t: &Thing| pc.gone.items.iter().filter(|i| takes(t, i, r"C:\", true)).map(|i| i.id).collect::<Vec<_>>();
     assert_eq!((takes(&Thing::Maybe(id("Be"))), takes(&Thing::Setups), takes(&Thing::Gone)), (vec![2, 3], vec![9], vec![]));
 }
@@ -165,11 +215,15 @@ fn las_sobras_del_registro_son_del_disco_de_windows() {
     assert!(!takes(&Thing::Gone, &reg, r"D:\", false));
 }
 
+/// Lo que «varios a la vez» no puede quitar no se ofrece, y se dice por qué.
 #[test]
-fn el_que_no_se_puede_desinstalar_se_guarda_entero_y_no_lo_elige_raiz() {
-    let mut pc = pc();
-    pc.programs[2].is_broken = true;
-    assert!(list(&pc.offers(&ground(), 0)).contains(&(Thing::Used(id("olvidado")), 0, 14)));
+fn los_que_hay_que_mirar_aparte_no_se_ofrecen() {
+    let pc = Pc { snags: vec![("usado", Why::Host), ("olvidado", Why::NoUninstaller), ("juego", Why::Yours)], ..pc() };
+    let g = ground();
+    let room = pc.room(&g);
+    assert_eq!(list(&room).into_iter().filter(|(t, ..)| matches!(t, Thing::Idle(_) | Thing::Used(_))).collect::<Vec<_>>(), [(Thing::Used(id("dos")), 10, 0)]);
+    let whys: Vec<_> = stones(&g).filter_map(|(s, x)| room.whose(g.strata[s.0].layer, x)?.err().map(|why| (x.name.as_str(), why))).collect();
+    assert_eq!(whys, [("Usado", Why::Host), ("Olvidado", Why::NoUninstaller), ("Juego", Why::Yours), ("Olvidado", Why::NoUninstaller)]);
 }
 
 #[test]
@@ -177,99 +231,277 @@ fn los_que_trabajan_solos_o_estan_abiertos_no_estan_olvidados() {
     let mut pc = pc();
     pc.stats.get_mut("juego").unwrap().running_processes = 1;
     pc.stats.get_mut("olvidado").unwrap().autostart = true;
-    assert!(!pc.offers(&ground(), 0).iter().any(|o| matches!(o.thing, Thing::Idle(_))));
+    assert!(!pc.room(&ground()).offers().iter().any(|o| matches!(o.thing, Thing::Idle(_))));
 }
 
 #[test]
 fn las_piezas_que_usan_otros_no_se_ofrecen() {
     let mut pc = pc();
     pc.programs[1].is_runtime = true;
-    assert!(!pc.offers(&ground(), 0).iter().any(|o| o.thing == Thing::Used(id("usado"))));
+    let (g, room) = (ground(), pc.room(&ground()));
+    assert!(!room.offers().iter().any(|o| o.thing == Thing::Used(id("usado"))));
+    assert_eq!(room.whose(Layer::Programs, &g.strata[1].stones[0]), Some(Err(Why::Shared)));
 }
 
 #[test]
 fn se_marca_lo_justo() {
-    let mut offers = pc().offers(&ground(), 9);
-    assert!(choose(&mut offers, 0));
-    assert_eq!(ticked(&offers), []);
-    assert!(choose(&mut offers, 2 * GB));
-    assert_eq!(ticked(&offers), [Thing::Temp]);
-    assert!(choose(&mut offers, 13 * GB));
-    assert_eq!(ticked(&offers), [Thing::Temp, Thing::Caches, Thing::Kept]);
+    let mut room = pc().room(&ground());
+    assert!(room.choose(0));
+    assert_eq!(ticked(&room), []);
+    assert!(room.choose(2 * GB));
+    assert_eq!(ticked(&room), [Thing::Temp]);
+    assert!(room.choose(13 * GB));
+    assert_eq!(ticked(&room), [Thing::Temp, Thing::Caches, Thing::Kept]);
     // Con el juego ya sobra lo demás, menos lo de paso.
-    assert!(choose(&mut offers, 20 * GB));
-    assert_eq!(ticked(&offers), [Thing::Temp, Thing::Idle(id("juego"))]);
-    assert_eq!(gain(&offers), (93 * GB, 0));
+    assert!(room.choose(20 * GB));
+    assert_eq!(ticked(&room), [Thing::Temp, Thing::Idle(id("juego"))]);
+    assert_eq!(room.gain(), (93 * GB, 0));
     // Lo de paso, las cachés, lo guardado y los dos olvidados son 111.
-    assert!(choose(&mut offers, 111 * GB));
-    assert_eq!(ticked(&offers).len(), 5);
-    assert_eq!(gain(&offers), (111 * GB, 6 * GB));
+    assert!(room.choose(111 * GB));
+    assert_eq!(ticked(&room).len(), 5);
+    assert_eq!(room.gain(), (111 * GB, 6 * GB));
     // Lo que solo puede elegir el usuario no se marca aunque no llegue.
-    assert!(!choose(&mut offers, 112 * GB));
-    assert_eq!(gain(&offers).0, 111 * GB);
+    assert!(!room.choose(112 * GB));
+    assert_eq!(room.gain().0, 111 * GB);
+    // Sin tope es todo lo que puede marcar Raíz.
+    room.choose(u64::MAX);
+    assert_eq!(ticked(&room), room.offers().iter().filter(|o| o.is_easy()).map(|o| o.thing.clone()).collect::<Vec<_>>());
 }
 
 #[test]
-fn una_miga_no_se_quita_si_no_lleva_a_nada() {
+fn una_miga_no_se_quita_si_se_llega_sin_ella() {
     let mut pc = pc();
     pc.programs.push(Program { id: id("miga"), name: id("miga"), ..Default::default() });
     pc.stats.insert(id("miga"), pc.stats["olvidado"].clone());
     let mut g = ground();
     // Un giga de los dos pequeños que había entre los programas.
     g.strata[1].stones.push(stone("Miga", r"C:\Program Files\Miga", 1, app("miga")));
-    let mut offers = pc.offers(&g, 9);
-    let miga = |offers: &[Offer]| ticked(offers).contains(&Thing::Idle(id("miga")));
+    let mut room = pc.room(&g);
+    let miga = |room: &Room| ticked(room).contains(&Thing::Idle(id("miga")));
     // Sin ella se llega a 111.
-    assert!(choose(&mut offers, 100 * GB) && !miga(&offers));
-    assert!(choose(&mut offers, 112 * GB) && miga(&offers), "con ella se llega");
-    assert!(!choose(&mut offers, 113 * GB) && !miga(&offers), "ni con ella");
+    assert!(room.choose(100 * GB) && !miga(&room));
+    assert!(room.choose(112 * GB) && miga(&room), "con ella se llega");
+    assert!(!room.choose(113 * GB) && miga(&room), "pedir más no da menos");
     // Si lo que falta es poco, también cuenta.
-    offers.retain(|o| o.thing == Thing::Idle(id("miga")));
-    assert!(choose(&mut offers, GB) && miga(&offers));
+    let mut room = Pc { junk: Vec::new(), kept: 0, snags: vec![("juego", Why::Host), ("olvidado", Why::Host)], ..pc }.room(&g);
+    assert!(room.choose(GB) && miga(&room));
+}
+
+/// Con cualquier lista: llega si se puede, no marca de más y solo marca lo que puede.
+#[test]
+fn elegir_con_listas_al_azar() {
+    let mut dice = Dice(12345);
+    for round in 0..3000 {
+        let offers: Vec<Offer> = (0..1 + dice.roll(12)).map(|i| {
+            let thing = match dice.roll(6) { 0 => Thing::Temp, 1 => Thing::Caches, 2 => Thing::Kept, 3 => Thing::Bin, 4 => Thing::Used(i.to_string()), _ => Thing::Idle(i.to_string()) };
+            Offer { thing, now: if dice.roll(8) == 0 { 0 } else { dice.roll(100) }, later: dice.roll(9), days: None, ticked: false }
+        }).collect();
+        let total: u64 = offers.iter().filter(|o| o.is_easy()).map(|o| o.now).sum();
+        let patches = offers.iter().enumerate().flat_map(|(i, o)| [Patch { who: vec![(i, false)], at: None, bytes: o.now }, Patch { who: vec![(i, true)], at: None, bytes: o.later }]).collect();
+        let mut room = Room { ground: ground(), offers, patches, owners: BTreeMap::new(), kept: Vec::new() };
+        let need = dice.roll(total * 2 + 2);
+        assert_eq!(room.choose(need), total >= need, "{round}");
+        assert!(room.ticked().all(Offer::is_easy));
+        if total < need {
+            assert_eq!(room.gain().0, total, "{round}: si no se llega, todo");
+        } else {
+            assert!(room.ticked().filter(|o| o.thing != Thing::Temp).all(|o| room.gain().0 - o.now < need), "{round}: sobra algo de {room:?}");
+        }
+    }
+}
+
+/// Números al azar, siempre los mismos.
+struct Dice(u64);
+
+impl Dice {
+    /// De 0 a `n - 1`.
+    fn roll(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
 }
 
 #[test]
 fn las_cifras_que_se_ofrecen_estan_por_encima_de_lo_libre_y_se_alcanzan() {
-    let offers = pc().offers(&ground(), 9);
+    let mut room = pc().room(&ground());
+    let mut goals = |free: u64| {
+        room.ground.drive.free = free * GB;
+        room.goals().iter().map(|n| n / GB).collect::<Vec<_>>()
+    };
     // Hay 20 libres y se podría llegar a 175.
-    assert_eq!(goals(20 * GB, &offers).iter().map(|n| n / GB).collect::<Vec<_>>(), [30, 40, 50, 75]);
-    assert_eq!(goals(29 * GB, &offers).iter().map(|n| n / GB).collect::<Vec<_>>(), [40, 50, 75, 100], "30 ya casi están");
-    assert!(goals(20 * GB, &[]).is_empty());
+    assert_eq!(goals(20), [30, 40, 50, 75]);
+    assert_eq!(goals(29), [40, 50, 75, 100], "30 ya casi están");
+    room.offers.clear();
+    assert!(Room { patches: Vec::new(), ..room }.goals().is_empty());
 }
 
 #[test]
 fn se_ve_como_quedara_antes_de_hacerlo() {
     let g = ground();
-    let mut offers = pc().offers(&g, 9);
-    square(&preview(&g, &offers));
-    assert_eq!(preview(&g, &offers), g, "sin nada marcado es el mismo disco");
+    let mut room = pc().room(&g);
+    let mut flat = g.clone();
+    flat.strata.iter_mut().flat_map(|s| &mut s.stones).for_each(|x| x.inside.clear());
+    assert_eq!(room.preview(), flat, "sin nada marcado es el mismo disco");
 
     // Cada cosa por su lado, y todas a la vez.
-    let windows = |g: &Ground| g.strata.iter().find(|s| s.layer == Layer::Windows).map(|s| s.bytes);
-    for i in 0..offers.len() {
-        offers.iter_mut().enumerate().for_each(|(n, o)| o.ticked = n == i);
-        let after = preview(&g, &offers);
+    for i in 0..room.offers().len() {
+        let thing = room.offers()[i].thing.clone();
+        tick(&mut room, std::slice::from_ref(&thing));
+        let after = room.preview();
         square(&after);
-        assert_eq!(after.drive.free, g.drive.free + gain(&offers).0, "{:?}", offers[i].thing);
-        assert_eq!(windows(&after), windows(&g), "{:?} sale de donde está", offers[i].thing);
+        assert_eq!(after.drive.free, g.drive.free + room.gain().0, "{thing:?}");
+        assert_eq!(of(&after, Layer::Windows), of(&g, Layer::Windows), "{thing:?} sale de donde está");
+        assert_eq!(room.preview_of(&[thing]), after);
     }
-    offers.iter_mut().for_each(|o| o.ticked = true);
-    let after = preview(&g, &offers);
+    room.offers.iter_mut().for_each(|o| o.ticked = true);
+    let after = room.preview();
     square(&after);
     assert_eq!(after.drive.free, 175 * GB);
-    let of = |l: Layer| after.strata.iter().find(|s| s.layer == l).map(|s| s.bytes / GB);
-    assert_eq!(of(Layer::Yours), Some(100), "lo del usuario sigue entero");
-    assert_eq!((of(Layer::Programs), of(Layer::Games), of(Layer::Trash)), (Some(2), None, Some(2)));
-    assert_eq!(of(Layer::Kept), Some(18), "se vacía y entra lo que se quita después");
-    assert_eq!((of(Layer::Data), of(Layer::Windows)), (None, Some(203)), "la caché no estaba a la vista: era de lo pequeño");
-    let programs: Vec<_> = after.strata.iter().flat_map(|s| &s.stones).filter(|s| matches!(s.what, What::Program(_))).collect();
+    assert_eq!(of(&after, Layer::Yours), Some(100), "lo del usuario sigue entero");
+    assert_eq!((of(&after, Layer::Programs), of(&after, Layer::Games), of(&after, Layer::Trash)), (Some(2), None, Some(2)));
+    assert_eq!(of(&after, Layer::Kept), Some(18), "se vacía y entra lo que se quita después");
+    assert_eq!((of(&after, Layer::Data), of(&after, Layer::Windows)), (None, Some(203)), "la caché no estaba a la vista: era de lo pequeño");
+    let programs: Vec<_> = stones(&after).filter(|(_, s)| matches!(s.what, What::Program(_))).collect();
     assert!(programs.is_empty(), "{programs:?}");
+}
+
+/// Una caché que está en lo que guarda su programa, o en una sobra, se gana una vez.
+#[test]
+fn lo_que_esta_dentro_de_otra_cosa_cuenta_una_vez() {
+    let mut pc = pc();
+    pc.junk = vec![group(JunkKind::AppCache, vec![item(r"C:\Program Files\Usado\cache", 20), item(r"C:\Users\Ana\AppData\Roaming\Olvidado\Cache", 4), item(r"C:\ProgramData\Viejo\x\Cache", 5)])];
+    let (g, mut room) = (ground(), pc.room(&ground()));
+    let (usado, olvidado) = (Thing::Used(id("usado")), Thing::Idle(id("olvidado")));
+    for (things, now, later) in [
+        (vec![Thing::Caches], 29, 0),
+        (vec![usado.clone()], 30, 0),
+        (vec![usado.clone(), Thing::Caches], 29 + 10, 0),
+        (vec![olvidado.clone()], 8, 6),
+        (vec![olvidado.clone(), Thing::Caches], 29 + 8, 2), // la caché ya no hay que guardarla
+        (vec![Thing::Gone], 0, 12),
+        (vec![Thing::Gone, Thing::Caches], 29, 7),
+        (vec![usado.clone(), olvidado, Thing::Gone, Thing::Caches], 29 + 10 + 8, 2 + 7),
+    ] {
+        tick(&mut room, &things);
+        assert_eq!(room.gain(), (now * GB, later * GB), "{things:?}");
+        let after = room.preview();
+        square(&after);
+        assert_eq!((after.drive.free / GB, of(&after, Layer::Windows)), (20 + now, of(&g, Layer::Windows)), "{things:?}");
+        let sum = room.offers().iter().zip(room.shares()).filter(|(o, _)| o.ticked).fold((0, 0), |n, (_, s)| (n.0 + s.0, n.1 + s.1));
+        assert_eq!(sum, room.gain(), "lo que dice cada fila suma lo que dice el total");
+    }
+    // Lo que daría una sin marcar tiene en cuenta lo marcado.
+    let share = |room: &Room, t: &Thing| room.offers().iter().zip(room.shares()).find(|(o, _)| o.thing == *t).map(|(_, s)| (s.0 / GB, s.1 / GB)).unwrap();
+    tick(&mut room, &[]);
+    assert_eq!(share(&room, &usado), (30, 0));
+    tick(&mut room, &[Thing::Caches]);
+    assert_eq!(share(&room, &usado), (10, 0));
+    // Y para llegar a algo no se cuenta con lo que ya se ha ido.
+    assert!(room.goals().iter().all(|goal| *goal <= 20 * GB + (29 + 10 + 8 + 9 + 4 + 90 + 10) * GB));
+}
+
+/// Un programa del que solo ocupa la caché no se ofrece: con quitar la caché basta.
+#[test]
+fn si_solo_ocupa_la_cache_no_hace_falta_quitar_el_programa() {
+    let mut pc = pc();
+    pc.junk = vec![group(JunkKind::AppCache, vec![item(r"C:\Users\Ana\AppData\Roaming\Olvidado\Cache", 6)])];
+    let mut g = ground();
+    // Su carpeta es tan pequeña que no sale.
+    g.strata[1].stones.retain(|x| x.name != "Olvidado");
+    g.strata[1].bytes -= 8 * GB;
+    g.drive.free += 8 * GB;
+    let room = pc.room(&g);
+    assert!(!room.offers().iter().any(|o| o.thing == Thing::Idle(id("olvidado"))));
+    assert_eq!(room.whose(Layer::Data, &g.strata[3].stones[1]), Some(Err(Why::Small)));
+}
+
+/// Un equipo inventado: carpetas unas dentro de otras, y cachés, sobras y programas donde caigan. Lo que se gana es lo que
+/// ocupan las que se quitan, contada cada una una vez.
+#[test]
+fn las_cuentas_salen_con_cualquier_mezcla() {
+    let mut dice = Dice(987_654_321);
+    for round in 0..400 {
+        // Cada carpeta tiene un archivo con lo suyo y cuelga de otra de antes, o de la raíz.
+        let mut dirs: Vec<(String, u64)> = Vec::new();
+        for i in 0..4 + dice.roll(20) {
+            let up = if i == 0 || dice.roll(3) == 0 { "C:".to_string() } else { dirs[dice.roll(i) as usize].0.clone() };
+            dirs.push((format!(r"{up}\d{i}"), (1 + dice.roll(9)) * GB));
+        }
+        // De cuál es cada una: de un programa, una carpeta del mapa sin dueño, una caché, algo de paso o una sobra.
+        let kinds: Vec<u64> = dirs.iter().map(|_| dice.roll(7)).collect();
+        let under = |dir: &str| dirs.iter().filter(|(p, _)| up(p).any(|u| u == dir)).map(|(p, _)| p.clone()).collect::<Vec<_>>();
+        let size = |paths: &[String]| paths.iter().map(|p| dirs.iter().find(|(q, _)| q == p).unwrap().1).sum::<u64>();
+        let is_stone = |i: usize| kinds[i] <= 2;
+        // Lo de una piedra es lo que tiene dentro que no es de otra.
+        let own = |i: usize| -> Vec<String> {
+            let nearest = |p: &str| up(p).find_map(|u| (0..dirs.len()).find(|n| dirs[*n].0 == u && is_stone(*n)));
+            under(&dirs[i].0).into_iter().filter(|p| nearest(p) == Some(i)).collect()
+        };
+        // Raíz no llama sobra a lo que tiene dentro un programa.
+        let hosts = |i: usize| (0..dirs.len()).any(|n| kinds[n] <= 1 && up(&dirs[n].0).any(|u| u == dirs[i].0));
+        let mut g = ground();
+        g.strata = vec![Stratum { layer: Layer::Programs, bytes: 0, stones: Vec::new() }, Stratum { layer: Layer::Data, bytes: 0, stones: Vec::new() }, Stratum { layer: Layer::Windows, bytes: 0, stones: Vec::new() }];
+        let (mut pc, mut truth) = (Pc { junk: Vec::new(), kept: 0, bin: 0, ..pc() }, Vec::new());
+        (pc.programs, pc.gone.items) = (Vec::new(), Vec::new());
+        let (mut temp, mut caches) = (Vec::new(), Vec::new());
+        for (i, (path, _)) in dirs.iter().enumerate() {
+            let whole = under(path);
+            let l = match kinds[i] { 0 => 0, 1 | 2 => 1, _ => 9 };
+            if l < 9 {
+                let (own, what) = (own(i), if kinds[i] == 2 { What::Folder } else { app(path) });
+                g.strata[l].bytes += size(&own);
+                g.strata[l].stones.push(Stone { bytes: size(&own), ..stone(path, path, 0, what) });
+                if kinds[i] <= 1 {
+                    pc.programs.push(Program { id: path.clone(), name: path.clone(), ..Default::default() });
+                    truth.push((Thing::Used(path.clone()), own, l == 1));
+                }
+                continue;
+            }
+            let it = JunkItem { size: size(&whole), ..item(path, 0) };
+            match kinds[i] {
+                3 => caches.push(it),
+                4 => temp.push(it),
+                _ if hosts(i) => continue,
+                _ => pc.gone.items.push(Leftover { size: size(&whole), ..left(i as u32, path, 0, if kinds[i] == 5 { Confidence::High } else { Confidence::Medium }) }),
+            }
+            let thing = match kinds[i] { 3 => Thing::Caches, 4 => Thing::Temp, 5 => Thing::Gone, _ => Thing::Maybe(winpath::file_name(path)) };
+            truth.push((thing, whole, kinds[i] > 4));
+        }
+        pc.junk = vec![group(JunkKind::CrashReports, temp), group(JunkKind::AppCache, caches)];
+        let total = dirs.iter().map(|(_, b)| b).sum::<u64>();
+        // Lo que no está en ninguna piedra es pequeño.
+        let seen: u64 = g.strata.iter().map(|s| s.bytes).sum();
+        g.strata[1].bytes += total - seen;
+        g.strata[2].bytes = 100 * GB;
+        g.drive.total = total + 100 * GB + g.drive.free;
+        g.strata.iter_mut().for_each(|s| s.stones.sort_by_key(|x| Reverse(x.bytes)));
+
+        let mut room = pc.room(&g);
+        for _ in 0..12 {
+            room.offers.iter_mut().for_each(|o| o.ticked = dice.roll(2) == 0);
+            // De verdad: se quita primero lo de paso, después las cachés, las sobras y al final los programas.
+            let (mut gone, mut won) = (HashSet::new(), (0, 0));
+            for thing in room.ticked().map(|o| o.thing.clone()).collect::<Vec<_>>() {
+                for (_, paths, stays) in truth.iter().filter(|(t, ..)| *t == thing) {
+                    for p in paths.iter().filter(|p| gone.insert((*p).clone())) {
+                        *(if *stays { &mut won.1 } else { &mut won.0 }) += size(std::slice::from_ref(p));
+                    }
+                }
+            }
+            assert_eq!(room.gain(), won, "{round}: {dirs:?} {kinds:?} {:?}", ticked(&room));
+            let after = room.preview();
+            assert_eq!(after.strata.iter().map(|s| s.bytes).sum::<u64>(), after.drive.total - after.drive.free);
+            assert_eq!((after.drive.free, of(&after, Layer::Windows)), (g.drive.free + won.0, Some(100)), "{round}: {dirs:?} {kinds:?} {:?}", ticked(&room));
+        }
+    }
 }
 
 #[test]
 fn de_quien_es_una_piedra() {
-    let (g, offers) = (ground(), pc().offers(&ground(), 9));
-    let whose = |name: &str| stones(&g).find(|(_, s)| s.name == name).and_then(|(_, s)| offers.iter().find(|o| o.is_of(s))).map(|o| o.thing.clone());
+    let (g, room) = (ground(), pc().room(&ground()));
+    let whose = |name: &str| stones(&g).find(|(_, s)| s.name == name).and_then(|(at, s)| room.whose(g.strata[at.0].layer, s)?.ok()).map(|i| room.offers()[i].thing.clone());
     assert_eq!(whose("Juego"), Some(Thing::Idle(id("juego"))), "no es de la tienda que lo tiene dentro");
     assert_eq!(whose("Usado"), Some(Thing::Used(id("usado"))));
     assert_eq!(whose("Dos sitios"), Some(Thing::Used(id("dos"))));
@@ -280,46 +512,125 @@ fn de_quien_es_una_piedra() {
 
 #[test]
 fn de_cada_disco_se_limpia_solo_lo_suyo() {
-    let pc = pc();
-    let of = |thing: Thing, root: &str| junk(&thing, &pc.junk, root).iter().map(|g| (g.kind, g.items.len(), g.bytes / GB, g.selected)).collect::<Vec<_>>();
-    assert_eq!(of(Thing::Temp, r"C:\"), [(JunkKind::UserTemp, 2, 3, true)]);
-    assert_eq!(of(Thing::Temp, r"D:\"), []);
+    let mut pc = pc();
+    let copies = |bytes| JunkGroup { bytes, ..group(JunkKind::DeliveryCache, Vec::new()) };
+    pc.junk.extend([copies(2 * GB), group(JunkKind::CrashReports, vec![item(r"D:\Volcados\a", 1)]), JunkGroup { bytes: 7 * GB, ..group(JunkKind::RecycleBin, Vec::new()) }]);
+    let of = |thing: Thing, root: &str| junk(&thing, &pc.junk, root, root == r"C:\").iter().map(|g| (g.kind, g.items.len(), g.bytes / GB, g.selected)).collect::<Vec<_>>();
+    assert_eq!(of(Thing::Temp, r"C:\"), [(JunkKind::UserTemp, 2, 3, true), (JunkKind::DeliveryCache, 0, 2, true)]);
+    assert_eq!(of(Thing::Temp, r"D:\"), [(JunkKind::CrashReports, 1, 1, true)], "las copias de Windows están en el suyo");
     assert_eq!(of(Thing::Caches, r"C:\"), [(JunkKind::BrowserCache, 1, 1, true)]);
     assert_eq!(of(Thing::Caches, r"D:\"), [(JunkKind::BrowserCache, 1, 50, true)]);
+    let bin = |root: &str| junk(&Thing::Bin, &pc.junk, root, root == r"C:\").iter().flat_map(|g| &g.items).map(|i| i.path.clone()).collect::<Vec<_>>();
+    assert_eq!((bin(r"C:\"), bin(r"D:\")), (vec![id(r"C:\$Recycle.Bin")], vec![id(r"D:\$Recycle.Bin")]), "cada disco tiene la suya");
     let busy: Vec<_> = pc.junk.iter().map(|g| JunkGroup { busy: Some("Chrome".into()), ..g.clone() }).collect();
-    assert!(junk(&Thing::Caches, &busy, r"C:\").is_empty());
+    assert!(junk(&Thing::Caches, &busy, r"C:\", true).is_empty());
+}
+
+/// La cifra de la papelera es la del usuario en ese disco: la carpeta tiene también las de las otras cuentas.
+#[test]
+fn la_papelera_es_la_del_usuario() {
+    let room = Pc { bin: 1, ..pc() }.room(&ground());
+    assert!(list(&room).contains(&(Thing::Bin, 1, 0)));
+    let mut room = room;
+    tick(&mut room, &[Thing::Bin]);
+    assert_eq!(of(&room.preview(), Layer::Trash), Some(8), "la de los demás se queda");
+    assert!(!Pc { bin: 0, ..pc() }.room(&ground()).offers().iter().any(|o| o.thing == Thing::Bin));
+}
+
+/// Otra cuenta del mismo disco: lo que había marcado el usuario sigue marcado, y lo que ya no está, no.
+#[test]
+fn lo_marcado_pasa_a_la_cuenta_siguiente() {
+    let mut was = pc().room(&ground());
+    tick(&mut was, &[Thing::Bin, Thing::Caches, Thing::Idle(id("juego"))]);
+    let mut pc = Pc { bin: 0, ..pc() };
+    pc.stats.get_mut("juego").unwrap().running_processes = 1;
+    let mut room = pc.room(&ground());
+    room.tick_like(&was);
+    assert_eq!(ticked(&room), [Thing::Caches], "el juego se ha abierto: ya no es lo que se marcó");
+    room.flip(0);
+    room.flip(99);
+    assert_eq!(ticked(&room), [Thing::Temp, Thing::Caches]);
+}
+
+fn everything(e: &Engine) -> (Vec<Program>, Vec<JunkGroup>, ScanReport) {
+    (e.programs(), e.junk(&|_| {}), e.orphans(&|_| {}))
 }
 
 /// Todo de verdad, con el equipo de la demostración: medir, ofrecer, marcar y ver cómo quedará.
 #[test]
 fn en_el_equipo_de_la_demostracion() {
     let e = Engine::new(demo_platform());
-    let programs = e.programs();
-    let usage = e.usage_index();
-    let procs = e.processes();
-    let stats: HashMap<String, ProgramStats> = programs.iter().map(|x| (x.id.clone(), e.activity(x, &programs, &procs, &usage))).collect();
-    let junk = e.junk(&|_| {});
-    let gone = e.orphans(&|_| {});
+    let (programs, junk, gone) = everything(&e);
+    let known = Known { programs: &programs, junk: &junk, gone: &gone, permanent: false };
     for drive in e.drives() {
         let g = e.ground(&drive, &programs, &AtomicBool::new(false), &|_| {}).unwrap();
         square(&g);
-        let mut offers = e.room(&g, &Known { programs: &programs, stats: &stats, junk: &junk, gone: &gone, permanent: false });
-        assert!(!offers.is_empty(), "{}", drive.root);
+        let mut room = e.room(g.clone(), &known);
+        assert!(!room.offers().is_empty(), "{}", drive.root);
         // Un programa sale de sus piedras, y ninguna de otro se toca: tampoco la de la tienda que lo tiene dentro.
-        let others = |g: &Ground, id: &str| stones(g).filter(|(l, s)| *l != Layer::Windows && s.what != What::Kept && s.what != What::Program(id.into())).map(|(_, s)| (s.path.clone(), s.bytes)).collect::<Vec<_>>();
-        for i in 0..offers.len() {
-            let (Thing::Idle(id) | Thing::Used(id)) = offers[i].thing.clone() else { continue };
-            offers.iter_mut().enumerate().for_each(|(n, o)| o.ticked = n == i);
-            let after = preview(&g, &offers);
+        let others = |g: &Ground, id: &str| stones(g).filter(|(at, s)| g.strata[at.0].layer != Layer::Windows && s.what != What::Kept && s.what != What::Program(id.into())).map(|(_, s)| (s.path.clone(), s.bytes)).collect::<Vec<_>>();
+        for i in 0..room.offers().len() {
+            let (Thing::Idle(id) | Thing::Used(id)) = room.offers()[i].thing.clone() else { continue };
+            assert_ne!(id, "reg:hklm32:Steam", "se llevaría sus juegos");
+            room.offers.iter_mut().enumerate().for_each(|(n, o)| o.ticked = n == i);
+            let after = room.preview();
             assert_eq!(others(&after, &id), others(&g, &id), "{id}");
-            assert!(!stones(&after).any(|(l, s)| matches!(l, Layer::Programs | Layer::Games) && offers[i].is_of(s)), "{id}");
-            assert!(stones(&g).any(|(_, s)| offers[i].is_of(s)), "{id}");
+            // De lo que guarda fuera pueden quedar cosas del usuario.
+            let mine = |g: &Ground| stones(g).filter(|(at, s)| room.whose(g.strata[at.0].layer, s) == Some(Ok(i))).map(|(at, _)| g.strata[at.0].layer).collect::<Vec<_>>();
+            assert!(!mine(&g).is_empty() && mine(&after).iter().all(|l| *l == Layer::Data), "{id}");
         }
-        for goal in goals(g.drive.free, &offers) {
-            let enough = choose(&mut offers, goal - g.drive.free);
-            let after = preview(&g, &offers);
+        for goal in room.goals() {
+            let enough = room.choose(goal - g.drive.free);
+            let after = room.preview();
             square(&after);
             assert_eq!(enough, after.drive.free >= goal);
         }
+        room.choose(u64::MAX);
+        let after = room.preview();
+        square(&after);
+        // De Windows solo falta lo que estaba en Windows: sus copias de las descargas y lo suyo de paso.
+        let windows = |g: &Ground| g.strata.iter().find(|s| s.layer == Layer::Windows).map_or(0, |s| s.bytes);
+        let its = room.patches.iter().filter(|x| x.who.iter().any(|(i, _)| room.offers[*i].ticked) && !matches!(x.at, Some(At::Small)) && !matches!(x.at, Some(At::Stone((l, _))) if g.strata[l].layer != Layer::Windows));
+        assert_eq!(windows(&g) - windows(&after), its.map(|x| x.bytes).sum::<u64>(), "{}", drive.root);
     }
+}
+
+/// Un programa que no se puede quitar junto con otros no se marca solo ni se promete.
+#[test]
+fn lo_que_no_quitaria_varios_a_la_vez_no_se_ofrece() {
+    let dirs = KnownDirs::standard("Ana");
+    let (fs, now) = (Arc::new(MemFs::new()), std::time::SystemTime::now());
+    let p = Platform { reg: Arc::new(MemRegistry::new()), fs: fs.clone(), sys: Arc::new(NullSystem::default()), env: Arc::new(dirs.env_map()), dirs, demo: true };
+    let home = |name: &str| format!(r"C:\Program Files\{name}");
+    let prog = |name: &str, uninstall: Option<String>| Program { id: id(name), name: id(name), install_location: Some(home(name)), uninstall_string: uninstall, ..Default::default() };
+    for name in ["Sano", "Guarda", "Manco", "Perdido", "Casa"] {
+        fs.add_file(&format!(r"{}\{name}.exe", home(name)), 100 << 20, now).add_file(&format!(r"{}\unins000.exe", home(name)), 1000, now);
+    }
+    fs.add_file(&format!(r"{}\saves\partida1.sav", home("Guarda")), 1 << 20, now).add_file(&format!(r"{}\Juegos\Dentro\dentro.exe", home("Casa")), 100 << 20, now);
+    let own = |name: &str| Some(format!(r#""{}\unins000.exe""#, home(name)));
+    let mut programs = vec![prog("Sano", own("Sano")), prog("Guarda", own("Guarda")), prog("Manco", None), prog("Perdido", Some(format!(r#""{}\no-existe.exe""#, home("Perdido")))), prog("Casa", own("Casa"))];
+    programs.push(Program { install_location: Some(format!(r"{}\Juegos\Dentro", home("Casa"))), ..prog("Dentro", own("Sano")) });
+    let e = Engine::new(p);
+    let stones = programs.iter().map(|x| Stone { bytes: 100 << 20, ..stone(&x.name, x.install_location.as_deref().unwrap(), 0, app(&x.id)) }).collect::<Vec<_>>();
+    let mut g = ground();
+    g.strata = vec![Stratum { layer: Layer::Programs, bytes: 600 << 20, stones }];
+    let room = e.room(g.clone(), &Known { programs: &programs, junk: &[], gone: &ScanReport::default(), permanent: false });
+    let said: Vec<_> = g.strata[0].stones.iter().map(|x| room.whose(Layer::Programs, x).unwrap().map(|i| room.offers()[i].thing.clone())).collect();
+    assert_eq!(said, [Ok(Thing::Used(id("Sano"))), Err(Why::Yours), Err(Why::NoUninstaller), Err(Why::NoUninstaller), Err(Why::Host), Ok(Thing::Used(id("Dentro")))]);
+    // Es lo mismo que diría al ir a quitarlos.
+    assert!(e.prepare(&programs[1]).yours.is_some());
+    assert!(matches!(e.run_uninstaller(&programs[2], false, false, &AtomicBool::new(false)), Ok(UninstallOutcome::NoUninstaller)));
+}
+
+/// El que se abre después de hacer la cuenta deja de estar olvidado.
+#[test]
+fn los_que_se_han_abierto_despues_se_dicen() {
+    let e = Engine::new(demo_platform());
+    let (programs, junk, gone) = everything(&e);
+    let g = e.ground(&e.drives()[0], &programs, &AtomicBool::new(false), &|_| {}).unwrap();
+    let room = e.room(g, &Known { programs: &programs, junk: &junk, gone: &gone, permanent: false });
+    let idle: Vec<String> = room.offers().iter().filter_map(|o| if let Thing::Idle(id) = &o.thing { Some(id.clone()) } else { None }).collect();
+    assert!(idle.len() > 2 && e.awake(&idle).is_empty(), "{idle:?}");
+    let used = programs.iter().find(|p| p.name == "Spotify").unwrap();
+    assert_eq!(e.awake(&[idle[0].clone(), used.id.clone()]), [used.id.clone()]);
 }

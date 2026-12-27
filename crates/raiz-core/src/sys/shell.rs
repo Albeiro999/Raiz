@@ -456,14 +456,16 @@ pub(super) fn https_get(host: &str, path: &str, max_bytes: usize) -> io::Result<
 
 // ---------------------------------------------------------------- Papelera
 
-pub(super) fn recycle_bin() -> Option<RecycleBin> {
+/// `root`: de qué disco (`C:\`). Sin ella, de todos.
+pub(super) fn recycle_bin(root: Option<&str>) -> Option<RecycleBin> {
     // La papelera es la de la cuenta que mira la pantalla; si Raíz corre con otra, no es esa.
     if session::foreign().is_some() {
         return None;
     }
     let mut info = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
-    // SAFETY: estructura con su tamaño; sin ruta = todas las unidades.
-    if unsafe { SHQueryRecycleBinW(std::ptr::null(), &mut info) } < 0 {
+    let root = root.map(to_wide);
+    // SAFETY: estructura con su tamaño; la ruta acaba en cero y vive hasta el final. Sin ruta son todas las unidades.
+    if unsafe { SHQueryRecycleBinW(root.as_ref().map_or(std::ptr::null(), |r| r.as_ptr()), &mut info) } < 0 {
         return None;
     }
     Some(RecycleBin { items: u64::try_from(info.i64NumItems).ok()?, bytes: u64::try_from(info.i64Size).ok()? })
@@ -477,13 +479,14 @@ fn empty_result(hr: i32, now: impl FnOnce() -> Option<RecycleBin>) -> io::Result
     Err(io::Error::other(format!("Windows no pudo vaciar la papelera ({:#010x})", hr as u32)))
 }
 
-pub(super) fn empty_recycle_bin() -> io::Result<()> {
+pub(super) fn empty_recycle_bin(root: Option<&str>) -> io::Result<()> {
     if session::foreign().is_some() {
         return Err(io::Error::other("Raíz se ejecuta con otra cuenta de Windows: la papelera que vería no es la de quien mira la pantalla"));
     }
-    // SAFETY: sin ventana ni ruta (todas las unidades) y sin diálogos.
-    let hr = unsafe { SHEmptyRecycleBinW(std::ptr::null_mut(), std::ptr::null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND) };
-    empty_result(hr, recycle_bin)
+    let path = root.map(to_wide);
+    // SAFETY: sin ventana ni diálogos; la ruta acaba en cero y vive hasta el final. Sin ruta son todas las unidades.
+    let hr = unsafe { SHEmptyRecycleBinW(std::ptr::null_mut(), path.as_ref().map_or(std::ptr::null(), |r| r.as_ptr()), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND) };
+    empty_result(hr, || recycle_bin(root))
 }
 
 // ---------------------------------------------------------------- Ventanas
@@ -1127,8 +1130,10 @@ mod tests {
 
     #[test]
     fn papelera_se_lee_sin_tocarla() {
-        if let Some(b) = recycle_bin() {
-            assert!(b.items > 0 || b.bytes == 0, "{b:?}");
+        // La de un disco no tiene más que la de todos.
+        if let Some((all, one)) = recycle_bin(None).zip(recycle_bin(Some(r"C:\"))) {
+            assert!(all.items > 0 || all.bytes == 0, "{all:?}");
+            assert!(one.items <= all.items && one.bytes <= all.bytes, "{one:?} {all:?}");
         }
     }
 
