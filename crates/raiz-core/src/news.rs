@@ -53,8 +53,11 @@ fn name_key(name: &str) -> String {
     let full = name.trim().to_lowercase();
     let noise = |w: &str| {
         let number = w.strip_prefix('v').unwrap_or(w);
+        // Detrás de la versión puede ir lo que dice que aún no es la definitiva: 3.13.0rc1, 1.2.3a.
+        let tail = number.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '_'));
+        let early = number.contains('.') && matches!(tail.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.'), "a" | "b" | "rc" | "alpha" | "beta");
         !w.chars().any(char::is_alphanumeric)
-            || (number.starts_with(|c: char| c.is_ascii_digit()) && number.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '_')))
+            || (number.starts_with(|c: char| c.is_ascii_digit()) && (tail.is_empty() || early))
             || matches!(w, "x64" | "x86" | "x32" | "x86_64" | "amd64" | "arm64" | "64-bit" | "32-bit" | "64bit" | "32bit" | "bit" | "bits")
     };
     let words: Vec<&str> = full.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ',')).filter(|w| !w.is_empty() && !noise(w)).collect();
@@ -206,7 +209,7 @@ mod tests {
 
     #[test]
     fn el_nombre_sin_version_ni_arquitectura() {
-        for (name, key) in [("Python 3.12.1 (64-bit)", "python"), ("7-Zip 23.01 (x64)", "7-zip"), ("Foo v2 - 2024 x86", "foo"), ("Mozilla Firefox (x64 es-ES)", "mozilla firefox es-es"), ("2048", "2048"), ("Notepad++", "notepad++")] {
+        for (name, key) in [("Python 3.12.1 (64-bit)", "python"), ("7-Zip 23.01 (x64)", "7-zip"), ("Foo v2 - 2024 x86", "foo"), ("Mozilla Firefox (x64 es-ES)", "mozilla firefox es-es"), ("2048", "2048"), ("Notepad++", "notepad++"), ("Python 3.13.0rc1 (64-bit)", "python"), ("Foo v1.0.0-beta.2", "foo"), ("Bar 1.2.3a", "bar"), ("Estudio 2.5D", "estudio 2.5d")] {
             assert_eq!(name_key(name), key);
         }
     }

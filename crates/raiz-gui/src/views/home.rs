@@ -132,17 +132,20 @@ fn since_day(lang: Lang, when: DateTime<Utc>, now: DateTime<Utc>, after: bool) -
     let day = |t: DateTime<Utc>| t.with_timezone(&Local).date_naive();
     let d = day(when);
     let m = d.month0() as usize;
-    match (day(now) - d).num_days() {
-        ..=0 => lang.pick("hoy", "today").into(),
-        1 => lang.pick("ayer", "yesterday").into(),
-        // Sin el año, una fecha de hace casi un año parecería de ahora.
-        330.. => fmt_date(lang, d),
-        _ => {
-            // «desde el 20…» / «no estaba el 20…»; en inglés, «since December 20» / «on December 20».
-            let text = lang.pick(format!("el {} de {}", d.day(), ES[m]), format!("{} {}", EN[m], d.day()));
-            if after && lang == Lang::En { format!("on {text}") } else { text }
-        }
+    let days = (day(now) - d).num_days();
+    match days {
+        ..=0 => return lang.pick("hoy", "today").into(),
+        1 => return lang.pick("ayer", "yesterday").into(),
+        _ => {}
     }
+    // Sin el año, una fecha de hace casi un año parecería de ahora.
+    let text = if days >= 330 {
+        lang.pick(format!("el {}", fmt_date(lang, d)), fmt_date(lang, d))
+    } else {
+        lang.pick(format!("el {} de {}", d.day(), ES[m]), format!("{} {}", EN[m], d.day()))
+    };
+    // «desde el 20…» / «no estaba el 20…»; en inglés, «since December 20» / «on December 20».
+    if after && lang == Lang::En { format!("on {text}") } else { text }
 }
 
 fn new_tip(lang: Lang, when: DateTime<Utc>, now: DateTime<Utc>) -> String {
@@ -164,16 +167,20 @@ fn short_name(name: &str) -> &str {
     }
 }
 
-/// «2 programas nuevos desde ayer: A y B.» Como mucho `max` nombres.
+/// «2 programas nuevos desde ayer: A y B.» Como mucho `max` nombres; con cero, sin ellos.
 fn news_line(lang: Lang, names: &[&str], max: usize, since: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let count = lang.count(names.len(), ("programa nuevo", "programas nuevos"), ("new program", "new programs"));
+    let day = since_day(lang, since, now, false);
+    if max == 0 {
+        return lang.fill("{} desde {}.", "{} since {}.", &[&count, &day]);
+    }
     let short: Vec<String> = names.iter().take(max).map(|n| kit::truncate_chars(short_name(n), 40)).collect();
     let list = match short.split_last() {
         _ if names.len() > max => lang.fill("{} y {} más", "{} and {} more", &[&short.join(", "), &(names.len() - max)]),
         Some((last, rest)) if !rest.is_empty() => lang.fill("{} y {}", "{} and {}", &[&rest.join(", "), last]),
         _ => short.concat(),
     };
-    lang.fill("{} desde {}: {}.", "{} since {}: {}.", &[&count, &since_day(lang, since, now, false), &list])
+    lang.fill("{} desde {}: {}.", "{} since {}: {}.", &[&count, &day, &list])
 }
 
 enum Go {
@@ -396,7 +403,7 @@ impl RaizApp {
                 let names: Vec<&str> = news.iter().map(|n| n.0.name.as_str()).collect();
                 let mut line = news_line(lang, &names, 3, since, Utc::now());
                 // Con poco alto, menos nombres antes que otra línea: empujaría el disco sobre las plantas.
-                for max in [2, 1] {
+                for max in [2, 1, 0] {
                     if r.height() < LOW && kit::galley(ui.painter(), line.as_str(), theme::body(15.0), Color32::WHITE).size().x > r.width() - 56.0 {
                         line = news_line(lang, &names, max, since, Utc::now());
                     }
@@ -702,6 +709,15 @@ mod tests {
         assert_eq!(news_line(Lang::Es, &["A", "B", "C"], 3, days(1), now), "3 programas nuevos desde ayer: A, B y C.");
         assert!(news_line(Lang::Es, &["A", "B", "C", "D", "E", "F", "G"], 3, days(1), now).ends_with("A, B, C y 4 más."));
         assert_eq!(news_line(Lang::Es, &["A", "B", "C"], 1, days(1), now), "3 programas nuevos desde ayer: A y 2 más.");
+        // Sin sitio ni para un nombre, ninguno.
+        assert_eq!(news_line(Lang::Es, &["A", "B"], 0, days(1), now), "2 programas nuevos desde ayer.");
+        assert_eq!(news_line(Lang::En, &["A"], 0, days(1), now), "1 new program since yesterday.");
+        // De hace casi un año va con el año, y sigue siendo una frase.
+        let old = "2025-12-20T12:00:00Z".parse().unwrap();
+        let later = "2026-12-27T12:00:00Z".parse().unwrap();
+        assert_eq!(new_tip(Lang::Es, old, later), "Nuevo: no estaba el 20/12/2025, la última vez que abriste Raíz.");
+        assert_eq!(new_tip(Lang::En, old, later), "New: it was not there on 20 Dec 2025, the last time you opened Raíz.");
+        assert_eq!(news_line(Lang::Es, &["A"], 3, old, later), "1 programa nuevo desde el 20/12/2025: A.");
         for (long, short) in [("WinRAR 7.01 (64-bit)", "WinRAR"), ("Free PDF Converter 3.2", "Free PDF Converter"), ("Mozilla Firefox (x64 es-ES)", "Mozilla Firefox"), ("Portal 2", "Portal 2"), ("2048", "2048"), ("(x64)", "(x64)")] {
             assert_eq!(short_name(long), short);
         }
