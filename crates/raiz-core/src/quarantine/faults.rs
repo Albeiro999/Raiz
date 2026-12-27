@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use super::*;
+use crate::engine::Engine;
 use crate::mem::{MemFs, MemRegistry, NullSystem};
 use crate::platform::{FileSystem, FsEntry, KnownDirs, Registry, System};
 
@@ -18,6 +19,8 @@ struct Fault {
     count: AtomicUsize,
     /// 0: ninguna.
     at: AtomicUsize,
+    /// Cuántas más fallan seguidas después de esa.
+    more: AtomicUsize,
     cut: AtomicBool,
     dead: AtomicBool,
     /// Nada se puede mover (otra unidad, algo en uso): se va por el camino de copiar.
@@ -26,6 +29,8 @@ struct Fault {
     full: AtomicBool,
     /// Escritos sin asegurarlos en el disco: tras un corte de luz aparecen vacíos.
     unsynced: Mutex<Vec<String>>,
+    /// En la operación N no falla nada: justo antes, otro programa hace esto.
+    meanwhile: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 enum Hit {
@@ -41,7 +46,12 @@ impl Fault {
             return Hit::Dead;
         }
         let n = self.count.fetch_add(1, Ordering::SeqCst) + 1;
-        if n != self.at.load(Ordering::SeqCst) {
+        let at = self.at.load(Ordering::SeqCst);
+        if at == 0 || !(at..=at + self.more.load(Ordering::SeqCst)).contains(&n) {
+            return Hit::No;
+        }
+        if let Some(act) = &*self.meanwhile.lock().unwrap() {
+            act();
             return Hit::No;
         }
         if self.cut.load(Ordering::SeqCst) {
@@ -583,6 +593,114 @@ fn devolver_con_el_disco_lleno_no_deja_un_fallo_para_siempre() {
     assert!(report.failed.is_empty(), "{report:?}");
 }
 
+/// Unas partidas en la carpeta de Foo y otra en su clave. Da la carpeta y las dos cosas.
+fn games(w: &World) -> (String, Vec<Leftover>) {
+    let foo = winpath::join(&w.p.dirs.app_data, "Foo");
+    play(w, &foo, "doscientas horas");
+    let mut items: Vec<Leftover> = w.items.iter().filter(|i| i.location() == foo || i.location() == r"HKCU\Software\Foo").cloned().collect();
+    items.iter_mut().for_each(|i| i.personal = Some(Personal::SavedGames));
+    assert_eq!(items.len(), 2);
+    (foo, items)
+}
+
+/// Se juega y se guarda: archivo nuevo con el nombre de siempre.
+fn play(w: &World, foo: &str, state: &str) {
+    let save = format!(r"{foo}\saves\uno.sav");
+    let _ = w.fs.remove_file(&save);
+    w.fs.add_file_bytes(&save, state.as_bytes().to_vec(), SystemTime::UNIX_EPOCH);
+    w.reg.put(Hive::CurrentUser, r"Software\Foo\Juego", RegValue::sz("SaveGame0_h1867918426", state));
+}
+
+/// Dos redes de lo mismo, y entre una y otra se ha seguido jugando: vuelve la última partida aunque al
+/// recogerlas falle justo esa y la vieja sí pudiera volver.
+#[test]
+fn de_dos_redes_vuelve_la_ultima() {
+    let mut tried = 0;
+    for (no_rename, cut) in [(false, false), (false, true), (true, false), (true, true)] {
+        for n in 1.. {
+            let w = world(no_rename);
+            let (foo, items) = games(&w);
+            for (i, state) in ["doscientas horas", "trescientas horas"].into_iter().enumerate() {
+                play(&w, &foo, state);
+                let net = crate::rescue::cast(&w.p, "Foo", &items, &[], false).unwrap().unwrap();
+                w.fs.rename(&net.dir, &format!(r"C:\ProgramData\Raiz\red\20260101-10101{i}-000-7")).unwrap();
+            }
+            let before = snapshot(&w);
+            w.fs.remove_dir_all(&foo).unwrap();
+            w.reg.delete_key_tree(Hive::CurrentUser, r"Software\Foo").unwrap();
+            arm(&w, n, cut);
+            crate::rescue::recover(&w.p);
+            let hit = w.f.count.load(Ordering::SeqCst) >= n;
+            reboot(&w);
+            assert!(crate::rescue::recover(&w.p).is_empty(), "queda una red: operación {n}, sin mover: {no_rename}, corte: {cut}");
+            // De lo que no es del usuario no se responde: si falla él solo, no se insiste.
+            let mut wrong = diff(&before, &snapshot(&w));
+            wrong.retain(|d| d.contains("uno.sav") || d.contains("juego") || d.starts_with("sobra"));
+            assert_eq!(wrong, Vec::<String>::new(), "operación {n}, sin mover: {no_rename}, corte: {cut}");
+            if !hit {
+                break;
+            }
+            tried += 1;
+        }
+    }
+    assert!(tried > 60, "{tried}");
+}
+
+/// Lo mismo al abrir Raíz con los dos desinstaladores todavía trabajando. O Windows no suelta algo en un
+/// buen rato, o uno de ellos se lo lleva todo otra vez mientras se devuelve.
+#[test]
+fn de_dos_redes_recientes_vuelve_la_ultima() {
+    for thief in [false, true] {
+        for n in 1.. {
+            let w = world(false);
+            let (foo, items) = games(&w);
+            let other = format!(r"{foo}\saves\dos.sav");
+            for state in ["doscientas horas", "trescientas horas"] {
+                play(&w, &foo, state);
+                let _ = w.fs.remove_file(&other);
+                w.fs.add_file_bytes(&other, state.as_bytes().to_vec(), SystemTime::UNIX_EPOCH);
+                crate::rescue::cast(&w.p, "Foo", &items, &[], false).unwrap();
+            }
+            let before = snapshot(&w);
+            if thief {
+                w.fs.remove_file(&format!(r"{foo}\saves\uno.sav")).unwrap();
+                let (fs, reg) = (w.fs.clone(), w.reg.clone());
+                *w.f.meanwhile.lock().unwrap() = Some(Box::new(move || {
+                    let _ = fs.remove_dir_all(&foo);
+                    let _ = reg.delete_key_tree(Hive::CurrentUser, r"Software\Foo");
+                }));
+            } else {
+                w.f.more.store(30, Ordering::SeqCst);
+                w.fs.remove_dir_all(&foo).unwrap();
+                w.reg.delete_key_tree(Hive::CurrentUser, r"Software\Foo").unwrap();
+            }
+            arm(&w, n, false);
+            let late = Engine::new(w.p.clone()).recover().expect("son de hace un momento");
+            let hit = |w: &World| w.f.count.load(Ordering::SeqCst) >= n;
+            let mut done = !hit(&w);
+            if thief {
+                // Cuando ya han acabado no se lleva nada nadie.
+                reboot(&w);
+            }
+            late();
+            done &= !hit(&w);
+            reboot(&w);
+            if let Some(late) = Engine::new(w.p.clone()).recover() {
+                late();
+            }
+            let mut wrong = diff(&before, &snapshot(&w));
+            // Con tantos fallos seguidos, hasta el trozo de una copia a medias se resiste.
+            wrong.retain(|d| d.contains(".sav") || d.contains("juego") || (d.starts_with("sobra") && !d.ends_with(COPYING)));
+            assert_eq!(wrong, Vec::<String>::new(), "operación {n}, borrando: {thief}");
+            assert!(w.fs.list_dir(r"C:\ProgramData\Raiz\red").is_empty(), "queda una red: operación {n}, borrando: {thief}");
+            if done {
+                assert!(n > 3, "{n}");
+                break;
+            }
+        }
+    }
+}
+
 /// La red de `rescue`: falle lo que falle y se vaya la luz cuando se vaya, lo del usuario acaba en su sitio.
 #[test]
 fn la_red_aguanta_cualquier_corte() {
@@ -590,12 +708,7 @@ fn la_red_aguanta_cualquier_corte() {
     for (no_rename, cut) in [(false, false), (false, true), (true, false), (true, true)] {
         for n in 1.. {
             let w = world(no_rename);
-            let foo = winpath::join(&w.p.dirs.app_data, "Foo");
-            w.fs.add_file_bytes(&format!(r"{foo}\saves\uno.sav"), b"doscientas horas".to_vec(), SystemTime::UNIX_EPOCH);
-            w.reg.put(Hive::CurrentUser, r"Software\Foo\Juego", RegValue::sz("SaveGame0_h1867918426", "nivel 12"));
-            let mut items: Vec<Leftover> = w.items.iter().filter(|i| i.location() == foo || i.location() == r"HKCU\Software\Foo").cloned().collect();
-            items.iter_mut().for_each(|i| i.personal = Some(Personal::SavedGames));
-            assert_eq!(items.len(), 2);
+            let (foo, items) = games(&w);
             let before = snapshot(&w);
             arm(&w, n, cut);
             // Sin red no se abre el desinstalador. Con ella, se lo lleva todo: antes de que se deje de
@@ -605,13 +718,13 @@ fn la_red_aguanta_cualquier_corte() {
                 for last in [false, true] {
                     let _ = w.fs.remove_dir_all(&foo);
                     let _ = w.reg.delete_key_tree(Hive::CurrentUser, r"Software\Foo");
-                    net.pull(&w.p, last);
+                    net.pull(&w.p, last, &[]);
                 }
             }
             let hit = w.f.count.load(Ordering::SeqCst) >= n;
             reboot(&w);
             for net in crate::rescue::recover(&w.p) {
-                net.pull(&w.p, true);
+                net.pull(&w.p, true, &[]);
             }
             assert_eq!(diff(&before, &snapshot(&w)), Vec::<String>::new(), "operación {n}, sin mover: {no_rename}, corte: {cut}");
             assert!(w.fs.list_dir(r"C:\ProgramData\Raiz\red").is_empty(), "queda una red: operación {n}, corte: {cut}");

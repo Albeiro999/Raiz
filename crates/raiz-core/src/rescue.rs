@@ -10,6 +10,7 @@
 //! falte vuelve al abrir Raíz otra vez. Si entretanto se vuelve a quitar lo mismo hay dos: se recogen
 //! juntas, y de lo que tengan las dos vuelve lo de la última.
 
+use std::collections::HashSet;
 use std::io;
 use std::time::Duration;
 
@@ -185,13 +186,15 @@ impl Net {
     }
 
     /// Devuelve a su sitio lo que falte. Con `last` el desinstalador ya ha acabado y la red se quita.
-    /// Da las carpetas y claves que han vuelto, y si ya no hay red.
-    pub(crate) fn pull(&self, p: &Platform, last: bool) -> (Vec<Target>, bool) {
-        self.bring(p, last, PAUSES)
+    /// `newer`: las más nuevas que siguen puestas, la última primero; lo que tengan ellas lo devuelven
+    /// ellas. Da las carpetas y claves que han vuelto, y si ya no hay red.
+    pub(crate) fn pull(&self, p: &Platform, last: bool, newer: &[&Net]) -> (Vec<Target>, bool) {
+        self.bring(p, last, newer, PAUSES)
     }
 
     /// `pauses`: cuántas veces puede esperar a que Windows suelte algo.
-    fn bring(&self, p: &Platform, last: bool, mut pauses: usize) -> (Vec<Target>, bool) {
+    fn bring(&self, p: &Platform, last: bool, newer: &[&Net], mut pauses: usize) -> (Vec<Target>, bool) {
+        let theirs: HashSet<String> = newer.iter().flat_map(|n| &n.sheet.folders).flat_map(|d| &d.files).map(|f| winpath::norm(&f.path)).collect();
         let mut back = Vec::new();
         let mut all = true;
         for folder in &self.sheet.folders {
@@ -202,6 +205,11 @@ impl Net {
             // Lo suyo, lo último: si se va la luz, mientras falte se sigue la próxima vez.
             gone.sort_by_key(|f| f.yours);
             for f in gone {
+                // Falta y lo tiene una más nueva: si vuelve el de esta, el último se pierde.
+                if theirs.contains(&winpath::norm(&f.path)) {
+                    all = false;
+                    continue;
+                }
                 let mut done = self.put_back(p, f, last);
                 while !done && pauses > 0 {
                     pauses -= 1;
@@ -216,7 +224,9 @@ impl Net {
             let Target::RegKey { hive, path } = &k.target else { continue };
             let now = if p.reg.key_exists(*hive, path) { quarantine::export_key(p, *hive, path).ok() } else { None };
             if lost(path, now.as_ref(), &k.tree) {
-                all &= quarantine::import_key(p, *hive, path, &k.tree).is_ok();
+                // Los valores que ya están no se pisan: primero, los de las más nuevas.
+                let theirs = newer.iter().flat_map(|n| &n.sheet.keys).filter(|o| o.target == k.target);
+                all &= theirs.chain([k]).all(|o| quarantine::import_key(p, *hive, path, &o.tree).is_ok());
                 back.push(k.target.clone());
             }
         }
@@ -314,7 +324,7 @@ pub(crate) fn recover(p: &Platform) -> Vec<Net> {
             Some(sheet) => {
                 let net = Net { sheet, ..net };
                 // Con una de hace horas nadie acaba de borrar nada: no se hace esperar a la ventana.
-                let (_, gone) = net.bring(p, last, if last { 0 } else { PAUSES });
+                let (_, gone) = net.bring(p, last, &left.iter().collect::<Vec<_>>(), if last { 0 } else { PAUSES });
                 if !gone {
                     left.push(net);
                 }
@@ -558,7 +568,7 @@ mod tests {
         assert!(fresh.len() == 1 && nets(&e) == 2, "la que no se entiende no se tira");
         pc.fs.remove_dir_all(r"C:\ProgramData\Raiz\red\20261226-101010-000-9").unwrap();
         pc.fs.remove_dir_all(DATA).unwrap();
-        fresh[0].pull(&e.p, true);
+        fresh[0].pull(&e.p, true, &[]);
         assert!(pc.fs.exists(NOTE) && nets(&e) == 0);
     }
 

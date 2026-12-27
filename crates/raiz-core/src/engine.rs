@@ -573,8 +573,8 @@ impl Engine {
     /// Devuelve lo del usuario que falte. `over`: su desinstalador ha acabado.
     ///
     /// Si se ha vuelto a quitar el mismo programa hay varias redes. Se quitan juntas, cuando ya no
-    /// trabaja nadie, y de lo que tengan dos vuelve lo de la última. Si algo no puede volver, la suya
-    /// se queda hasta que se abra Raíz otra vez.
+    /// trabaja nadie, y de lo que tengan dos vuelve lo de la última. Si algo no puede volver, las que lo
+    /// tienen se quedan hasta que se abra Raíz otra vez.
     fn pull(&self, net: &str, over: bool) {
         let mut nets = self.nets.lock().unwrap_or_else(|e| e.into_inner());
         let Some(cast) = nets.iter_mut().find(|c| c.net.dir == net) else { return };
@@ -586,7 +586,8 @@ impl Engine {
         let mut back = Vec::new();
         for i in (0..nets.len()).rev().collect::<Vec<_>>() {
             if nets[i].net.program() == program {
-                let (targets, gone) = nets[i].net.pull(&self.p, last);
+                let newer: Vec<&rescue::Net> = nets[i + 1..].iter().rev().map(|c| &c.net).filter(|n| n.program() == program).collect();
+                let (targets, gone) = nets[i].net.pull(&self.p, last, &newer);
                 back.extend(targets);
                 if gone {
                     nets.remove(i);

@@ -540,14 +540,6 @@ impl NullSystem {
     fn log(&self, s: String) {
         self.calls.lock().unwrap().push(s);
     }
-
-    /// Se cierran los desinstaladores que ya no se esperaban.
-    #[cfg(test)]
-    pub fn close(&self) {
-        for job in std::mem::take(&mut *self.open.lock().unwrap()) {
-            job.0.unwrap()();
-        }
-    }
 }
 
 impl System for NullSystem {
