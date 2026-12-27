@@ -76,7 +76,7 @@ Esas carpetas solo las pueden abrir Windows y los administradores del equipo.
 
 - Cada paso se anota **antes** de darlo. Si se va la luz a mitad de camino, lo que falta se puede devolver igual.
 - Al devolver nunca se pisa nada más nuevo. Si reinstalaste el programa y ya tiene otros ajustes, los de ahora se quedan y los antiguos siguen guardados.
-- A los 7 días, o los que elijas, Raíz avisa y lo borra la siguiente vez que la abras, con un día de margen. Lo que guardó otra cuenta del equipo espera a que Raíz se abra desde ella.
+- A los 7 días, o los que elijas, Raíz avisa y lo borra la siguiente vez que la abras, con un día de margen. Lo que tiene cosas tuyas no: espera a que lo borres tú. Lo que guardó otra cuenta del equipo espera a que Raíz se abra desde ella.
 - Si el disco donde está guardado algo no está puesto, espera: ni se pierde ni caduca. Da igual que vuelva con otra letra. Si lo mandas borrar sin él, se borra la próxima vez que abras Raíz con ese disco puesto.
 - El espacio se libera cuando se borra lo guardado. Mientras tanto Raíz lo cuenta aparte.
 
@@ -86,7 +86,7 @@ Hay tres cosas que no se pueden deshacer: los archivos temporales de **Limpieza*
 
 ## Las demás páginas
 
-**Disco.** Lo ocupado y lo libre los dice Windows. Lo demás lo mide Raíz carpeta a carpeta y lo reparte en capas: tus cosas, programas, juegos, lo que guardan los programas, papelera y temporales, y otras carpetas. Lo que falta hasta llegar a lo ocupado es de Windows: sus archivos, la hibernación, la memoria de reserva, los puntos de restauración… Por eso la suma cuadra siempre. De cada cosa cuenta lo que ocupa de verdad: lo que solo está en la nube no ocupa, y un archivo con varios nombres cuenta una vez. Esta página solo mira. Para quitar algo te lleva al programa, a la carpeta o a la pantalla de Windows que toca.
+**Disco.** Lo ocupado y lo libre los dice Windows. Lo demás lo mide Raíz carpeta a carpeta y lo reparte en capas: tus cosas, programas, juegos, lo que guardan los programas, papelera y temporales, lo guardado por si acaso y otras carpetas. Lo que falta hasta llegar a lo ocupado es de Windows: sus archivos, la hibernación, la memoria de reserva, los puntos de restauración… Por eso la suma cuadra siempre. De cada cosa cuenta lo que ocupa de verdad: lo que solo está en la nube no ocupa, y un archivo con varios nombres cuenta una vez. Esta página solo mira. Para quitar algo te lleva al programa, a la carpeta o a la pantalla de Windows que toca.
 
 **Qué ha crecido.** Al acabar de medir, Raíz apunta cómo está el disco, y las veces siguientes lo compara con lo de hace una semana. Cuenta lo que ha engordado medio giga o más (en un disco de 2 TB, dos gigas o más). Ante la duda se calla: algo que solo ha cambiado de nombre, de sitio o de dueño no ha crecido. Esos apuntes no salen de tu equipo.
 

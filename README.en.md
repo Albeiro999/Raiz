@@ -87,7 +87,7 @@ And also:
 ## Why you can trust it
 
 - **Proof, not resemblance.** Everything it finds says why it belongs to that program. Only what is proven gets ticked on its own.
-- **You can undo it.** What it removes is kept for 7 days (or as many as you choose) and one button puts it back, even if the power went out halfway. Each drive keeps its own: removing a huge game from `D:` doesn't fill up `C:`. Temporary files, and those of an Epic game, which can be downloaded again, are deleted for good, and it warns you first.
+- **You can undo it.** What it removes is kept for 7 days (or as many as you choose) and one button puts it back, even if the power went out halfway. What is yours never expires: it stays until you delete it. Each drive keeps its own: removing a huge game from `D:` doesn't fill up `C:`. Temporary files, and those of an Epic game, which can be downloaded again, are deleted for good, and it warns you first.
 - **What is yours stays.** Saved games, notes, bookmarks, passwords and documents are shown separately and never ticked on their own. If they were about to go with the program, it warns you first. And if its uninstaller deletes them without asking, Raíz puts them back.
 - **Not Windows, not other programs.** What another program uses stays, and it tells you which one.
 - **No ads, no accounts, no spying.** Raíz only goes online to ask GitHub whether there is a new version, and you can turn that off.
@@ -107,7 +107,7 @@ Rather not install anything? Download **[Raiz-portable.zip](https://github.com/A
 
 **Does it free memory?** Disk space, yes. RAM, only if the program was open or started with Windows: once you remove it, it stops using any, and if you turn it off in **Startup**, from the next time you turn on the PC.
 
-**When is the space freed?** What the program's own uninstaller deletes, right away. The leftovers Raíz keeps just in case, after 7 days: it tells you when you open it and deletes them the next time, with a day's grace. Or sooner, if you empty them in **History**.
+**When is the space freed?** What the program's own uninstaller deletes, right away. The leftovers Raíz keeps just in case, after 7 days: it tells you when you open it and deletes them the next time, with a day's grace. Or sooner, if you empty them in **History**. What is yours is not deleted this way: it stays until you empty it.
 
 **Can I get back a program I removed?** What Raíz removed (its settings, its folders…), yes, from **History**. The program itself has to be installed again, and what its own uninstaller deletes does not come back.
 
