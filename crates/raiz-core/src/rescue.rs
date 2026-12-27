@@ -166,10 +166,6 @@ impl Net {
     fn fill(&mut self, p: &Platform, found: Vec<(Target, Vec<(FsEntry, bool)>)>) -> io::Result<()> {
         let (mut count, mut room, mut seen) = (0usize, MAX_COPY, HashSet::new());
         for (target, files) in found {
-            let top = match &target {
-                Target::Path { path, is_dir: true } => path.clone(),
-                _ => String::new(),
-            };
             let mut folder = Folder { target, files: Vec::new() };
             for (e, yours) in files {
                 count += 1;
@@ -187,7 +183,7 @@ impl Net {
                     }
                 }
                 let mut dir = winpath::parent(&e.path);
-                while let Some(d) = dir.filter(|d| !top.is_empty() && winpath::is_within(d, &top) && seen.insert(winpath::norm(d))) {
+                while let Some(d) = dir.filter(|d| seen.insert(winpath::norm(d))) {
                     if let Some(rules) = p.fs.permissions(&d).and_then(|r| own_rules(&r)) {
                         self.sheet.rules.insert(winpath::norm(&d), rules);
                     }
@@ -822,10 +818,10 @@ mod tests {
 
     /// Una aplicación de notas de la Store, con permisos propios en la carpeta donde las guarda.
     fn store_app(pc: &Pc) -> Program {
-        for (file, data) in [(r"LocalState\plum.sqlite", "la lista"), (r"LocalState\fotos\1.png", "foto"), (r"LocalCache\Cache\x.bin", "caché"), (r"Settings\settings.dat", "ajustes")] {
+        for (file, data) in [(r"LocalState\Notas\plum.sqlite", "la lista"), (r"LocalState\Notas\fotos\1.png", "foto"), (r"LocalCache\Cache\x.bin", "caché"), (r"Settings\settings.dat", "ajustes")] {
             pc.fs.add_file_bytes(&format!(r"{NOTES_APP}\{file}"), data.as_bytes().to_vec(), SystemTime::now());
         }
-        for (dir, rules) in [("", "D:AI(A;OICIID;FA;;;SY)"), (r"\LocalState", "D:AI(A;;FA;;;S-1-15-3-7)(A;OICIID;FA;;;SY)"), (r"\LocalState\fotos", "D:AI(A;ID;FA;;;S-1-15-3-7)")] {
+        for (dir, rules) in [("", "D:AI(A;OICIID;FA;;;SY)"), (r"\LocalState", "D:AI(A;;FA;;;S-1-15-3-7)(A;OICIID;FA;;;SY)"), (r"\LocalState\Notas", "D:AI(A;ID;FA;;;S-1-15-3-7)")] {
             pc.fs.rules.lock().unwrap().insert(winpath::norm(&format!("{NOTES_APP}{dir}")), rules.into());
         }
         let store = StoreInfo { full_name: "Notas_1_x64__8wekyb3d8bbwe".into(), family_name: "Notas_8wekyb3d8bbwe".into() };
@@ -838,11 +834,14 @@ mod tests {
     fn con_las_de_la_store_tambien() {
         let pc = pc();
         let prog = store_app(&pc);
-        let e = pc.raiz(|fs, _| fs.remove_dir_all(NOTES_APP).unwrap());
+        let mut e = pc.raiz(|fs, _| fs.remove_dir_all(NOTES_APP).unwrap());
+        // Lo que tenga en otros sitios no lo toca Windows: no estorba, aunque no se pudiera guardar.
+        e.p.dirs.app_data = r"D:\Datos".into();
+        pc.fs.add_file(r"D:\Datos\Notas\Saves\1.sav", MAX_COPY + 1, SystemTime::now());
         let anchors = e.prepare(&prog);
         assert!(anchors.yours.is_none(), "no hay de qué avisar");
         assert_eq!(e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).unwrap(), UninstallOutcome::Finished { exit_code: Some(0) });
-        assert_eq!((pc.text(&format!(r"{NOTES_APP}\LocalState\plum.sqlite")).as_deref(), pc.text(&format!(r"{NOTES_APP}\LocalState\fotos\1.png")).as_deref()), (Some("la lista"), Some("foto")));
+        assert_eq!((pc.text(&format!(r"{NOTES_APP}\LocalState\Notas\plum.sqlite")).as_deref(), pc.text(&format!(r"{NOTES_APP}\LocalState\Notas\fotos\1.png")).as_deref()), (Some("la lista"), Some("foto")));
         assert!(!pc.fs.exists(&format!(r"{NOTES_APP}\LocalCache\Cache")), "eso se vuelve a hacer solo");
         let rules = pc.fs.rules.lock().unwrap().clone();
         assert_eq!(rules.into_iter().collect::<Vec<_>>(), [(winpath::norm(&format!(r"{NOTES_APP}\LocalState")), "D:AI(A;;FA;;;S-1-15-3-7)".to_string())], "los que hereda vuelven solos");

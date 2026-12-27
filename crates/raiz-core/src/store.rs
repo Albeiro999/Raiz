@@ -77,7 +77,7 @@ fn words(p: &Platform, app: &StoreApp, text: Option<String>) -> Option<String> {
 }
 
 /// «Microsoft.Xbox.TCUI» → «Xbox TCUI»: quién la hace ya se dice al lado.
-fn readable(raw: &str) -> String {
+pub(crate) fn readable(raw: &str) -> String {
     let own = raw.split_once('.').map(|(_, r)| r).filter(|r| r.len() > 2 && r.starts_with(char::is_alphabetic)).unwrap_or(raw);
     own.replace(['.', '_'], " ")
 }

@@ -6,6 +6,7 @@ use std::fmt::Display;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
 use crate::cleanup::JunkKind;
+use crate::disk::{Layer, Part, Place, Stone, What};
 use crate::history::{EventKind, Fate, HistoryEvent};
 use crate::model::*;
 use crate::quarantine::{self, ItemStatus};
@@ -161,6 +162,49 @@ pub fn installer_label(lang: Lang, p: &Program) -> &'static str {
         InstallerKind::InstallShield => "InstallShield",
         InstallerKind::Unknown => lang.pick("Propio del programa", "The program's own"),
     }
+}
+
+/// Las capas de un disco.
+pub fn layer_label(lang: Lang, l: Layer) -> &'static str {
+    match l {
+        Layer::Yours => lang.pick("Tus cosas", "Your things"),
+        Layer::Programs => lang.pick("Programas", "Programs"),
+        Layer::Games => lang.pick("Juegos", "Games"),
+        Layer::Data => lang.pick("Lo que guardan los programas", "What programs store"),
+        Layer::Trash => lang.pick("Papelera y temporales", "Recycle Bin and temporary files"),
+        Layer::Kept => lang.pick("Guardado por si acaso", "Kept just in case"),
+        Layer::Other => lang.pick("Otras carpetas", "Other folders"),
+        Layer::Windows => "Windows",
+    }
+}
+
+/// Cómo se llama algo de un disco. Lo de siempre, con el nombre que le da el Explorador.
+pub fn stone_label(lang: Lang, s: &Stone) -> String {
+    let (es, en) = match s.what {
+        What::Folder | What::File | What::Program(_) | What::Package | What::Place(Place::OneDrive) => return s.name.clone(),
+        What::Account => return lang.fill("Cuenta de {}", "{}'s account", &[&s.name]),
+        What::Place(Place::Documents) => ("Documentos", "Documents"),
+        What::Place(Place::Pictures) => ("Imágenes", "Pictures"),
+        What::Place(Place::Videos) => ("Vídeos", "Videos"),
+        What::Place(Place::Music) => ("Música", "Music"),
+        What::Place(Place::Desktop) => ("Escritorio", "Desktop"),
+        What::Place(Place::Downloads) => ("Descargas", "Downloads"),
+        What::Place(Place::SavedGames) => ("Partidas guardadas", "Saved games"),
+        What::Shared => ("Piezas que comparten varios programas", "Parts shared by several programs"),
+        What::Bin => ("Papelera", "Recycle Bin"),
+        What::Temp => ("Archivos temporales", "Temporary files"),
+        What::Kept => ("Guardado por si acaso", "Kept just in case"),
+        What::Windows(Part::Hibernation) => ("Hibernación", "Hibernation"),
+        What::Windows(Part::PageFile) => ("Memoria de reserva", "Virtual memory"),
+        What::Windows(Part::OldWindows) => ("El Windows anterior", "The previous Windows"),
+        What::Windows(Part::RestorePoints) => ("Puntos de restauración", "Restore points"),
+        What::Windows(Part::Updates) => ("Actualizaciones descargadas", "Downloaded updates"),
+        What::Windows(Part::Installers) => ("Instaladores que guarda Windows", "Installers Windows keeps"),
+        // En un disco sin Windows solo quedan sus índices y lo que no se deja leer.
+        What::Windows(Part::System) if s.path.is_empty() => ("Lo que gasta el propio disco", "What the drive itself uses"),
+        What::Windows(Part::System) => ("Windows", "Windows"),
+    };
+    lang.pick(es, en).into()
 }
 
 /// Qué tan seguro es que algo sea del programa, dicho para cualquiera.

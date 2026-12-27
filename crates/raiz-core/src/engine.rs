@@ -9,6 +9,7 @@ use anyhow::{Result, anyhow};
 use chrono::Utc;
 
 use crate::cleanup::{self, CleanOutcome, JunkGroup, JunkItem, JunkKind};
+use crate::disk::{self, Ground, Layer, Rule, What};
 use crate::history::{self, EventKind, Fate, HistoryEvent};
 use crate::model::*;
 use crate::platform::Platform;
@@ -347,6 +348,36 @@ impl Engine {
         let mut out: Vec<DataDir> = self.data_hosts(prog, all).into_iter().map(weigh).filter(|d| d.bytes > 0).collect();
         out.sort_by_key(|d| std::cmp::Reverse(d.bytes));
         out
+    }
+
+    /// Los discos fijos del equipo, con el de Windows el primero.
+    pub fn drives(&self) -> Vec<Drive> {
+        self.p.sys.drives()
+    }
+
+    /// Mide en qué se va un disco. Tarda: la primera vez, minutos si es de los de plato. `progress` recibe
+    /// cómo va, varias veces por segundo. `None` si se deja a medias.
+    pub fn ground(&self, drive: &Drive, programs: &[Program], cancel: &AtomicBool, progress: &(dyn Fn(Ground) + Sync)) -> Option<Ground> {
+        let mut map = disk::Map::new(&self.p, &drive.root);
+        let mine = |prog: &Program| What::Program(prog.id.clone());
+        for prog in programs {
+            let home = crate::store::home(&self.p, prog);
+            // `C:\XboxGames\Halo\Content`: el juego es la carpeta de encima.
+            let xbox = home.as_deref().and_then(winpath::parent).filter(|up| winpath::parent(up).is_some_and(|x| winpath::file_name(&x).eq_ignore_ascii_case("XboxGames")));
+            let layer = if xbox.is_some() || wait::is_game(prog) { Layer::Games } else { Layer::Programs };
+            let hosts = self.hosts(prog, programs).into_iter().map(|h| h.dir);
+            for dir in xbox.or(home).into_iter().chain(self.program_dirs(prog, programs)).chain(hosts) {
+                map.put(&dir, Rule::One(layer, mine(prog)), Some(&prog.name));
+            }
+        }
+        // Si una carpeta es la de un programa y a la vez lo que guarda otro, es del primero.
+        let rivals = self.rivals(programs);
+        for prog in programs.iter().take_while(|_| !cancel.load(Ordering::Relaxed)) {
+            for dir in scan::data_dirs(&self.p, prog, &rivals) {
+                map.put(&dir, Rule::One(Layer::Data, mine(prog)), Some(&prog.name));
+            }
+        }
+        disk::measure(&self.p, drive.clone(), &map, cancel, progress)
     }
 
     /// Tamaño, uso, procesos y arranque automático de un programa. Puede tardar (calcula
@@ -1434,6 +1465,7 @@ mod tests {
 
         // Windows borraría también lo que hay en una de la Store, pero antes se guarda.
         put(&format!(r"C:\Users\Ana\AppData\Local\Packages\{}\LocalState\plum.sqlite", app.store.as_ref().unwrap().family_name));
+        put(&format!(r"{}\saves\de muestra.sav", app.install_location.as_ref().unwrap()));
         assert_eq!(e.prepare(app).yours, None);
 
         // Steam solo quita de un juego lo que descargó. Al quitar Steam sí se va todo.

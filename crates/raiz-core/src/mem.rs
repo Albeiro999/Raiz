@@ -325,6 +325,11 @@ impl FileSystem for MemFs {
             .collect()
     }
 
+    fn try_list_dir(&self, path: &str) -> io::Result<Vec<FsEntry>> {
+        let n = winpath::norm(path);
+        if self.unknown.lock().unwrap().iter().any(|u| winpath::norm(u) == n) { Err(io::ErrorKind::PermissionDenied.into()) } else { Ok(self.list_dir(path)) }
+    }
+
     fn read_file(&self, path: &str, max_bytes: usize) -> Option<Vec<u8>> {
         let nodes = self.nodes.lock().unwrap();
         let n = nodes.get(&winpath::norm(path))?;

@@ -97,8 +97,9 @@ Nuevos grupos de temporales (para siempre, se vuelven a crear solos):
 Nuevas sobras (recuperables, **nunca marcadas de serie**):
 
 - **Carpetas de juegos sin dueño**: en `steamapps\common` de una biblioteca donde ningún manifiesto la nombra. Todas las bibliotecas tienen que estar y leerse enteras; nunca `Steamworks Shared` ni `Steam Controller Configs`.
+- **Juegos de Epic que su lanzador no conoce**: carpetas con el `.egstore` de Epic que ningún apunte nombra. Si un solo apunte no se entiende, no se dice nada. Igual que con las de Steam, nunca una que se haya abierto en el último mes.
 - **Mods de Steam sin su juego**: `workshop\content\<id>` de un juego que no está en ninguna biblioteca.
-- **Instaladores en Descargas**: por su contenido (MSI, Inno Setup, NSIS, WiX), no por su nombre, y con más de 30 días. Si el programa que instalan ya está, se dice. No son «tuyos» (se vuelven a descargar), pero están en tu carpeta: los eliges tú.
+- **Instaladores en Descargas**: por su contenido (MSI, Inno Setup, NSIS, WiX), no por su nombre, y con más de 30 días y sin abrir en ese tiempo. Si el programa que instalan ya está, se dice. No son «tuyos» (se vuelven a descargar), pero están en tu carpeta: los eliges tú.
 
 ### Cada disco guarda lo suyo
 
