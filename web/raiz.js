@@ -412,8 +412,8 @@
       coloca();
       new ResizeObserver(coloca).observe(corte);
       oscuro.addEventListener('change', () => { medidas = null; coloca(); });
-      // Crece cuando se ve: en un teléfono la tierra queda más abajo.
-      const mira = new IntersectionObserver(([e]) => { if (e.isIntersecting) { mira.disconnect(); brota(); } }, { threshold: 0.6 });
+      // Crece en cuanto asoma: en un teléfono, al pie de la primera pantalla.
+      const mira = new IntersectionObserver(([e]) => { if (e.isIntersecting) { mira.disconnect(); brota(); } }, { threshold: 0.2 });
       mira.observe(agarre);
     };
     (document.fonts?.ready ?? Promise.resolve()).then(lista);
