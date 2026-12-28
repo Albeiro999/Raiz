@@ -8,9 +8,11 @@
 
 Free and open source, for Windows 10 and 11. *Raíz* is Spanish for *root*.
 
-<a href="https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe"><img src="docs/img/en/descargar.svg" height="60" alt="Download Raíz"></a>
+<a href="https://github.com/Albeiro999/Raiz/releases/latest/download/Raiz-instalador.exe"><img src="docs/img/en/descargar.svg" height="60" alt="Download Raíz"></a>
 
-[No-install version](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-portable.zip) · [All versions](https://github.com/Albeiro999/Desinstalador-prueba/releases) · [Leer en español](README.md)
+[Website](https://albeiro999.github.io/Raiz/en/) · [No-install version](https://github.com/Albeiro999/Raiz/releases/latest/download/Raiz-portable.zip) · [All versions](https://github.com/Albeiro999/Raiz/releases) · [Leer en español](README.md)
+
+[![version](https://img.shields.io/github/v/release/Albeiro999/Raiz?label=version&color=3d7f22)](https://github.com/Albeiro999/Raiz/releases/latest) [![Tests](https://github.com/Albeiro999/Raiz/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Albeiro999/Raiz/actions/workflows/ci.yml) [![licence](https://img.shields.io/github/license/Albeiro999/Raiz?label=licence&color=3d7f22)](LICENSE)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/en/demo-dark.webp">
@@ -102,13 +104,13 @@ And also:
 
 ## Install
 
-1. Download **[Raiz-instalador.exe](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe)** and open it. It is in English if your Windows is. If the browser says it isn't commonly downloaded, open the three dots next to the download and choose to keep it. If it asks again, keep it.
+1. Download **[Raiz-instalador.exe](https://github.com/Albeiro999/Raiz/releases/latest/download/Raiz-instalador.exe)** and open it. It is in English if your Windows is. If the browser says it isn't commonly downloaded, open the three dots next to the download and choose to keep it. If it asks again, keep it.
 2. If Windows says it “protected your PC”, click **More info** and then **Run anyway**.
 3. Click **Next** and then **Install**.
 
 > **Why does Windows warn me?** Because Raíz is new and doesn't carry a paid signature. It doesn't mean anything bad was found. To check that the file is the original, see [how to verify it](#check-the-download).
 
-Rather not install anything? Download **[Raiz-portable.zip](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-portable.zip)**, take the folder out of the ZIP and open `raiz.exe`.
+Rather not install anything? Download **[Raiz-portable.zip](https://github.com/Albeiro999/Raiz/releases/latest/download/Raiz-portable.zip)**, take the folder out of the ZIP and open `raiz.exe`.
 
 ## Questions
 
@@ -157,7 +159,7 @@ Get-FileHash .\Raiz-instalador.exe
 GitHub builds the files in the open, and with [GitHub CLI](https://cli.github.com) you can check which code they came from:
 
 ```bash
-gh attestation verify Raiz-instalador.exe --repo Albeiro999/Desinstalador-prueba
+gh attestation verify Raiz-instalador.exe --repo Albeiro999/Raiz
 ```
 
 ## For developers

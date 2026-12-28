@@ -4,7 +4,7 @@
 
 De la más nueva a la más vieja. Hasta la 1.1.0, las versiones se publicaron en el repositorio de pruebas.
 
-## 1.1.1
+## 1.1.1 (27 de diciembre de 2026)
 
 Para llevar Raíz a su casa nueva.
 

@@ -8,9 +8,11 @@
 
 Gratis y de código abierto, para Windows 10 y 11.
 
-<a href="https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe"><img src="docs/img/es/descargar.svg" height="60" alt="Descargar Raíz"></a>
+<a href="https://github.com/Albeiro999/Raiz/releases/latest/download/Raiz-instalador.exe"><img src="docs/img/es/descargar.svg" height="60" alt="Descargar Raíz"></a>
 
-[Versión sin instalar](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-portable.zip) · [Qué hay de nuevo](CHANGELOG.md) · [Todas las versiones](https://github.com/Albeiro999/Desinstalador-prueba/releases) · [Read this in English](README.en.md)
+[Página web](https://albeiro999.github.io/Raiz/) · [Versión sin instalar](https://github.com/Albeiro999/Raiz/releases/latest/download/Raiz-portable.zip) · [Qué hay de nuevo](CHANGELOG.md) · [Todas las versiones](https://github.com/Albeiro999/Raiz/releases) · [Read this in English](README.en.md)
+
+[![versión](https://img.shields.io/github/v/release/Albeiro999/Raiz?label=versi%C3%B3n&color=3d7f22)](https://github.com/Albeiro999/Raiz/releases/latest) [![Pruebas](https://github.com/Albeiro999/Raiz/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Albeiro999/Raiz/actions/workflows/ci.yml) [![licencia](https://img.shields.io/github/license/Albeiro999/Raiz?label=licencia&color=3d7f22)](LICENSE)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/es/demo-dark.webp">
@@ -102,13 +104,13 @@ Y además:
 
 ## Instalar
 
-1. Descarga **[Raiz-instalador.exe](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe)** y ábrelo. Si el navegador avisa de que se descarga poco, abre los tres puntos que salen junto a la descarga y di que quieres conservarla. Si vuelve a preguntar, di otra vez que sí.
+1. Descarga **[Raiz-instalador.exe](https://github.com/Albeiro999/Raiz/releases/latest/download/Raiz-instalador.exe)** y ábrelo. Si el navegador avisa de que se descarga poco, abre los tres puntos que salen junto a la descarga y di que quieres conservarla. Si vuelve a preguntar, di otra vez que sí.
 2. Si Windows dice que «protegió su PC», pulsa **Más información** y luego **Ejecutar de todas formas**.
 3. Pulsa **Siguiente** y después **Instalar**.
 
 > **¿Por qué avisa Windows?** Porque Raíz es nueva y no lleva una firma de pago. No significa que haya encontrado nada malo. Si quieres comprobar que el archivo es el original, mira [cómo verificarlo](#comprobar-la-descarga).
 
-¿Prefieres no instalar nada? Descarga **[Raiz-portable.zip](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-portable.zip)**, saca la carpeta del ZIP y abre `raiz.exe`.
+¿Prefieres no instalar nada? Descarga **[Raiz-portable.zip](https://github.com/Albeiro999/Raiz/releases/latest/download/Raiz-portable.zip)**, saca la carpeta del ZIP y abre `raiz.exe`.
 
 ## Preguntas
 
@@ -157,7 +159,7 @@ Get-FileHash .\Raiz-instalador.exe
 Los archivos los compila GitHub a la vista de todos, y con [GitHub CLI](https://cli.github.com) puedes comprobar de qué código salieron:
 
 ```bash
-gh attestation verify Raiz-instalador.exe --repo Albeiro999/Desinstalador-prueba
+gh attestation verify Raiz-instalador.exe --repo Albeiro999/Raiz
 ```
 
 ## Para programar
